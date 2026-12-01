@@ -34,7 +34,12 @@ void image_data(const std::uint8_t *data, std::size_t bytes);
 void local_copy(const State &s);
 void game_filter(const std::uint32_t *p, std::uint32_t n);
 // rawdanger-recomp (v0.10.5): frame generation (interp.wgsl)
-void interp_capture(std::uint32_t zbp, std::uint32_t zpsm, std::uint32_t bw, std::uint32_t w, std::uint32_t h, float ofx, float ofy, std::uint32_t draws);
+void interp_capture(std::uint32_t zbp, std::uint32_t zpsm, std::uint32_t bw, std::uint32_t w, std::uint32_t h, float ofx, float ofy, std::uint32_t draws,
+                    std::uint32_t fbp = 0, std::uint32_t fpsm = 0);
+void set_frame_generation_hud_mask(bool on);
+void set_frame_generation_fill_before(bool on);
+bool frame_generation_fill_before();
+bool frame_generation_hud_mask();
 void interp_mark(const float *data, int n);
 void interp_objects(const float *data, int n, const std::uint64_t *stats);
 void set_frame_generation_objects(bool on);

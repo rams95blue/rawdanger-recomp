@@ -61,6 +61,12 @@ void set_frame_generation_objects(bool on);
 bool frame_generation_objects();
 // Settings > Debug: each thing found to have moved, one line in the log (where, how far, how far off a rigid move)
 void set_frame_generation_objects_list(bool on);
+// v0.10.9, Settings > Debug: in the made pictures only the HUD's own pixels stay (on), or its boxes whole (off, to compare)
+void set_frame_generation_hud_mask(bool on);
+bool frame_generation_hud_mask();
+// v0.10.9, Settings > Debug: the gaps behind what moved aside filled from the step before's picture (on), or only stretched from beside them
+void set_frame_generation_fill_before(bool on);
+bool frame_generation_fill_before();
 bool frame_generation_objects_list();
 int fps_limit();
 void set_paced_threads(bool on);

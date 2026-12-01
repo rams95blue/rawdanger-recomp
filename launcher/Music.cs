@@ -1,7 +1,8 @@
 // Raw Danger PC - background music for the launcher: a music file of the player's own (.flac / .mp3 / .wav / .wma / .m4a,
 // any name; music.* first) in the art folder, like the cast pictures (CastData.FindAudio), looped through Windows' MCI player
 // at the volume in launcher.ini (MusicVolume=0.25), carried on across a language change. A .flac is decoded
-// once to a WAV in the temp folder (Flac.cs; MCI cannot play FLAC). Nothing is bundled.
+// once to a WAV in the temp folder (Flac.cs; MCI cannot play FLAC), deleted when the launcher closes (v0.10.9; and any left
+// by a launcher that did not close, at the next start). Nothing is bundled.
 // The header's music button switches it on and off; the choice is kept in launcher.ini (Music=1/0).
 using System;
 using System.IO;
@@ -23,12 +24,32 @@ namespace RawDangerLauncher
 
         static int volume = 250;   // MCI: 0 ... 1000
 
+        static string TempDir { get { return Path.Combine(Path.GetTempPath(), "RawDangerPC"); } }
+
+        // v0.10.9: the decoded WAVs (and a half-made one) out of the temp folder, and the folder if nothing else is in it. Not while
+        // another launcher plays one (it is open there: the delete fails and that one is left).
+        public static void Clean()
+        {
+            try
+            {
+                string dir = TempDir;
+                if (!Directory.Exists(dir)) return;
+                foreach (string f in Directory.GetFiles(dir, "music_*.wav*"))
+                {
+                    try { System.IO.File.Delete(f); Program.Trace("music: deleted " + f); } catch (Exception) { }
+                }
+                if (Directory.GetFileSystemEntries(dir).Length == 0) Directory.Delete(dir);
+            }
+            catch (Exception e) { Program.Trace("music: temp folder not cleaned: " + e.Message); }
+        }
+
         public static void Find(Settings s)
         {
             double v;
             if (double.TryParse(s.MusicVolume, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v))
                 volume = (int)Math.Round(Math.Max(0.0, Math.Min(1.0, v)) * 1000);
             if (open) { Send("setaudio rdbgm volume to " + volume); return; }   // still playing from before a language change: keep it
+            Clean();   // what a launcher that did not close left
             file = CastData.FindAudio(s);
             Program.Trace("music: " + (file == "" ? "no music file (.flac / .mp3 / .wav / .wma / .m4a, any name) in the art folder" : file));
         }
@@ -48,7 +69,7 @@ namespace RawDangerLauncher
         {
             if (!file.EndsWith(".flac", StringComparison.OrdinalIgnoreCase)) return file;
             FileInfo fi = new FileInfo(file);
-            string dir = Path.Combine(Path.GetTempPath(), "RawDangerPC");
+            string dir = TempDir;
             string wav = Path.Combine(dir, "music_" + fi.Length + "_" + fi.LastWriteTimeUtc.Ticks + ".wav");
             if (System.IO.File.Exists(wav)) return wav;
             if (!decoding)
@@ -125,9 +146,12 @@ namespace RawDangerLauncher
         public static void Close()
         {
             wanted = false;
-            if (!open) return;
-            Send("close rdbgm");
-            open = playing = false;
+            if (open)
+            {
+                Send("close rdbgm");
+                open = playing = false;
+            }
+            Clean();   // v0.10.9: the decoded WAV goes with the launcher
         }
     }
 }
