@@ -232,3 +232,29 @@ a moving thing (0 a step, where the first version found 140 to 430: rain, clippe
 whole path was checked with `PS2_FRAME_GEN_OBJECTS_TEST` (the scene slides in the made pictures, the hero and the HUD stay, the real
 pictures are untouched). None of those scenes has a car or debris moving, so the first real one is still to be seen: Settings > Debug
 has the switch (on / off, to compare), the view (a colour per thing) and the log (each thing, with why the others were not taken).
+
+## v0.10.9: the HUD's own pixels, the gaps from the step before, the FPS shown
+
+Looking at the made pictures as the camera turns round the hero showed what still gave them away:
+
+- **The HUD's boxes.** The HUD stays still in a made picture, but what stayed was the rectangle of each HUD draw, and most of it is
+  the scene seen round an icon or a letter: a darker or lighter box round the water drop and the compass. Now the 3D picture's
+  colours are taken with its depth (before the HUD, the game's colour filter, the AO and the wet look). In a box, a pixel is the
+  HUD's when its change from that picture is unlike the change at the scene just left and just right of the box on the same row
+  (the filter changes all of them alike; the HUD does not). Only those stay; a 2-pixel ring round them (the soft edge, a
+  see-through backing) is neither kept nor moved but filled from the scene, so no faint copy of the HUD is dragged along; the
+  rest moves with the scene. A 24- or 16-bit frame buffer keeps the old whole boxes.
+- **The gaps.** What was behind the hero (or anything that moved aside) was stretched from the pixels beside it: as the camera
+  turned, a flat block the size of the hero beside her head. Now there are three snapshots in turn (the step shown, the one
+  before it, and the next being taken), and each step's picture as shown is kept. A gap takes what the step before saw there,
+  moved to the moment with that step's own matrix and depth: only its still background (nothing on a character, a moving thing,
+  the HUD, nor round where the hero's head was, whose hair writes no depth). What neither picture saw is still stretched.
+- **Long hair.** The hair rule (a pixel on the head's capsule farther than the head takes its depth) reaches 1.3 of the head's
+  radius instead of 1.1: a faint copy of the hair's ends was left behind.
+- **FPS.** Above 60 the FPS stat counted the game's 60 refreshes, not the pictures shown: with 30 steps and 120 pictures it said
+  60. It now says what the screen gets ("(frame generation)"); Pictures a second still shows both. And Pictures a second above 60
+  says "(FRAME GENERATION IS OFF)" when it is: without frame generation there is nothing to show between the game's own pictures.
+
+Still at the step's rate (nothing to move them by): the game's logic and input, rain, smoke and glows (they write no depth),
+lights and texture animation, water and cloth that bend without bones, the HUD's own changes, and things cut at the picture's edge.
+

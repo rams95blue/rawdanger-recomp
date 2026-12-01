@@ -1,0 +1,847 @@
+From ffff9ba9dcfbe9f2a2217a2ebcf1498c8991a65f Mon Sep 17 00:00:00 2001
+From: rawdanger-recomp <rawdanger-recomp@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 18:50:15 +0000
+Subject: [PATCH] rd: frame generation keeps only the HUD's pixels, fills gaps
+ from the step before (v0.10.9)
+
+The 3D picture's colours are taken with its depth: inside a HUD box only the HUD's own
+pixels stay (a 2-pixel ring is filled), the rest moves with the scene. Three snapshots in
+turn and each step's picture kept: gaps take what the step before saw (still background
+only, not round the hero's head). Hair rule 1.3. The FPS stat counts the pictures shown
+when paced; Pictures a second says when frame generation is off. Settings > Debug: the
+HUD mask, the gap filling, the HUD view; PS2_FRAME_GEN_HUD_MASK, _HUD_VIEW, _FILL_BEFORE.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QNLFPekqhcU2dj7B3Utmea
+---
+ host/window.cpp                |  35 ++++-
+ runtime/include/ps2/video.hpp  |   6 +
+ runtime/src/gs/gpu/gpu.cpp     | 145 +++++++++++++-----
+ runtime/src/gs/gpu/gpu.hpp     |   7 +-
+ runtime/src/gs/gpu/interp.wgsl | 258 ++++++++++++++++++++++++++++++++-
+ runtime/src/gs/gs.cpp          |  12 +-
+ 6 files changed, 408 insertions(+), 55 deletions(-)
+
+diff --git a/host/window.cpp b/host/window.cpp
+index fb9ee6e..2534df6 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -253,7 +253,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
+                       kStepsRow = static_cast<std::size_t>(-15),
+                       // v0.10.5: frame generation's test views, its log, and the next pictures saved as shown
+                       kFrameViewRow = static_cast<std::size_t>(-16), kFrameLogRow = static_cast<std::size_t>(-17), kSavePicturesRow = static_cast<std::size_t>(-18),
+-                      kFrameObjectsRow = static_cast<std::size_t>(-19), kFrameObjectsListRow = static_cast<std::size_t>(-20);
++                      kFrameObjectsRow = static_cast<std::size_t>(-19), kFrameObjectsListRow = static_cast<std::size_t>(-20),
++                      kFrameHudRow = static_cast<std::size_t>(-21),
++                      kFrameFillRow = static_cast<std::size_t>(-22);
+ // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
+ // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
+ // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
+@@ -1640,10 +1642,12 @@ void menu_paint(bool show_again) {
+                 debug_row(kViewRow, "Picture shown", kViews[std::clamp(ps2::debug_view(), 0, 3)]);
+                 debug_row(kStatsRow, "Stats on screen (FPS, CPU, GPU, scene)", g_stats_on ? "<  on  >" : "<  off >");
+                 {
+-                    static const char *const kFrameViews[] = {"<  the picture  >", "<  gaps in magenta  >", "<  depth moved  >", "<  bones (a colour each)  >",
+-                                                              "<  moving things (a colour each)  >"};
+-                    debug_row(kFrameViewRow, "Frame generation: what the made pictures show", kFrameViews[std::clamp(ps2::frame_generation_view(), 0, 4)]);
++                    static const char *const kFrameViews[] = {"<  the picture  >", "<  gaps (magenta, cyan)  >", "<  depth moved  >", "<  bones (a colour each)  >",
++                                                              "<  moving things (a colour each)  >", "<  the HUD kept (green)  >"};
++                    debug_row(kFrameViewRow, "Frame generation: what the made pictures show", kFrameViews[std::clamp(ps2::frame_generation_view(), 0, 5)]);
+                     debug_row(kFrameLogRow, "Frame generation: each step in the log", ps2::frame_generation_log() ? "<  on  >" : "<  off >");
++                    debug_row(kFrameHudRow, "Frame generation: the HUD's boxes", ps2::frame_generation_hud_mask() ? "<  only its own pixels stay  >" : "<  kept whole  >");
++                    debug_row(kFrameFillRow, "Frame generation: the gaps behind what moved aside", ps2::frame_generation_fill_before() ? "<  from the step before  >" : "<  stretched from beside  >");
+                     debug_row(kFrameObjectsRow, "Frame generation: move the things that moved (not characters)", ps2::frame_generation_objects() ? "<  on  >" : "<  off >");
+                     debug_row(kFrameObjectsListRow, "Frame generation: each moved thing in the log", ps2::frame_generation_objects_list() ? "<  on  >" : "<  off >");
+                     debug_row(kSavePicturesRow, "Save the next 6 pictures as shown (with SMAA's and frame generation's maps; for reports)", "now");
+@@ -2352,7 +2356,8 @@ void native_option_rows() {
+             return std::string(kNames[std::clamp(g_keys.frame_generation, 0, 2)]);
+         }, command(Command::frame_generation));
+     spin("Pictures a second", "With frame generation: how many pictures a second are shown (the game's 60, or 120 to 240, or no limit)", [] {
+-            return g_keys.fps_limit <= 0 ? std::string("NO LIMIT") : std::to_string(g_keys.fps_limit);
++            const std::string n = g_keys.fps_limit <= 0 ? std::string("NO LIMIT") : std::to_string(g_keys.fps_limit);
++            return g_keys.frame_generation || g_keys.fps_limit == 60 ? n : n + " (FRAME GENERATION IS OFF)";   // v0.10.9: above 60 it needs it
+         }, command(Command::fps_limit));
+     spin("Window size", "The window's size", [] {
+             if (!g_window || (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN)) return std::string("FULL SCREEN");
+@@ -2765,15 +2770,26 @@ void menu_command(quickmenu::Command c, int step) {
+             break;
+         }
+         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kFrameViewRow) {
+-            static const char *const kNotes[] = {"Made pictures: the picture", "Made pictures: the places nothing landed on, in magenta (filled from the background)",
++            static const char *const kNotes[] = {"Made pictures: the picture", "Made pictures: the gaps: magenta stretched from beside, cyan from the step before's picture",
+                                                  "Made pictures: the depth moved instead of the colours (near bright)",
+                                                  "Made pictures: the pixels moved with a character's bone, a colour per bone",
+-                                                 "Made pictures: the pixels moved with a thing that moved (car, debris, door), a colour per thing"};
+-            const int k = (ps2::frame_generation_view() + (step < 0 ? 4 : 1)) % 5;
++                                                 "Made pictures: the pixels moved with a thing that moved (car, debris, door), a colour per thing",
++                                                 "Made pictures: the HUD's own pixels, kept where they are, in green (the rest of its boxes moves with the scene)"};
++            const int k = (ps2::frame_generation_view() + (step < 0 ? 5 : 1)) % 6;
+             ps2::set_frame_generation_view(k);
+             g_recomp_note = kNotes[k];
+             break;
+         }
++        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kFrameFillRow) {
++            ps2::set_frame_generation_fill_before(!ps2::frame_generation_fill_before());
++            g_recomp_note = ps2::frame_generation_fill_before() ? "Gaps take what the step before saw there (cyan in the gaps view), else are stretched from beside" : "Gaps are only stretched from beside them (to compare)";
++            break;
++        }
++        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kFrameHudRow) {
++            ps2::set_frame_generation_hud_mask(!ps2::frame_generation_hud_mask());
++            g_recomp_note = ps2::frame_generation_hud_mask() ? "Made pictures keep only the HUD's own pixels; the scene seen round its icons moves" : "Made pictures keep the HUD's boxes whole (to compare)";
++            break;
++        }
+         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kFrameObjectsListRow) {
+             ps2::set_frame_generation_objects_list(!ps2::frame_generation_objects_list());
+             g_recomp_note = ps2::frame_generation_objects_list() ? "Each thing found to have moved goes in the log (where, how far, how far off a rigid move)" : "Moved things are no longer listed in the log";
+@@ -3709,6 +3725,9 @@ void show_speed() {
+                 char d[64];
+                 std::snprintf(d, sizeof d, "%.0f shown, %.0f from the game", static_cast<double>(made - made0) / (at - at0), static_cast<double>(taken - taken0) / (at - at0));
+                 g_stats_rows.push_back({"Pictures a second", d});
++                // v0.10.9: FPS is what the screen gets: above 60 the pictures frame generation shows, not the game's 60 refreshes
++                std::snprintf(a, sizeof a, "%.1f (frame generation)", static_cast<double>(made - made0) / (at - at0));
++                g_stats_rows[0].second = a;
+             }
+             made0 = made, taken0 = taken, at0 = at;
+         }
+diff --git a/runtime/include/ps2/video.hpp b/runtime/include/ps2/video.hpp
+index 2fd9a8f..9946994 100644
+--- a/runtime/include/ps2/video.hpp
++++ b/runtime/include/ps2/video.hpp
+@@ -61,6 +61,12 @@ void set_frame_generation_objects(bool on);
+ bool frame_generation_objects();
+ // Settings > Debug: each thing found to have moved, one line in the log (where, how far, how far off a rigid move)
+ void set_frame_generation_objects_list(bool on);
++// v0.10.9, Settings > Debug: in the made pictures only the HUD's own pixels stay (on), or its boxes whole (off, to compare)
++void set_frame_generation_hud_mask(bool on);
++bool frame_generation_hud_mask();
++// v0.10.9, Settings > Debug: the gaps behind what moved aside filled from the step before's picture (on), or only stretched from beside them
++void set_frame_generation_fill_before(bool on);
++bool frame_generation_fill_before();
+ bool frame_generation_objects_list();
+ int fps_limit();
+ void set_paced_threads(bool on);
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+index 3002606..6221498 100644
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -126,17 +126,26 @@ struct SmaaJob { bool on = false; std::uint32_t base = 0, width = 0, height = 0;
+ // rawdanger-recomp (v0.10.5): frame generation (interp.wgsl): the picture on screen moved to the camera of a moment between two
+ // game steps, from its depth (copied when its 3D was finished) and the game's world-to-screen matrices of the two steps
+ WGPUComputePipeline g_interp_clear = nullptr, g_interp_splat = nullptr, g_interp_resolve = nullptr, g_interp_fill = nullptr;
++WGPUComputePipeline g_interp_splat_prev = nullptr, g_interp_resolve_prev = nullptr;   // v0.10.9: the step before's picture, for the gaps
+ WGPUBindGroupLayout g_interp_layout = nullptr;
+ // The parameters go in a ring of slots: a present's queue write lands before its commands are submitted (the submit thread hands
+ // them over later), so the next present must not write over the same buffer
+ constexpr int kInterpSlots = 8;
+-WGPUBuffer g_interp_work = nullptr, g_interp_params[kInterpSlots] = {}, g_interp_depth[2] = {nullptr, nullptr};
+-WGPUBindGroup g_interp_group[kInterpSlots][2] = {};   // per slot, per depth snapshot
++// v0.10.9: three snapshots (depth and colours) in turn: the step shown, the step before it (the gaps behind a moving thing are
++// filled from what that one saw there), and the next, being taken while those two are shown. g_interp_pic: each step's picture
++// as shown (its final colours), taken at its first made picture; g_interp_pic_id: which step's it holds
++constexpr int kInterpSnaps = 3;
++WGPUBuffer g_interp_work = nullptr, g_interp_params[kInterpSlots] = {}, g_interp_depth[kInterpSnaps] = {}, g_interp_pic[kInterpSnaps] = {};
++std::uint64_t g_interp_pic_id[kInterpSnaps] = {}, g_interp_pic_words = 0;
++WGPUBindGroup g_interp_group[kInterpSlots][kInterpSnaps] = {};   // per slot, per depth snapshot
+ WGPUBuffer g_interp_bones[kInterpSlots] = {};          // v0.10.6: per slot, the characters and their bones' moves (interp.wgsl binding 4)
+ int g_interp_slot = 0;
+ std::uint64_t g_interp_words = 0;
+-constexpr std::uint32_t kInterpParamBytes = 464 * 4;   // interp.wgsl Params
++constexpr std::uint32_t kInterpParamBytes = 500 * 4;   // interp.wgsl Params (v0.10.9: + the step before's inverse and its flags)
+ constexpr std::uint32_t kInterpDepthWords = 1024u * 1024u;   // the game's picture, one value per game pixel (640 x 448 here)
++// v0.10.9: the same buffer then holds the 3D picture's colours as taken with the depth (before the HUD): which pixels of a HUD box
++// are the HUD's, and which are the scene seen around it
++constexpr std::uint32_t kInterpSnapWords = 2u * kInterpDepthWords;
+ // rawdanger-recomp (v0.10.7): more pictures than the console's 60. With frame generation on and a limit above 60 (Settings >
+ // Display > Pictures a second), the game's presents only take its picture (after SMAA) into g_paced_src; the window thread shows
+ // pictures made from it at its own pace (present_paced), each with the camera of the moment it is shown (by the clock).
+@@ -150,12 +159,12 @@ std::uint64_t g_words = 0;
+ std::uint64_t g_made = 0, g_taken = 0;   // pictures shown, game pictures taken (the stats)
+ }
+ struct CopyJob { bool on = false, store = false; std::uint32_t base = 0; std::uint64_t n = 0; } g_copy_job;   // to (store) or from g_paced_src
+-struct InterpJob { bool on = false; int buf = 0; std::uint32_t base = 0, width = 0, height = 0; float p[kInterpParamBytes / 4] = {}; std::vector<float> bones; } g_interp_job;
++struct InterpJob { bool on = false; int buf = 0; std::uint64_t cur_id = 0, prev_id = 0; std::uint32_t base = 0, width = 0, height = 0; float p[kInterpParamBytes / 4] = {}; std::vector<float> bones; } g_interp_job;
+ namespace interp {
+ // 0 off, 1 smooth (the picture shown with the camera between the last two steps: two thirds of a step later, always right),
+ // 2 predict (the camera carried on past the last step: no delay, a little off where it turns)
+ std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_FRAME_GEN"); return v ? std::clamp(std::atoi(v), 0, 2) : 0; }()};
+-struct Pic { bool valid = false; int buf = 0; float m[16] = {}; float ofx = 0, ofy = 0; std::uint32_t w = 0, h = 0; int limbs = 0; float limb[12][8] = {};
++struct Pic { bool valid = false; bool colour = false; int buf = 0; std::uint64_t id = 0; float m[16] = {}; float ofx = 0, ofy = 0; std::uint32_t w = 0, h = 0; int limbs = 0; float limb[12][8] = {};
+              std::vector<float> bones; int nbones = 0;      // v0.10.6: every character's bones (system.cpp all_bones_world, 21 floats each)
+              std::vector<float> objects; int nobjects = 0; };   // v0.10.8: the things that moved (gs.cpp motion, 24 floats each)
+ constexpr int kBoneFloats = 21, kMaxChars = 64, kMaxBones = 2048, kMaxObjects = 128;
+@@ -167,7 +176,10 @@ Pic g_cur, g_prev;
+ bool g_captured = false;
+ int g_pending = 0;
+ Pic g_cap;
+-std::uint32_t g_cap_zbp = 0, g_cap_zpsm = 0, g_cap_bw = 0, g_cap_draws = 0;
++std::uint32_t g_cap_zbp = 0, g_cap_zpsm = 0, g_cap_bw = 0, g_cap_draws = 0, g_cap_fbp = 0, g_cap_fpsm = 0;
++bool g_cap_colour = false;   // the colours were taken too (a frame buffer the engine reads as 32-bit colours)
++std::atomic<bool> g_fill_before{[] { const char *v = std::getenv("PS2_FRAME_GEN_FILL_BEFORE"); return !(v && *v == '0'); }()};   // Settings > Debug
++std::atomic<bool> g_hud_mask_on{[] { const char *v = std::getenv("PS2_FRAME_GEN_HUD_MASK"); return !(v && *v == '0'); }()};   // Settings > Debug
+ int g_since = 1000, g_period = 3;
+ std::chrono::steady_clock::time_point g_mark_time{};   // v0.10.7: when the last step's mark came (the paced pictures' clock)
+ double g_step_seconds = 3.0 / 59.94;                   // v0.10.7: the real time between two steps' marks, smoothed
+@@ -178,7 +190,7 @@ std::atomic<bool> g_log_on{std::getenv("PS2_FRAME_GEN_LOG") != nullptr};   // Se
+ inline bool log_on() { return g_log_on.load(std::memory_order_relaxed); }
+ // Settings > Debug: 0 the picture, 1 the places nothing landed on in magenta, 2 the depth moved (bright near); PS2_FRAME_GEN_HOLES /
+ // PS2_FRAME_GEN_DEPTH at the start
+-std::atomic<int> g_view{std::getenv("PS2_FRAME_GEN_HOLES") ? 1 : std::getenv("PS2_FRAME_GEN_DEPTH") ? 2 : std::getenv("PS2_FRAME_GEN_BONES_VIEW") ? 3 : std::getenv("PS2_FRAME_GEN_OBJECTS_VIEW") ? 4 : 0};
++std::atomic<int> g_view{std::getenv("PS2_FRAME_GEN_HOLES") ? 1 : std::getenv("PS2_FRAME_GEN_DEPTH") ? 2 : std::getenv("PS2_FRAME_GEN_BONES_VIEW") ? 3 : std::getenv("PS2_FRAME_GEN_OBJECTS_VIEW") ? 4 : std::getenv("PS2_FRAME_GEN_HUD_VIEW") ? 5 : 0};
+ }
+ // PS2_PRESENT_DUMP / Settings > Debug > Save the next pictures: the presents to write (present())
+ std::mutex g_dump_mutex;
+@@ -3076,43 +3088,71 @@ void encode_interp(WGPUCommandEncoder enc) {
+     const InterpJob job = std::move(g_interp_job);
+     g_interp_job.on = false;
+     g_interp_job.bones.clear();
+-    if (!job.on || !g_interp_splat || job.width == 0 || job.height == 0 || !g_interp_depth[job.buf & 1]) return;
++    if (!job.on || !g_interp_splat || job.width == 0 || job.height == 0 || !g_interp_depth[job.buf]) return;
+     const std::uint64_t n = static_cast<std::uint64_t>(job.width) * job.height;
+-    if (n * 3 > g_interp_words || !g_interp_group[0][0]) {
+-        if (g_interp_work && n * 3 > g_interp_words) wgpuBufferRelease(g_interp_work), g_interp_work = nullptr;
++    if (n > g_interp_pic_words) {   // the pictures kept (made again, larger: none kept yet)
++        for (int i = 0; i < kInterpSnaps; ++i) {
++            if (g_interp_pic[i]) wgpuBufferRelease(g_interp_pic[i]);
++            g_interp_pic[i] = make_buffer(n * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
++            g_interp_pic_id[i] = 0;
++        }
++        g_interp_pic_words = n;
++        for (auto &slot : g_interp_group)
++            for (WGPUBindGroup &g : slot)
++                if (g) wgpuBindGroupRelease(g), g = nullptr;
++    }
++    if (n * 5 > g_interp_words || !g_interp_group[0][0]) {
++        if (g_interp_work && n * 5 > g_interp_words) wgpuBufferRelease(g_interp_work), g_interp_work = nullptr;
+         for (auto &slot : g_interp_group)
+             for (WGPUBindGroup &g : slot)
+                 if (g) wgpuBindGroupRelease(g), g = nullptr;
+-        g_interp_words = std::max<std::uint64_t>(n * 3, g_interp_words);
++        g_interp_words = std::max<std::uint64_t>(n * 5, g_interp_words);
+         if (!g_interp_work) g_interp_work = make_buffer(g_interp_words * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
++        for (int i = 0; i < kInterpSnaps; ++i)
++            if (!g_interp_depth[i]) g_interp_depth[i] = make_buffer(kInterpSnapWords * 4ull, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc);
+         for (int slot = 0; slot < kInterpSlots; ++slot)
+-        for (int i = 0; i < 2; ++i) {
+-            if (!g_interp_depth[i]) g_interp_depth[i] = make_buffer(kInterpDepthWords * 4ull, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc);
+-            WGPUBindGroupEntry be[5] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
++        for (int i = 0; i < kInterpSnaps; ++i) {
++            const int before = (i + kInterpSnaps - 1) % kInterpSnaps;   // the step before's snapshot and picture
++            WGPUBindGroupEntry be[7] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
++                                        WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+             be[0].binding = 0; be[0].buffer = g_scratch; be[0].size = WGPU_WHOLE_SIZE;
+             be[1].binding = 1; be[1].buffer = g_interp_work; be[1].size = WGPU_WHOLE_SIZE;
+             be[2].binding = 2; be[2].buffer = g_interp_depth[i]; be[2].size = WGPU_WHOLE_SIZE;
+             be[3].binding = 3; be[3].buffer = g_interp_params[slot]; be[3].size = kInterpParamBytes;
+             be[4].binding = 4; be[4].buffer = g_interp_bones[slot]; be[4].size = WGPU_WHOLE_SIZE;
++            be[5].binding = 5; be[5].buffer = g_interp_depth[before]; be[5].size = WGPU_WHOLE_SIZE;
++            be[6].binding = 6; be[6].buffer = g_interp_pic[before]; be[6].size = WGPU_WHOLE_SIZE;
+             WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+             bd.layout = g_interp_layout;
+-            bd.entryCount = 5;
++            bd.entryCount = 7;
+             bd.entries = be;
+             g_interp_group[slot][i] = wgpuDeviceCreateBindGroup(g_device, &bd);
+         }
+     }
+     const int slot = g_interp_slot;
+     g_interp_slot = (g_interp_slot + 1) % kInterpSlots;
+-    wgpuQueueWriteBuffer(g_queue, g_interp_params[slot], 0, job.p, kInterpParamBytes);
++    // v0.10.9: this step's picture kept (its first made picture: the game's own is in the scratch buffer now), and the step
++    // before's used for the gaps if it was kept and nothing came between
++    float p[kInterpParamBytes / 4];
++    std::memcpy(p, job.p, sizeof p);
++    if (g_interp_pic_id[job.buf] != job.cur_id) {
++        wgpuCommandEncoderCopyBufferToBuffer(enc, g_scratch, static_cast<std::uint64_t>(job.base) * 4, g_interp_pic[job.buf], 0, n * 4);
++        g_interp_pic_id[job.buf] = job.cur_id;
++    }
++    const int before = (job.buf + kInterpSnaps - 1) % kInterpSnaps;
++    const bool use_before = p[480] > 0.5f && job.prev_id != 0 && g_interp_pic_id[before] == job.prev_id;
++    p[480] = use_before ? 1.0f : 0.0f;
++    wgpuQueueWriteBuffer(g_queue, g_interp_params[slot], 0, p, kInterpParamBytes);
+     if (!job.bones.empty()) wgpuQueueWriteBuffer(g_queue, g_interp_bones[slot], 0, job.bones.data(), job.bones.size() * 4);
+     WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+     WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
+-    wgpuComputePassEncoderSetBindGroup(pass, 0, g_interp_group[slot][job.buf & 1], 0, nullptr);
++    wgpuComputePassEncoderSetBindGroup(pass, 0, g_interp_group[slot][job.buf], 0, nullptr);
+     const std::uint32_t groups = static_cast<std::uint32_t>((n + 63) / 64);
+     wgpuComputePassEncoderSetPipeline(pass, g_interp_clear);
+     wgpuComputePassEncoderDispatchWorkgroups(pass, std::min(groups, 1024u), (groups + 1023) / 1024, 1);
+     const std::uint32_t gx = (job.width + 7) / 8, gy = (job.height + 7) / 8;
+-    for (WGPUComputePipeline step : {g_interp_splat, g_interp_resolve, g_interp_fill}) {
++    for (WGPUComputePipeline step : {g_interp_splat, g_interp_resolve, g_interp_splat_prev, g_interp_resolve_prev, g_interp_fill}) {
++        if (!use_before && (step == g_interp_splat_prev || step == g_interp_resolve_prev)) continue;
+         wgpuComputePassEncoderSetPipeline(pass, step);
+         wgpuComputePassEncoderDispatchWorkgroups(pass, gx, gy, 1);
+     }
+@@ -3143,9 +3183,9 @@ bool make_interp() {
+     md.nextInChain = &source.chain;
+     WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
+     if (!module) return false;
+-    WGPUBindGroupLayoutEntry le[5] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
+-                                      WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+-    for (int i = 0; i < 5; ++i) {
++    WGPUBindGroupLayoutEntry le[7] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
++                                      WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
++    for (int i = 0; i < 7; ++i) {
+         le[i].binding = static_cast<std::uint32_t>(i);
+         le[i].visibility = WGPUShaderStage_Compute;
+     }
+@@ -3154,17 +3194,19 @@ bool make_interp() {
+     le[2].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+     le[3].buffer.type = WGPUBufferBindingType_Uniform;
+     le[4].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
++    le[5].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;   // v0.10.9: the step before's depth (and colours)
++    le[6].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;   // and its picture as shown
+     WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+-    ld.entryCount = 5;
++    ld.entryCount = 7;
+     ld.entries = le;
+     g_interp_layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
+     WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+     pld.bindGroupLayoutCount = 1;
+     pld.bindGroupLayouts = &g_interp_layout;
+     WGPUPipelineLayout layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
+-    WGPUComputePipeline *slots[4] = {&g_interp_clear, &g_interp_splat, &g_interp_resolve, &g_interp_fill};
+-    const char *entries[4] = {"clear", "splat", "resolve", "fill"};
+-    for (int i = 0; i < 4; ++i) {
++    WGPUComputePipeline *slots[6] = {&g_interp_clear, &g_interp_splat, &g_interp_resolve, &g_interp_fill, &g_interp_splat_prev, &g_interp_resolve_prev};
++    const char *entries[6] = {"clear", "splat", "resolve", "fill", "splat_prev", "resolve_prev"};
++    for (int i = 0; i < 6; ++i) {
+         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+         cd.layout = layout;
+         cd.compute.module = module;
+@@ -3250,9 +3292,10 @@ void plan_interp(std::uint32_t base, std::uint32_t width, std::uint32_t height,
+     float boxes[32 * 4];
+     const unsigned nb = std::min(ps2::gs::ui_boxes(boxes), 32u);
+     u[40] = nb, u[41] = cur.w, u[42] = static_cast<std::uint32_t>(cur.limbs);
++    u[43] = cur.colour ? cur.w * cur.h : 0u;   // v0.10.9: where the colours taken with the depth are (0: none, the HUD boxes kept whole)
+     j.p[44] = f - 1.0f;
+     const int view = interp::g_view.load(std::memory_order_relaxed);
+-    j.p[45] = view == 2 ? 1.0f : 0.0f;   // debug: the depth moved instead of the colours
++    j.p[45] = view == 2 ? 1.0f : view == 5 ? -1.0f : 0.0f;   // debug: the depth moved instead of the colours (2); the HUD's pixels kept, green (5)
+     j.p[46] = view == 1 ? 1.0f : 0.0f;   // debug: the places nothing landed on, magenta
+     j.p[47] = view == 3 ? 1.0f : view == 4 ? -1.0f : 0.0f;   // debug: the pixels moved with a bone (3) or a thing (4), a colour each
+     for (unsigned b = 0; b < nb; ++b) {
+@@ -3387,6 +3430,16 @@ void plan_interp(std::uint32_t base, std::uint32_t width, std::uint32_t height,
+         out[2] = static_cast<float>(nobj);
+     }
+     j.on = true, j.buf = cur.buf, j.base = base, j.width = width, j.height = height;
++    j.cur_id = cur.id, j.prev_id = prev.id;
++    {   // v0.10.9: the step before's picture, back to the world with its own matrix, for the gaps (encode_interp checks it was kept)
++        double pinv[16];
++        const bool ok = g_fill_before.load(std::memory_order_relaxed) && prev.buf == (cur.buf + kInterpSnaps - 1) % kInterpSnaps && invert4(prev.m, pinv);
++        if (ok)
++            for (int i = 0; i < 16; ++i) j.p[464 + i] = static_cast<float>(pinv[i]);
++        j.p[480] = ok ? 1.0f : 0.0f;
++        j.p[481] = prev.ofx, j.p[482] = prev.ofy;
++        for (int i = 0; i < 16; ++i) j.p[484 + i] = prev.m[i];   // and the matrix itself (where the hero's head was in that picture)
++    }
+     ++g_generated;
+     if (interp::log_on()) {
+         // how far the screen's middle (at a background's depth) moves in this made picture
+@@ -5375,14 +5428,27 @@ void interp_copy_depth() {
+     record[0] = g_cap_zbp, record[1] = g_cap_bw, record[2] = w, record[3] = h, record[4] = g_cap_zpsm, record[5] = 0;
+     g_param_records.push_back(record);
+     dispatch_linear(kInterpDepth, w * h, static_cast<std::uint32_t>(g_param_records.size() - 1));
+-    WGPUBuffer &b = g_interp_depth[g_pending & 1];
+-    if (!b) b = make_buffer(kInterpDepthWords * 4ull, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc);
+-    copy_buffer(g_scratch, 0, b, 0, static_cast<std::uint64_t>(w) * h * 4);
++    WGPUBuffer &b = g_interp_depth[g_pending];
++    // v0.10.9: and the colours, after the depth (a 32-bit colour buffer only: 24 and 16 bits keep the whole HUD box)
++    g_cap_colour = g_cap_fbp != 0 && g_cap_fpsm == 0 && g_hud_mask_on.load(std::memory_order_relaxed);
++    if (g_cap_colour) {
++        if (g_live) {
++            const Range colour = pages(g_cap_fbp, g_cap_bw, g_cap_fpsm, 0, 0, static_cast<int>(w) - 1, static_cast<int>(h) - 1);
++            hw::live_reader(colour.lo, colour.hi);
++        }
++        std::array<std::uint32_t, kParamStride / 4> rc{};
++        rc[0] = g_cap_fbp, rc[1] = g_cap_bw, rc[2] = w, rc[3] = h, rc[4] = g_cap_fpsm, rc[5] = w * h;
++        g_param_records.push_back(rc);
++        dispatch_linear(kInterpDepth, w * h, static_cast<std::uint32_t>(g_param_records.size() - 1));
++    }
++    if (!b) b = make_buffer(kInterpSnapWords * 4ull, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc);
++    copy_buffer(g_scratch, 0, b, 0, static_cast<std::uint64_t>(w) * h * 4 * (g_cap_colour ? 2 : 1));
+     if (log_on()) std::fprintf(stderr, "[frame gen] depth copied (%ux%u)\n", w, h);
+ }
+ }
+ 
+-void interp_capture(std::uint32_t zbp, std::uint32_t zpsm, std::uint32_t bw, std::uint32_t w, std::uint32_t h, float ofx, float ofy, std::uint32_t draws) {
++void interp_capture(std::uint32_t zbp, std::uint32_t zpsm, std::uint32_t bw, std::uint32_t w, std::uint32_t h, float ofx, float ofy, std::uint32_t draws,
++                    std::uint32_t fbp, std::uint32_t fpsm) {
+     if (!interp::g_mode.load(std::memory_order_relaxed) || !g_interp_splat || !w || !h || w * h > kInterpDepthWords) return;
+     // copied now: by the time the step's mark comes the game may already have cleared the depth for the next picture (it does with
+     // the threads on). The game reads its picture more than once a step: at the start (a copy of the last picture, the depth just
+@@ -5392,8 +5458,9 @@ void interp_capture(std::uint32_t zbp, std::uint32_t zpsm, std::uint32_t bw, std
+     interp::g_captured = true;
+     interp::g_cap_draws = draws;
+     interp::g_cap.ofx = ofx, interp::g_cap.ofy = ofy, interp::g_cap.w = w, interp::g_cap.h = h;
+-    interp::g_cap_zbp = zbp, interp::g_cap_zpsm = zpsm, interp::g_cap_bw = bw;
++    interp::g_cap_zbp = zbp, interp::g_cap_zpsm = zpsm, interp::g_cap_bw = bw, interp::g_cap_fbp = fbp, interp::g_cap_fpsm = fpsm;
+     interp_copy_depth();
++    interp::g_cap.colour = interp::g_cap_colour;
+ }
+ 
+ 
+@@ -5408,7 +5475,9 @@ void interp_mark(const float *data, int n) {
+         g_prev = g_cur;
+         g_cur = g_cap;
+         g_cur.valid = true;
+-        g_cur.buf = g_pending & 1;
++        g_cur.buf = g_pending;
++        static std::uint64_t ids = 0;
++        g_cur.id = ++ids;
+         std::memcpy(g_cur.m, m, sizeof g_cur.m);
+         g_cur.limbs = 0;
+         g_cur.nbones = 0;
+@@ -5424,7 +5493,7 @@ void interp_mark(const float *data, int n) {
+                 g_cur.nbones = nb;
+             }
+         }
+-        g_pending ^= 1;
++        g_pending = (g_pending + 1) % kInterpSnaps;
+         if (g_prev.valid && period >= 1 && period <= 6) g_period = period;   // refreshes a step takes (3 at 20 a second, 2 at 30)
+         // a cut (a new shot, a load, the camera put back): what the screen's middle shows, near and far, moved more than a
+         // quarter of the picture in one step: no picture is made between the two
+@@ -5492,6 +5561,10 @@ void interp_objects(const float *data, int n, const std::uint64_t *stats) {
+                      static_cast<unsigned long long>(stats[0]), static_cast<unsigned long long>(stats[1]), static_cast<unsigned long long>(stats[2]), g_cur.nobjects);
+ }
+ 
++void set_frame_generation_fill_before(bool on) { interp::g_fill_before.store(on, std::memory_order_relaxed); }
++bool frame_generation_fill_before() { return interp::g_fill_before.load(std::memory_order_relaxed); }
++void set_frame_generation_hud_mask(bool on) { interp::g_hud_mask_on.store(on, std::memory_order_relaxed); }
++bool frame_generation_hud_mask() { return interp::g_hud_mask_on.load(std::memory_order_relaxed); }
+ void set_frame_generation_objects(bool on) { interp::g_objects_on.store(on, std::memory_order_relaxed); }
+ bool frame_generation_objects() { return interp::g_objects_on.load(std::memory_order_relaxed); }
+ 
+@@ -5506,7 +5579,7 @@ int fps_limit() { return paced::g_limit.load(std::memory_order_relaxed); }
+ void set_paced_threads(bool on) { paced::g_threads.store(on, std::memory_order_relaxed); }
+ bool paced() { return paced_on(); }
+ void paced_counts(std::uint64_t &made, std::uint64_t &taken) { made = paced::g_made, taken = paced::g_taken; }
+-void set_frame_generation_view(int view) { interp::g_view.store(std::clamp(view, 0, 4), std::memory_order_relaxed); }
++void set_frame_generation_view(int view) { interp::g_view.store(std::clamp(view, 0, 5), std::memory_order_relaxed); }
+ int frame_generation_view() { return interp::g_view.load(std::memory_order_relaxed); }
+ void set_frame_generation_log(bool on) { interp::g_log_on.store(on, std::memory_order_relaxed); }
+ bool frame_generation_log() { return interp::g_log_on.load(std::memory_order_relaxed); }
+@@ -6351,10 +6424,10 @@ bool show_picture(const DisplaySource &src, bool from_store) {
+                     std::fclose(f);
+                 }
+             }
+-            if (interp::g_cur.valid && g_interp_depth[interp::g_cur.buf & 1]) {   // v0.10.5: frame generation's depth of the picture
++            if (interp::g_cur.valid && g_interp_depth[interp::g_cur.buf]) {   // v0.10.5: frame generation's depth of the picture
+                 const std::uint32_t gw = interp::g_cur.w, gh = interp::g_cur.h;
+                 std::vector<std::uint32_t> z(static_cast<std::size_t>(gw) * gh);
+-                read_back(g_interp_depth[interp::g_cur.buf & 1], z.size() * 4ull, z.data(), 0);
++                read_back(g_interp_depth[interp::g_cur.buf], z.size() * 4ull, z.data(), 0);
+                 if (std::FILE *raw = os::open((dump_file + ".depth.u32").c_str(), "wb")) {
+                     std::fwrite(z.data(), 4, z.size(), raw);
+                     std::fclose(raw);
+diff --git a/runtime/src/gs/gpu/gpu.hpp b/runtime/src/gs/gpu/gpu.hpp
+index 6fe0aca..1a32fd4 100644
+--- a/runtime/src/gs/gpu/gpu.hpp
++++ b/runtime/src/gs/gpu/gpu.hpp
+@@ -34,7 +34,12 @@ void image_data(const std::uint8_t *data, std::size_t bytes);
+ void local_copy(const State &s);
+ void game_filter(const std::uint32_t *p, std::uint32_t n);
+ // rawdanger-recomp (v0.10.5): frame generation (interp.wgsl)
+-void interp_capture(std::uint32_t zbp, std::uint32_t zpsm, std::uint32_t bw, std::uint32_t w, std::uint32_t h, float ofx, float ofy, std::uint32_t draws);
++void interp_capture(std::uint32_t zbp, std::uint32_t zpsm, std::uint32_t bw, std::uint32_t w, std::uint32_t h, float ofx, float ofy, std::uint32_t draws,
++                    std::uint32_t fbp = 0, std::uint32_t fpsm = 0);
++void set_frame_generation_hud_mask(bool on);
++void set_frame_generation_fill_before(bool on);
++bool frame_generation_fill_before();
++bool frame_generation_hud_mask();
+ void interp_mark(const float *data, int n);
+ void interp_objects(const float *data, int n, const std::uint64_t *stats);
+ void set_frame_generation_objects(bool on);
+diff --git a/runtime/src/gs/gpu/interp.wgsl b/runtime/src/gs/gpu/interp.wgsl
+index c3f1d62..5cc81b2 100644
+--- a/runtime/src/gs/gpu/interp.wgsl
++++ b/runtime/src/gs/gpu/interp.wgsl
+@@ -16,7 +16,8 @@ struct Params {
+     mf: array<vec4<f32>, 4>,      // the camera of the moment shown (rows): (world, 1) * mf is the new place
+     size: vec4<u32>,              // width, height (samples), scale, the picture's first word in the scratch buffer
+     off: vec4<f32>,               // the scene's window offset (GS pixels, x y), game width, game height
+-    count: vec4<u32>,             // HUD boxes, the depth snapshot's width (game pixels), the hero's limbs
++    count: vec4<u32>,             // HUD boxes, the depth snapshot's width (game pixels), the hero's limbs, where the colours taken
++                                  // with the depth start in `depth` (v0.10.9; 0: not taken, the HUD boxes kept whole)
+     motion: vec4<f32>,            // x: how far the hero is moved along its last step's move (the moment - 1: 0 at the step itself)
+     boxes: array<vec4<f32>, 32>,  // the HUD's boxes in game pixels: x0 y0 x1 y1
+     limb_a: array<vec4<f32>, 12>, // the hero's limbs in the world: one end and the radius
+@@ -25,6 +26,9 @@ struct Params {
+     move_b: array<vec4<f32>, 12>,
+     caps: array<vec4<f32>, 12>,   // the same limbs on the screen (game pixels): x0 y0 x1 y1
+     caps_z: array<vec4<f32>, 12>, // their radius on the screen, the depth at each end, the limb's number (2: the head)
++    prev_inv: array<vec4<f32>, 4>,// v0.10.9: the inverse of the matrix the step before's picture was drawn with
++    before: vec4<f32>,            // x: that picture is kept (1) and fills the gaps; y, z: its window offset
++    prev_m: array<vec4<f32>, 4>,  // and its matrix
+ }
+ 
+ @group(0) @binding(0) var<storage, read> picture: array<u32>;
+@@ -35,6 +39,12 @@ struct Params {
+ // bones and a radius round them, then its first bone and how many; then the bones from vec4 129, six each: the parent's place, its
+ // own, and the four rows of the matrix that takes a point on the bone from the step drawn to the moment shown
+ @group(0) @binding(4) var<storage, read> bones: array<vec4<f32>>;
++// v0.10.9: the step before: its depth (one value per game pixel) and its picture as shown. A place nothing of this picture lands on
++// (what was behind something that moved aside) takes what the step before saw there, moved to the moment the same way, when it
++// saw the background there; only then is it stretched from beside it. Work: keys (n), colours (n), the result (n), the step
++// before's keys (n) and colours (n).
++@group(0) @binding(5) var<storage, read> prev_depth: array<u32>;
++@group(0) @binding(6) var<storage, read> prev_pic: array<u32>;
+ 
+ // v0.10.8: the things that moved (cars, debris, doors): from vec4 12417, six each: the box's corners in the world (as drawn), then
+ // the four rows of the matrix that takes a point of it back to where it was a step before. bones[0].z: how many.
+@@ -86,15 +96,77 @@ fn bone_at(p: vec3<f32>) -> i32 {
+     return found;
+ }
+ 
+-fn in_hud(gx: f32, gy: f32) -> bool {
++// v0.10.9: is this sample of a HUD box the HUD's? The box is the HUD's draw's rectangle, and most of it is the scene seen
++// round an icon or a letter: kept whole, it stood still while the scene moved (a dark or light rectangle). The 3D picture's
++// colours were taken with the depth, before the HUD (and before the game's colour filter, the AO, the wet look). The final picture
++// differs from them by the filter everywhere; a HUD pixel differs in another way. So: the change at this pixel against the change at
++// the scene just left and just right of the box on the same row; like either of them, it is the scene.
++fn rgb(c: u32) -> vec3<i32> {
++    return vec3<i32>(i32(c & 255u), i32((c >> 8u) & 255u), i32((c >> 16u) & 255u));
++}
++fn hud_box(gx: f32, gy: f32) -> i32 {
+     let n = min(params.count.x, 32u);
+     for (var i = 0u; i < n; i = i + 1u) {
+         let b = params.boxes[i];
+         if (gx >= b.x - 2.0 && gx < b.z + 2.0 && gy >= b.y - 2.0 && gy < b.w + 2.0) {
+-            return true;
++            return i32(i);
++        }
++    }
++    return -1;
++}
++fn scene_change(sx: i32, sy: u32) -> vec3<i32> {
++    let s = i32(params.size.z);
++    let gw = i32(params.count.y);
++    let gx = clamp(sx / s, 0, gw - 1);
++    let gy = i32(sy) / s;
++    let fin = picture[params.size.w + sy * params.size.x + u32(sx)];
++    let shot = depth[params.count.w + u32(gy * gw + gx)];
++    return rgb(fin) - rgb(shot);
++}
++fn hud_core(x: u32, y: u32, i: i32) -> bool {
++    let here = scene_change(i32(x), y);
++    let b = params.boxes[u32(i)];
++    let s = f32(params.size.z);
++    for (var k = 0; k < 2; k = k + 1) {
++        let rx = i32(select(b.z + 5.0, b.x - 5.0, k == 0) * s);
++        if (rx < 0 || rx >= i32(params.size.x)) {
++            continue;
++        }
++        let d = abs(here - scene_change(rx, y));
++        if (max(d.x, max(d.y, d.z)) <= 20) {
++            return false;
++        }
++    }
++    return true;   // unlike both sides (or no side in the picture): the HUD's
++}
++
++// 2: the HUD's (stays), 1: right beside it (its soft edge, a see-through backing: neither kept nor moved, filled from the scene
++// round it, so no copy of the HUD is dragged along), 0: the scene
++fn hud_class(x: u32, y: u32, gx: f32, gy: f32) -> u32 {
++    let i = hud_box(gx, gy);
++    if (i < 0) {
++        return 0u;
++    }
++    if (params.count.w == 0u) {
++        return 2u;
++    }
++    if (hud_core(x, y, i)) {
++        return 2u;
++    }
++    let s = i32(params.size.z);
++    for (var dy = -2; dy <= 2; dy = dy + 1) {
++        for (var dx = -2; dx <= 2; dx = dx + 1) {
++            let nx = i32(x) + dx * s;
++            let ny = i32(y) + dy * s;
++            if ((dx == 0 && dy == 0) || nx < 0 || ny < 0 || nx >= i32(params.size.x) || ny >= i32(params.size.y)) {
++                continue;
++            }
++            if (hud_core(u32(nx), u32(ny), i)) {
++                return 1u;
++            }
+         }
+     }
+-    return false;
++    return 0u;
+ }
+ 
+ // The depth at a game pixel, with thin near things left out: the rain's streaks write their depth one or two pixels wide; a pixel
+@@ -134,7 +206,11 @@ fn land(x: u32, y: u32) -> Landing {
+     let s = f32(params.size.z);
+     let gx = (f32(x) + 0.5) / s;
+     let gy = (f32(y) + 0.5) / s;
+-    if (in_hud(gx, gy)) {
++    let hud = hud_class(x, y, gx, gy);
++    if (hud == 1u) {
++        return r;
++    }
++    if (hud == 2u) {
+         r.ok = true;
+         r.x = i32(x);
+         r.y = i32(y);
+@@ -167,7 +243,7 @@ fn land(x: u32, y: u32) -> Landing {
+         let d = length(vec2<f32>(gx, gy) - (a + ab * t));
+         let zc = mix(params.caps_z[i].y, params.caps_z[i].z, t);
+         // only the head's (the hair): elsewhere the hero writes its depth, and the background beside a limb is not the limb
+-        if (params.caps_z[i].w == 2.0 && d < params.caps_z[i].x * 1.1 && zf < zc * 0.8) {
++        if (params.caps_z[i].w == 2.0 && d < params.caps_z[i].x * 1.3 && zf < zc * 0.8) {   // (v0.10.9: 1.3, was 1.1: long hair)
+             zf = zc;
+         }
+     }
+@@ -239,6 +315,7 @@ fn clear(@builtin(global_invocation_id) gid: vec3<u32>) {
+         return;
+     }
+     atomicStore(&work[i], 0u);
++    atomicStore(&work[3u * n + i], 0u);
+ }
+ 
+ // each sample covers 2 x 2 places where it lands, so a picture stretched by the move has no cracks; the nearest wins each place
+@@ -282,6 +359,11 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
+         let g = min(l.key * 2u, 255u);
+         colour = g | (g << 8u) | (g << 16u);
+     }
++    if (params.motion.y < -0.5 && l.key == 0xFFFFFFFFu) {   // debug (v0.10.9): the HUD's pixels kept where they are, green
++        let c = rgb(colour);
++        let m = vec3<u32>(u32(c.x) / 4u, (u32(c.y) + 255u * 3u) / 4u, u32(c.z) / 4u);
++        colour = m.x | (m.y << 8u) | (m.z << 16u);
++    }
+     let tinted = select(l.bone, l.object + 4096, l.object >= 0);
+     if ((params.motion.w > 0.5 && l.bone >= 0) || (params.motion.w < -0.5 && l.object >= 0)) {   // debug: a colour per bone or per thing
+         let hsh = u32(tinted) * 2654435761u;
+@@ -305,6 +387,157 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
+     }
+ }
+ 
++// v0.10.9: where a sample of the step before's picture lands at the moment shown: only the still background (nothing on a
++// character, a thing that moved, or the HUD), with the step before's own matrix
++fn zat_prev(x: i32, y: i32) -> u32 {
++    let gw = i32(params.count.y);
++    let gh = i32(params.off.w);
++    let cx = clamp(x, 0, gw - 1);
++    let cy = clamp(y, 0, gh - 1);
++    let z = prev_depth[u32(cy * gw + cx)];
++    let zl = prev_depth[u32(cy * gw + clamp(cx - 2, 0, gw - 1))];
++    let zr = prev_depth[u32(cy * gw + clamp(cx + 2, 0, gw - 1))];
++    let margin = max(z / 4u, 256u);
++    if (zl + margin < z && zr + margin < z) {
++        return max(zl, zr);
++    }
++    return z;
++}
++fn land_prev(x: u32, y: u32) -> Landing {
++    var r: Landing;
++    r.ok = false;
++    r.bone = -1;
++    r.object = -1;
++    if (params.before.x < 0.5) {
++        return r;
++    }
++    let w = params.size.x;
++    let h = params.size.y;
++    let s = f32(params.size.z);
++    let gx = (f32(x) + 0.5) / s;
++    let gy = (f32(y) + 0.5) / s;
++    if (hud_box(gx, gy) >= 0) {
++        return r;
++    }
++    let ix = i32(gx);
++    let iy = i32(gy);
++    let z = zat_prev(ix, iy);
++    let margin = max(z / 4u, 256u);
++    for (var k = 0u; k < 4u; k = k + 1u) {
++        let dx = select(select(0, 2, k == 1u), -2, k == 0u);
++        let dy = select(select(0, 2, k == 3u), -2, k == 2u);
++        if (zat_prev(ix + dx, iy + dy) > z + margin) {
++            return r;
++        }
++    }
++    // the hero's hair writes no depth: in the step before's picture it would come back as the wall behind it (a faint copy of the
++    // hair in the gap). Nothing round the hero's head as it was in that picture is used.
++    let limbs_on_screen = min(params.count.z, 12u);
++    for (var i = 0u; i < limbs_on_screen; i = i + 1u) {
++        if (params.caps_z[i].w != 2.0) {
++            continue;
++        }
++        let qa = params.limb_a[i].x * params.prev_m[0] + params.limb_a[i].y * params.prev_m[1] + params.limb_a[i].z * params.prev_m[2] + params.prev_m[3];
++        let qb = params.limb_b[i].x * params.prev_m[0] + params.limb_b[i].y * params.prev_m[1] + params.limb_b[i].z * params.prev_m[2] + params.prev_m[3];
++        if (qa.w > 1e-6 && qb.w > 1e-6) {
++            let a = qa.xy / qa.w - params.before.yz;
++            let ab = qb.xy / qb.w - params.before.yz - a;
++            let t = clamp(dot(vec2<f32>(gx, gy) - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
++            if (length(vec2<f32>(gx, gy) - (a + ab * t)) < params.caps_z[i].x * 1.4) {
++                return r;
++            }
++        }
++    }
++    let px = gx + params.before.y;
++    let py = gy + params.before.z;
++    let hw = px * params.prev_inv[0] + py * params.prev_inv[1] + f32(z) * params.prev_inv[2] + params.prev_inv[3];
++    var q = vec4<f32>(0.0);
++    if (abs(hw.w) < 1e-6 * max(length(hw.xyz), 1e-30)) {
++        q = hw.x * params.mf[0] + hw.y * params.mf[1] + hw.z * params.mf[2] + hw.w * params.mf[3];
++    } else {
++        let p = hw.xyz / hw.w;
++        if (u32(bones[0].y) > 0u && bone_at(p) >= 0) {
++            return r;
++        }
++        if (u32(bones[0].z) > 0u && object_at(p) >= 0) {
++            return r;
++        }
++        let limbs = select(min(params.count.z, 12u), 0u, u32(bones[0].y) > 0u);
++        for (var i = 0u; i < limbs; i = i + 1u) {
++            let a = params.limb_a[i].xyz;
++            let ab = params.limb_b[i].xyz - a;
++            let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
++            if (length(p - (a + ab * t)) < params.limb_a[i].w * 2.0) {
++                return r;
++            }
++        }
++        q = p.x * params.mf[0] + p.y * params.mf[1] + p.z * params.mf[2] + params.mf[3];
++    }
++    if (!(q.w > 1e-6)) {
++        return r;
++    }
++    let nx = (q.x / q.w - params.off.x) * s;
++    let ny = (q.y / q.w - params.off.y) * s;
++    if (!(nx >= -1.0 && ny >= -1.0 && nx < f32(w) && ny < f32(h))) {
++        return r;
++    }
++    r.ok = true;
++    r.x = i32(floor(nx - 0.5));
++    r.y = i32(floor(ny - 0.5));
++    r.key = (z >> 8u) + 1u;
++    return r;
++}
++
++@compute @workgroup_size(8, 8)
++fn splat_prev(@builtin(global_invocation_id) gid: vec3<u32>) {
++    if (gid.x >= params.size.x || gid.y >= params.size.y) {
++        return;
++    }
++    let l = land_prev(gid.x, gid.y);
++    if (!l.ok) {
++        return;
++    }
++    let w = i32(params.size.x);
++    let h = i32(params.size.y);
++    let n = params.size.x * params.size.y;
++    for (var dy = 0; dy < 2; dy = dy + 1) {
++        for (var dx = 0; dx < 2; dx = dx + 1) {
++            let x = l.x + dx;
++            let y = l.y + dy;
++            if (x >= 0 && y >= 0 && x < w && y < h) {
++                atomicMax(&work[3u * n + u32(y * w + x)], l.key);
++            }
++        }
++    }
++}
++
++@compute @workgroup_size(8, 8)
++fn resolve_prev(@builtin(global_invocation_id) gid: vec3<u32>) {
++    if (gid.x >= params.size.x || gid.y >= params.size.y) {
++        return;
++    }
++    let l = land_prev(gid.x, gid.y);
++    if (!l.ok) {
++        return;
++    }
++    let w = i32(params.size.x);
++    let h = i32(params.size.y);
++    let n = params.size.x * params.size.y;
++    let colour = prev_pic[gid.y * params.size.x + gid.x];
++    for (var dy = 0; dy < 2; dy = dy + 1) {
++        for (var dx = 0; dx < 2; dx = dx + 1) {
++            let x = l.x + dx;
++            let y = l.y + dy;
++            if (x >= 0 && y >= 0 && x < w && y < h) {
++                let at = u32(y * w + x);
++                if (atomicLoad(&work[3u * n + at]) == l.key) {
++                    atomicStore(&work[4u * n + at], colour);
++                }
++            }
++        }
++    }
++}
++
+ // A place nobody landed on: what was behind something that moved aside. The nearest landed place to the left and to the right (up
+ // to 48 game pixels away; above and below when neither has one), and of those the farthest from the camera: the background,
+ // stretched over the gap.
+@@ -320,6 +553,12 @@ fn fill(@builtin(global_invocation_id) gid: vec3<u32>) {
+     var colour = 0u;
+     if (atomicLoad(&work[i]) != 0u) {
+         colour = atomicLoad(&work[n + i]);
++    } else if (params.before.x > 0.5 && atomicLoad(&work[3u * n + i]) != 0u) {
++        // v0.10.9: what the step before saw here (the background, still); cyan in the gaps view
++        colour = atomicLoad(&work[4u * n + i]);
++        if (params.motion.z > 0.5) {
++            colour = 0x00FFFF00u;
++        }
+     } else {
+         let reach = i32(params.size.z * 48u);
+         var best = 0xFFFFFFFFu;
+@@ -346,8 +585,11 @@ fn fill(@builtin(global_invocation_id) gid: vec3<u32>) {
+                     let y2 = clamp(y + dirs[d].y * i32(params.size.z) * 6, 0, i32(h) - 1);
+                     let j2 = u32(y2) * w + u32(x2);
+                     let k2 = atomicLoad(&work[j2]);
+-                    let use_j = select(j, j2, k2 != 0u && k2 != 0xFFFFFFFFu && k2 <= k);
+-                    let use_k = select(k, k2, k2 != 0u && k2 != 0xFFFFFFFFu && k2 <= k);
++                    // (v0.10.9: only on the same surface, about as far: past the edge of a wall it would take the sky behind it, a
++                    // light block beside the hero's head as the camera turns)
++                    let same = k2 != 0u && k2 != 0xFFFFFFFFu && k2 <= k && k2 + (k >> 3u) >= k;
++                    let use_j = select(j, j2, same);
++                    let use_k = select(k, k2, same);
+                     if (use_k != 0xFFFFFFFFu && use_k < best) {
+                         best = use_k;
+                         colour = atomicLoad(&work[n + use_j]);
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+index d61b9d0..d6c6648 100644
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -1190,7 +1190,7 @@ void run_ao(std::uint32_t zbp, std::uint32_t zpsm) {
+     // v0.10.5: frame generation takes the finished 3D's depth here (gpu.cpp interp_capture)
+     if (gpu_on() && g_scene_bp && g_scene_bw >= 8 && g_scene_bw <= 16 && gpu::frame_generation()) {
+         gpu::interp_capture(zbp, zpsm, g_scene_bw, g_scene_bw * 64u, 448u, static_cast<float>(g_scene_xyoffset & 0xFFFFu) / 16.0f,
+-                            static_cast<float>((g_scene_xyoffset >> 32) & 0xFFFFu) / 16.0f, g_ao_draws);
++                            static_cast<float>((g_scene_xyoffset >> 32) & 0xFFFFu) / 16.0f, g_ao_draws, g_scene_bp, 0u);   // (32-bit: PSMCT32)
+     }
+         float wet = 0.0f;
+         std::vector<float> caps;
+@@ -1256,7 +1256,7 @@ void note_picture_read(std::uint32_t fbp, std::uint32_t tbp) {   // a textured s
+         // v0.10.5: frame generation does not wait for the AO's 60 pictures (it would be off for 3 s after every load)
+         if (gpu_on() && gpu::frame_generation() && n.fbw >= 8 && n.fbw <= 16)
+             gpu::interp_capture(n.zbp, n.zpsm, n.fbw, n.fbw * 64u, 448u, static_cast<float>(n.xyoffset & 0xFFFFu) / 16.0f,
+-                                static_cast<float>((n.xyoffset >> 32) & 0xFFFFu) / 16.0f, draws);
++                                static_cast<float>((n.xyoffset >> 32) & 0xFFFFu) / 16.0f, draws, n.fbp, 0u);
+ #endif
+         return;
+     }
+@@ -3070,6 +3070,10 @@ int frame_generation() {
+ #ifdef PS2_GPU
+ void set_fps_limit(int fps) { ps2::gs::gpu::set_fps_limit(fps); }
+ void set_frame_generation_objects(bool on) { ps2::gs::gpu::set_frame_generation_objects(on); }
++void set_frame_generation_hud_mask(bool on) { ps2::gs::gpu::set_frame_generation_hud_mask(on); }
++void set_frame_generation_fill_before(bool on) { ps2::gs::gpu::set_frame_generation_fill_before(on); }
++bool frame_generation_fill_before() { return ps2::gs::gpu::frame_generation_fill_before(); }
++bool frame_generation_hud_mask() { return ps2::gs::gpu::frame_generation_hud_mask(); }
+ bool frame_generation_objects() { return ps2::gs::gpu::frame_generation_objects(); }
+ int fps_limit() { return ps2::gs::gpu::fps_limit(); }
+ void set_paced_threads(bool on) { ps2::gs::gpu::set_paced_threads(on); }
+@@ -3088,6 +3092,10 @@ void set_frame_generation_objects_list(bool) {}
+ bool frame_generation_objects_list() { return false; }
+ void set_fps_limit(int) {}
+ void set_frame_generation_objects(bool) {}
++void set_frame_generation_hud_mask(bool) {}
++void set_frame_generation_fill_before(bool) {}
++bool frame_generation_fill_before() { return false; }
++bool frame_generation_hud_mask() { return false; }
+ bool frame_generation_objects() { return false; }
+ int fps_limit() { return 60; }
+ void set_paced_threads(bool) {}
+-- 
+2.43.0
+

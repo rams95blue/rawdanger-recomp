@@ -253,7 +253,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kStepsRow = static_cast<std::size_t>(-15),
                       // v0.10.5: frame generation's test views, its log, and the next pictures saved as shown
                       kFrameViewRow = static_cast<std::size_t>(-16), kFrameLogRow = static_cast<std::size_t>(-17), kSavePicturesRow = static_cast<std::size_t>(-18),
-                      kFrameObjectsRow = static_cast<std::size_t>(-19), kFrameObjectsListRow = static_cast<std::size_t>(-20);
+                      kFrameObjectsRow = static_cast<std::size_t>(-19), kFrameObjectsListRow = static_cast<std::size_t>(-20),
+                      kFrameHudRow = static_cast<std::size_t>(-21),
+                      kFrameFillRow = static_cast<std::size_t>(-22);
 // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
 // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
 // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
@@ -1640,10 +1642,12 @@ void menu_paint(bool show_again) {
                 debug_row(kViewRow, "Picture shown", kViews[std::clamp(ps2::debug_view(), 0, 3)]);
                 debug_row(kStatsRow, "Stats on screen (FPS, CPU, GPU, scene)", g_stats_on ? "<  on  >" : "<  off >");
                 {
-                    static const char *const kFrameViews[] = {"<  the picture  >", "<  gaps in magenta  >", "<  depth moved  >", "<  bones (a colour each)  >",
-                                                              "<  moving things (a colour each)  >"};
-                    debug_row(kFrameViewRow, "Frame generation: what the made pictures show", kFrameViews[std::clamp(ps2::frame_generation_view(), 0, 4)]);
+                    static const char *const kFrameViews[] = {"<  the picture  >", "<  gaps (magenta, cyan)  >", "<  depth moved  >", "<  bones (a colour each)  >",
+                                                              "<  moving things (a colour each)  >", "<  the HUD kept (green)  >"};
+                    debug_row(kFrameViewRow, "Frame generation: what the made pictures show", kFrameViews[std::clamp(ps2::frame_generation_view(), 0, 5)]);
                     debug_row(kFrameLogRow, "Frame generation: each step in the log", ps2::frame_generation_log() ? "<  on  >" : "<  off >");
+                    debug_row(kFrameHudRow, "Frame generation: the HUD's boxes", ps2::frame_generation_hud_mask() ? "<  only its own pixels stay  >" : "<  kept whole  >");
+                    debug_row(kFrameFillRow, "Frame generation: the gaps behind what moved aside", ps2::frame_generation_fill_before() ? "<  from the step before  >" : "<  stretched from beside  >");
                     debug_row(kFrameObjectsRow, "Frame generation: move the things that moved (not characters)", ps2::frame_generation_objects() ? "<  on  >" : "<  off >");
                     debug_row(kFrameObjectsListRow, "Frame generation: each moved thing in the log", ps2::frame_generation_objects_list() ? "<  on  >" : "<  off >");
                     debug_row(kSavePicturesRow, "Save the next 6 pictures as shown (with SMAA's and frame generation's maps; for reports)", "now");
@@ -2352,7 +2356,8 @@ void native_option_rows() {
             return std::string(kNames[std::clamp(g_keys.frame_generation, 0, 2)]);
         }, command(Command::frame_generation));
     spin("Pictures a second", "With frame generation: how many pictures a second are shown (the game's 60, or 120 to 240, or no limit)", [] {
-            return g_keys.fps_limit <= 0 ? std::string("NO LIMIT") : std::to_string(g_keys.fps_limit);
+            const std::string n = g_keys.fps_limit <= 0 ? std::string("NO LIMIT") : std::to_string(g_keys.fps_limit);
+            return g_keys.frame_generation || g_keys.fps_limit == 60 ? n : n + " (FRAME GENERATION IS OFF)";   // v0.10.9: above 60 it needs it
         }, command(Command::fps_limit));
     spin("Window size", "The window's size", [] {
             if (!g_window || (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN)) return std::string("FULL SCREEN");
@@ -2765,13 +2770,24 @@ void menu_command(quickmenu::Command c, int step) {
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kFrameViewRow) {
-            static const char *const kNotes[] = {"Made pictures: the picture", "Made pictures: the places nothing landed on, in magenta (filled from the background)",
+            static const char *const kNotes[] = {"Made pictures: the picture", "Made pictures: the gaps: magenta stretched from beside, cyan from the step before's picture",
                                                  "Made pictures: the depth moved instead of the colours (near bright)",
                                                  "Made pictures: the pixels moved with a character's bone, a colour per bone",
-                                                 "Made pictures: the pixels moved with a thing that moved (car, debris, door), a colour per thing"};
-            const int k = (ps2::frame_generation_view() + (step < 0 ? 4 : 1)) % 5;
+                                                 "Made pictures: the pixels moved with a thing that moved (car, debris, door), a colour per thing",
+                                                 "Made pictures: the HUD's own pixels, kept where they are, in green (the rest of its boxes moves with the scene)"};
+            const int k = (ps2::frame_generation_view() + (step < 0 ? 5 : 1)) % 6;
             ps2::set_frame_generation_view(k);
             g_recomp_note = kNotes[k];
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kFrameFillRow) {
+            ps2::set_frame_generation_fill_before(!ps2::frame_generation_fill_before());
+            g_recomp_note = ps2::frame_generation_fill_before() ? "Gaps take what the step before saw there (cyan in the gaps view), else are stretched from beside" : "Gaps are only stretched from beside them (to compare)";
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kFrameHudRow) {
+            ps2::set_frame_generation_hud_mask(!ps2::frame_generation_hud_mask());
+            g_recomp_note = ps2::frame_generation_hud_mask() ? "Made pictures keep only the HUD's own pixels; the scene seen round its icons moves" : "Made pictures keep the HUD's boxes whole (to compare)";
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kFrameObjectsListRow) {
@@ -3709,6 +3725,9 @@ void show_speed() {
                 char d[64];
                 std::snprintf(d, sizeof d, "%.0f shown, %.0f from the game", static_cast<double>(made - made0) / (at - at0), static_cast<double>(taken - taken0) / (at - at0));
                 g_stats_rows.push_back({"Pictures a second", d});
+                // v0.10.9: FPS is what the screen gets: above 60 the pictures frame generation shows, not the game's 60 refreshes
+                std::snprintf(a, sizeof a, "%.1f (frame generation)", static_cast<double>(made - made0) / (at - at0));
+                g_stats_rows[0].second = a;
             }
             made0 = made, taken0 = taken, at0 = at;
         }

@@ -563,9 +563,9 @@ namespace RawDangerLauncher
             log.BorderStyle = BorderStyle.None;
             log.Location = new Point(28, 144);
             log.Size = new Size(840, 296);
-            log.Visible = false;
+            log.Visible = true;   // v0.10.9: shown while building (the build's lines), hidden with the button
             building.Controls.Add(log);
-            detailsButton = MakeButton(building, Lang.L("Show details", "詳細を表示"), 28, 456, 160, 36, false, delegate { log.Visible = !log.Visible; detailsButton.Text = log.Visible ? Lang.L("Hide details", "詳細を隠す") : Lang.L("Show details", "詳細を表示"); });
+            detailsButton = MakeButton(building, Lang.L("Hide details", "詳細を隠す"), 28, 456, 160, 36, false, delegate { log.Visible = !log.Visible; detailsButton.Text = log.Visible ? Lang.L("Hide details", "詳細を隠す") : Lang.L("Show details", "詳細を表示"); });
             stopButton = MakeButton(building, Lang.L("Stop", "中止"), 748, 456, 120, 36, false, delegate { if (MessageBox.Show(Lang.L("Stop the build?", "ビルドを中止しますか？"), Program.AppName, MessageBoxButtons.YesNo) == DialogResult.Yes) StopBuild(); });
         }
 
@@ -972,6 +972,8 @@ namespace RawDangerLauncher
             public string Image = "";     // the disc image built from: the disc itself, or the Enhanced Edition's hybrid disc
             public int Step, ExitCode;
             public string Problem;
+            public readonly List<string> Flagged = new List<string>();   // v0.10.9: the lines that look like a problem (problems.log)
+            public int Errors, Warnings;
             public string TempDir = "";   // v0.9.9: the build's own temp folder (TEMP / TMP / TMPDIR), deleted when it ends
         }
 
@@ -1316,6 +1318,43 @@ namespace RawDangerLauncher
 
         static readonly Regex StepLine = new Regex(@"^== \[(\d)/6\]\s*(.*)$");
         static readonly Regex NinjaLine = new Regex(@"^\[(\d+)/(\d+)\]");
+        // v0.10.9: a build line that looks like a problem (scanned as it comes; the list goes to games\<game>\problems.log)
+        static readonly Regex ErrorLine = new Regex(@"(\berror\b|\bfatal\b|^FAILED:|\bexception\b|\bcannot\b|\bcould not\b|\bnot found\b|\bdenied\b|\bfailed\b|\bunable to\b|\bmissing\b)", RegexOptions.IgnoreCase);
+        static readonly Regex WarningLine = new Regex(@"(\bwarning\b|\bWARN\b|\bskipped\b|\bretry(ing)?\b|\btimed out\b)", RegexOptions.IgnoreCase);
+        static readonly Regex NotAProblem = new Regex(@"(\b0 errors?\b|\bno errors?\b|-W(no-)?error|-Wno-|error\.(c|cpp|h|hpp|o|obj)\b|errors?_|_errors?\b|\bif not found\b)", RegexOptions.IgnoreCase);
+
+        static void Scan(BuildJob job, string line)
+        {
+            if (NotAProblem.IsMatch(line) && !line.Contains("error:")) return;
+            bool error = ErrorLine.IsMatch(line), warning = !error && WarningLine.IsMatch(line);
+            if (!error && !warning) return;
+            if (error) job.Errors++; else job.Warnings++;
+            if (job.Flagged.Count < 2000) job.Flagged.Add((error ? "ERROR    " : "warning  ") + "step " + job.Step + "  " + job.Clock.Elapsed.ToString(@"hh\:mm\:ss") + "  " + line);
+        }
+
+        // v0.10.9: problems.log next to build.log: what the scan found, with the step and the time, and the launcher's state
+        static string WriteProblems(BuildJob job, Settings settings)
+        {
+            try
+            {
+                string file = Path.Combine(Games.Folder(settings, job.Disc.GameName), "problems.log");
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("Raw Danger PC " + Program.Version + ", " + DateTime.Now.ToString("s") + ", " + job.Disc.Title + (job.Faster ? " (made faster)" : ""));
+                sb.AppendLine("Windows " + Environment.OSVersion.Version + (Environment.Is64BitOperatingSystem ? " 64-bit" : " 32-bit") + ", " + Environment.ProcessorCount + " threads");
+                sb.AppendLine("Program folder: " + Settings.ExeDir);
+                sb.AppendLine("Engine folder: " + settings.PnrDir);
+                try { sb.AppendLine("Free space there: " + (new DriveInfo(Path.GetPathRoot(settings.PnrDir)).AvailableFreeSpace / (1024L * 1024L * 1024L)) + " GB"); } catch (Exception) { }
+                sb.AppendLine("Disc image: " + job.Image);
+                sb.AppendLine("Ended: " + (job.Problem ?? "built") + ", exit code " + job.ExitCode + ", after " + (int)job.Clock.Elapsed.TotalSeconds + " s");
+                sb.AppendLine(job.Errors + " line(s) that look like errors, " + job.Warnings + " like warnings (a scan for words; not every one is a real problem). The whole build is in build.log.");
+                sb.AppendLine();
+                foreach (string f in job.Flagged) sb.AppendLine(f);
+                if (job.Flagged.Count >= 2000) sb.AppendLine("(the first 2000 only)");
+                File.WriteAllText(file, sb.ToString(), new UTF8Encoding(false));
+                return file;
+            }
+            catch (Exception e) { Program.Trace("problems.log not written: " + e.Message); return ""; }
+        }
         string[] StepText { get { return new string[] { "", Lang.L("Reading the disc", "ディスクを読み込み中"), Lang.L("Translating the game's code", "ゲームのコードを変換中"), Lang.L("Test runs (the game plays itself for a while to find more code)", "テスト実行（ゲームを自動で動かして、さらにコードを探します）"),
                                               Lang.L("Compiling the graphics programs", "グラフィックプログラムをコンパイル中"), Lang.L("Compiling the game (the long part)", "ゲームをコンパイル中（一番長い工程）"), Lang.L("Finishing", "仕上げ中") }; } }
 
@@ -1340,6 +1379,7 @@ namespace RawDangerLauncher
                 string line = raw.TrimEnd();
                 if (line == "") continue;
                 if (job.LogFile != null) job.LogFile.WriteLine(line);
+                Scan(job, line);
                 Match m = StepLine.Match(line);
                 if (m.Success)
                 {
@@ -1374,7 +1414,10 @@ namespace RawDangerLauncher
             string seconds = ((int)job.Clock.Elapsed.TotalSeconds).ToString();
             job.Problem = stopping ? Lang.L("stopped by you", "中止されました") : job.ExitCode != 0 ? Lang.L("the build failed with exit code ", "ビルドに失敗しました。終了コード ") + job.ExitCode : Complete(job, seconds);
             if (job.LogFile != null) { job.LogFile.Dispose(); job.LogFile = null; }
-            Program.Trace("build end " + job.Disc.GameName + ": " + (job.Problem ?? "ok") + " after " + seconds + " s");
+            WriteProblems(job, settings);
+            Program.Trace("build end " + job.Disc.GameName + ": " + (job.Problem ?? "ok") + " after " + seconds + " s, " + job.Errors + " error line(s), " + job.Warnings + " warning line(s) (problems.log)");
+            if (job.Errors + job.Warnings > 0)
+                Log(Lang.L("==== scan: ", "==== スキャン: ") + job.Errors + Lang.L(" line(s) like errors, ", " 件のエラーらしき行、") + job.Warnings + Lang.L(" like warnings: games\\", " 件の警告らしき行: games\\") + job.Disc.GameName + "\\problems.log");
             if (job.Problem == null && !job.Faster) BuildTime.Remember(job.Disc.GameName, int.Parse(seconds));
             Log(job.Problem == null ? "==== built " + job.Disc.Title + " in " + (int.Parse(seconds) / 60) + " min" : "==== " + job.Disc.Title + ": " + job.Problem);
             Cleanup(job, job.Problem == null);
@@ -1534,7 +1577,7 @@ namespace RawDangerLauncher
                     what.Text = PatchNames.List(j.Sections, Enhanced.Is(d));
                     doneButtons.Controls.Add(what);
                 }
-                else sb.AppendLine(j.Disc.Title + ": " + j.Problem + Lang.L(". Details: games\\", "。詳細: games\\") + j.Disc.GameName + "\\build.log");
+                else sb.AppendLine(j.Disc.Title + ": " + j.Problem + Lang.L(". Details: games\\", "。詳細: games\\") + j.Disc.GameName + "\\build.log" + Lang.L(" (what looks like a problem: problems.log)", "（問題らしき行: problems.log）"));
             }
             doneText.ForeColor = sb.Length > 0 ? Bad : Text1;
             doneText.Text = (ok > 0 ? (ok == 1 ? Lang.L("Your game is ready.", "ゲームの準備ができました。") : ok + Lang.L(" games are ready.", " 本のゲームの準備ができました。")) + (finished.Count > 0 && finished[0].Shortcut ? Lang.L(" Their shortcuts are on the desktop.", " ショートカットはデスクトップにあります。") : "") + "\n\n" : "") + sb.ToString();

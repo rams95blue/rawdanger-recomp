@@ -1190,7 +1190,7 @@ void run_ao(std::uint32_t zbp, std::uint32_t zpsm) {
     // v0.10.5: frame generation takes the finished 3D's depth here (gpu.cpp interp_capture)
     if (gpu_on() && g_scene_bp && g_scene_bw >= 8 && g_scene_bw <= 16 && gpu::frame_generation()) {
         gpu::interp_capture(zbp, zpsm, g_scene_bw, g_scene_bw * 64u, 448u, static_cast<float>(g_scene_xyoffset & 0xFFFFu) / 16.0f,
-                            static_cast<float>((g_scene_xyoffset >> 32) & 0xFFFFu) / 16.0f, g_ao_draws);
+                            static_cast<float>((g_scene_xyoffset >> 32) & 0xFFFFu) / 16.0f, g_ao_draws, g_scene_bp, 0u);   // (32-bit: PSMCT32)
     }
         float wet = 0.0f;
         std::vector<float> caps;
@@ -1256,7 +1256,7 @@ void note_picture_read(std::uint32_t fbp, std::uint32_t tbp) {   // a textured s
         // v0.10.5: frame generation does not wait for the AO's 60 pictures (it would be off for 3 s after every load)
         if (gpu_on() && gpu::frame_generation() && n.fbw >= 8 && n.fbw <= 16)
             gpu::interp_capture(n.zbp, n.zpsm, n.fbw, n.fbw * 64u, 448u, static_cast<float>(n.xyoffset & 0xFFFFu) / 16.0f,
-                                static_cast<float>((n.xyoffset >> 32) & 0xFFFFu) / 16.0f, draws);
+                                static_cast<float>((n.xyoffset >> 32) & 0xFFFFu) / 16.0f, draws, n.fbp, 0u);
 #endif
         return;
     }
@@ -3070,6 +3070,10 @@ int frame_generation() {
 #ifdef PS2_GPU
 void set_fps_limit(int fps) { ps2::gs::gpu::set_fps_limit(fps); }
 void set_frame_generation_objects(bool on) { ps2::gs::gpu::set_frame_generation_objects(on); }
+void set_frame_generation_hud_mask(bool on) { ps2::gs::gpu::set_frame_generation_hud_mask(on); }
+void set_frame_generation_fill_before(bool on) { ps2::gs::gpu::set_frame_generation_fill_before(on); }
+bool frame_generation_fill_before() { return ps2::gs::gpu::frame_generation_fill_before(); }
+bool frame_generation_hud_mask() { return ps2::gs::gpu::frame_generation_hud_mask(); }
 bool frame_generation_objects() { return ps2::gs::gpu::frame_generation_objects(); }
 int fps_limit() { return ps2::gs::gpu::fps_limit(); }
 void set_paced_threads(bool on) { ps2::gs::gpu::set_paced_threads(on); }
@@ -3088,6 +3092,10 @@ void set_frame_generation_objects_list(bool) {}
 bool frame_generation_objects_list() { return false; }
 void set_fps_limit(int) {}
 void set_frame_generation_objects(bool) {}
+void set_frame_generation_hud_mask(bool) {}
+void set_frame_generation_fill_before(bool) {}
+bool frame_generation_fill_before() { return false; }
+bool frame_generation_hud_mask() { return false; }
 bool frame_generation_objects() { return false; }
 int fps_limit() { return 60; }
 void set_paced_threads(bool) {}

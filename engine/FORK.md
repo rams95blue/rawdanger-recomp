@@ -179,6 +179,12 @@
   degrees in a bone's local turn goes half the way each step; the spine and chest get breathing standing still, a hunch when
   wet, shivering when cold and a lean into turns, turned in the world after they are built (the head and arms follow).
   Settings > Controls > Livelier hero (keys.ini anim_layers, on); Settings > Debug: the layers x4.
+- **0053-rd-frame-generation-hud-and-gaps** (rawdanger-recomp v0.10.9): the 3D picture's colours are taken with its depth;
+  in a HUD box only the HUD's own pixels stay (its change from that picture unlike the scene's beside the box), a 2-pixel ring is
+  filled. Three depth snapshots in turn and each step's picture kept: gaps take what the step before saw there (still background
+  only; not round where the hero's head was). Hair rule 1.3. FPS stat = pictures shown when paced; Pictures a second says when
+  frame generation is off. Settings > Debug: HUD boxes, gap filling, the HUD view; `PS2_FRAME_GEN_HUD_MASK`, `_HUD_VIEW`,
+  `_FILL_BEFORE`.
 - **0052-rd-frame-generation-things** (rawdanger-recomp v0.10.8): frame generation moves things that are not characters: each
   step keeps the vertices of the depth-writing 3D batches of the 640-wide picture (in the world, by the step's matrix), matches each
   with the same batch a step before, and a rigid move (Horn's fit, a tenth off at most, a game pixel or more on the screen) becomes
