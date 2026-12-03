@@ -30,3 +30,37 @@
 0x001C4A50	pool_entry	a0 a list {entries, size, -, count}, a1 an index: the entry
 0x005FD690	world_to_screen	the camera's world-to-screen matrix (4 x 4, rows): x/w y/w the GS window, z/w the depth
 0x0048F730	things_pool	the things pool's address (gp - 0x4740)
+0x0017DC80	camera_frame_step	makes the camera once a step; its first call (0x17DC88) is the camera's step ([Orbit camera] host call 203, PS2_CAMERA_FRAME)
+0x0017D210	camera_step	leaves the direction looked in at +0x1B0 (a unit vector, y down)
+0x0032A890	view_from_direction	builds the view matrix from that direction (with 0x32A490)
+0x00323B64	bone_local	a bone's local matrix (+0x50..+0x80) from its angles
+0x005FD7D0	camera_blocks	one block of 0x490 bytes per camera mode (block + 0x3EC the mode; +0x160 the place)
+0x003A8D40	camera_mode_params	80 bytes per mode (0 follow, 1 first person, 16, 17, 19)
+0x00457660	camera_mode_table	camera_run's jump table on the mode
+0x005FDBAC	camera_yaw	word: the camera's angle (radians), read back by the mouse look
+0x005FDB88	camera_height	word: the height offset (-3.6 to 1.2)
+0x00490000	graphics_block_ptr	word: G (gp - 0x3E70); G+0x24C the vblanks a step waits for (3 US), G+0x23C every vblank, G+0x254 since the last picture
+0x002CBD10	set_vblanks_per_step	a0: the vblanks a step waits for (G+0x24C)
+0x002CBBA0	vblank_counter	the vblank callback: counts G+0x23C and G+0x254, flips when a picture is due
+0x002DA670	vblank_interrupt	runs up to four callbacks from the table at 0x6C3060
+0x0048F310	weather	word: the map's weather (0 dry, 1-3 rain, 4-6 snow; JP 0x48DE90)
+0x0048F530	load_done	byte (gp - 0x4940): the loading screen's done flag
+0x00181E80	gameload_init	GAMELOAD scene's set-up (states 0x181E20 -> 0x181DD0 -> 0x181D80 -> 0x181D20)
+0x00185A10	loading_screen_init	the loading-screen task (states 0x185880 -> 0x185700 -> 0x1856C0)
+0x002C76A0	fade_step	updates the fade state 0x6A4198 once per main-loop pass
+0x002C77E0	fade_reset	(the call at 0x11B2B8 the fast-loading fix takes out)
+0x0016ED40	scene_set	a0 the scene's number
+0x003A7FE8	scene_records	24 bytes each (flags, ?, name, set-up task, update)
+0x001880D0	debsel_update	scene 40 DEBSEL's update
+0x001884C0	mapsel_update	scene 41 MAP SEL's update ("MAP SELECT", "AREA %s", "GATE %d" at 0x45C9B8)
+0x0030FCE0	render_commands	the render command interpreter
+0x002D6A50	tex_get_image	TexGetTEXimage(id): id -> the table at 0x6AA9A0
+0x00310D80	map_piece_matrix	loads a map piece's matrix from the palette in VU0 data memory
+0x00311960	object_matrix_pack	packs an object matrix for VU1
+0x003109A0	matrix_multiply	4 x 4 (0x310A50 unit, 0x310A20 length, 0x310990 copy, 0x310960 store to obj+0x40)
+0x0029C000	t2mcard	the game's memory-card layer (0x29C000-0x29F000; block 0x695260)
+0x002A2160	mccheck_setup	MCCHECK's set-up: the card flow (tasks 0x2A1F20, 0x2A1EE0, 0x2A2020)
+0x002CC208	gs_set_def_dbuff	sceGsSetDefDBuff(db, psm, w, h, ztest, zpsm, clear)
+0x00212BC0	fmv_player	plays a movie, waits for its end (0x212DC8)
+0x003CC754	documents_table	the documents' text pointers, one entry every 0x20 bytes (EU 0x3CC6D4)
+0x0043F170	pad_mask_table	the game's button mask table (0-15 DualShock2 bits)

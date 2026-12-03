@@ -119,3 +119,9 @@ version, Windows, the folders and the free space there, the disc image, how the 
 step and time. It is a scan for words, not a judge: not every line in it is a real problem (CMake's "could not find" for an
 optional part, for one). The whole build stays in build.log, the launcher's own steps in launcher.log.
 
+## The symbol map (v0.10.10)
+
+`rd.py sym 0x2CBD10` gives what is known of an address (tools/rd_symbols.txt, or the nearest symbol before it) and every line of
+docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
+`rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
+
