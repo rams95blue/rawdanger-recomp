@@ -258,3 +258,17 @@ Looking at the made pictures as the camera turns round the hero showed what stil
 Still at the step's rate (nothing to move them by): the game's logic and input, rain, smoke and glows (they write no depth),
 lights and texture animation, water and cloth that bend without bones, the HUD's own changes, and things cut at the picture's edge.
 
+## v0.10.10: things crossing the picture's edge
+
+v0.10.8 left out any batch with a corner at or past the picture's edge: the game cuts what crosses it there, and those corners are
+not points of the thing (taken for one, a wall cut at the edge seemed to slide with the camera). So a car half on screen was not
+moved, and nearly every big piece of the scene was out (1700 of the 2000 batches of a step in the first chapter). Now each corner
+is marked when it is drawn: one within 2 game pixels of the edge, or past it, has no place, and nor has one at the near plane (within
+1.5 m of the eye: where the game cut what goes behind the camera, it moves with the eye). A batch is compared by its other corners
+(the same ones a step before), at least 4 of them, with the same checks as before (a rigid move, a game pixel on the screen).
+
+Checked on four saved scenes, still: none moved in three; in the first chapter's street, 5 a step: long thin strips past the wall,
+below the street, sliding sideways 0.7 to 1.7 m a step while the eye stays put (with near-perfect rigid fits), the flood water
+running in the river; those are moved now, as they should be. The log line of each moved thing (Settings > Debug, each moved thing
+in the log) also gives its move and the eye's, to tell a thing that moves from one drawn with another step's camera.
+

@@ -179,6 +179,9 @@
   degrees in a bone's local turn goes half the way each step; the spine and chest get breathing standing still, a hunch when
   wet, shivering when cold and a lean into turns, turned in the world after they are built (the head and arms follow).
   Settings > Controls > Livelier hero (keys.ini anim_layers, on); Settings > Debug: the layers x4.
+- **0054-rd-frame-generation-edge** (rawdanger-recomp v0.10.10): moving things are compared by their corners inside the picture
+  (2 game pixels in) and away from the near plane (1.5 m from the eye), at least 4; a thing crossing the edge of the screen moves
+  too. The moved-thing log line gives its move and the eye's.
 - **0053-rd-frame-generation-hud-and-gaps** (rawdanger-recomp v0.10.9): the 3D picture's colours are taken with its depth;
   in a HUD box only the HUD's own pixels stay (its change from that picture unlike the scene's beside the box), a 2-pixel ring is
   filled. Three depth snapshots in turn and each step's picture kept: gaps take what the step before saw there (still background

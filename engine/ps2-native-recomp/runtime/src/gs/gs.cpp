@@ -1356,6 +1356,7 @@ namespace motion {
 struct Batch { std::uint64_t key; std::uint32_t first, count; bool edge = false; };
 std::vector<Batch> g_batches;
 std::vector<float> g_places;   // x y depth per vertex
+std::vector<std::uint8_t> g_inside;   // v0.10.9: per vertex, well inside the picture (not a corner the game's clipper made at its edge)
 std::uint64_t g_key = ~0ull;
 std::uint32_t g_gen = ~0u;
 std::vector<Batch> g_prev_batches;
@@ -1382,7 +1383,9 @@ std::uint64_t g_why[5] = {};      // last step, not matched: no such batch befor
     // on or past the picture's edge: the game cuts what crosses it there, and those corners are not points of the thing
     const float ofx = static_cast<float>(c.xyoffset & 0xFFFFu) / 16.0f, ofy = static_cast<float>((c.xyoffset >> 32) & 0xFFFFu) / 16.0f;
     const float px = static_cast<float>(v.x) / 16.0f - ofx, py = static_cast<float>(v.y) / 16.0f - ofy;
-    if (px < 1.0f || px > 639.0f || py < 1.0f || py > 447.0f) g_batches.back().edge = true;
+    const bool inside = px >= 2.0f && px <= 638.0f && py >= 2.0f && py <= 446.0f;
+    if (!inside) g_batches.back().edge = true;
+    g_inside.push_back(inside ? 1u : 0u);
     g_places.push_back(static_cast<float>(v.x) / 16.0f);
     g_places.push_back(static_cast<float>(v.y) / 16.0f);
     g_places.push_back(static_cast<float>(v.z));
@@ -1453,15 +1456,6 @@ void on_mark(const float *m, int n_after, std::vector<float> &out) {
     out.push_back(0.0f);
     double inv[16];
     const bool ok = invert(m, inv);
-    std::vector<float> world(g_places.size(), std::numeric_limits<float>::quiet_NaN());
-    if (ok)
-        for (std::size_t i = 0; i + 2 < g_places.size(); i += 3) {
-            const double x = g_places[i], y = g_places[i + 1], z = g_places[i + 2];
-            double h[4];
-            for (int c = 0; c < 4; ++c) h[c] = x * inv[c] + y * inv[4 + c] + z * inv[8 + c] + inv[12 + c];
-            if (std::fabs(h[3]) < 1e-9) continue;
-            world[i] = static_cast<float>(h[0] / h[3]), world[i + 1] = static_cast<float>(h[1] / h[3]), world[i + 2] = static_cast<float>(h[2] / h[3]);
-        }
     // the eye: where x, y and w all come to 0 (the matrix's rows applied to a row vector)
     double eye[3] = {0, 0, 0};
     {
@@ -1475,6 +1469,23 @@ void on_mark(const float *m, int n_after, std::vector<float> &out) {
                 eye[k] = (b[0][0] * (b[1][1] * b[2][2] - b[1][2] * b[2][1]) - b[0][1] * (b[1][0] * b[2][2] - b[1][2] * b[2][0]) + b[0][2] * (b[1][0] * b[2][1] - b[1][1] * b[2][0])) / det;
             }
     }
+    static double prev_eye[3] = {0, 0, 0};
+    const double eye_move[3] = {eye[0] - prev_eye[0], eye[1] - prev_eye[1], eye[2] - prev_eye[2]};
+    std::vector<float> world(g_places.size(), std::numeric_limits<float>::quiet_NaN());
+    if (ok)
+        for (std::size_t i = 0; i + 2 < g_places.size(); i += 3) {
+            // v0.10.9: a corner at or past the picture's edge has no place (the clipper made it there): the thing is compared by its
+            // other corners, so one crossing the edge of the screen moves too
+            if (i / 3 < g_inside.size() && !g_inside[i / 3]) continue;
+            const double x = g_places[i], y = g_places[i + 1], z = g_places[i + 2];
+            double h[4];
+            for (int c = 0; c < 4; ++c) h[c] = x * inv[c] + y * inv[4 + c] + z * inv[8 + c] + inv[12 + c];
+            if (std::fabs(h[3]) < 1e-9) continue;
+            const double wx = h[0] / h[3], wy = h[1] / h[3], wz = h[2] / h[3];
+            // (v0.10.9: and a corner at the near plane, where the game cut what goes behind the eye: it is on the plane, with the eye)
+            if (std::hypot(wx - eye[0], wy - eye[1], wz - eye[2]) < 1.5) continue;
+            world[i] = static_cast<float>(wx), world[i + 1] = static_cast<float>(wy), world[i + 2] = static_cast<float>(wz);
+        }
     std::uint64_t matched = 0, moved = 0;
     struct Obj { double lo[3], hi[3], t[3], R[9]; };
     std::vector<Obj> objs;
@@ -1514,10 +1525,10 @@ void on_mark(const float *m, int n_after, std::vector<float> &out) {
             std::uint32_t n = 0;
             for (std::uint32_t v = 0; v < b.count; ++v) {
                 const float *q = &w[(b.first + v) * 3u];
-                if (!std::isfinite(q[0])) return false;
+                if (!std::isfinite(q[0])) continue;   // (at the edge, or behind the eye)
                 c[0] += q[0], c[1] += q[1], c[2] += q[2], ++n;
             }
-            if (!n) return false;
+            if (n < 3) return false;
             for (int k = 0; k < 3; ++k) c[k] /= n;
             return true;
         };
@@ -1534,13 +1545,18 @@ void on_mark(const float *m, int n_after, std::vector<float> &out) {
             if (b.count < 3) continue;
             {   // one depth for all its places: a sprite set to face the screen (a light, a flare), turning with the camera
                 // or pressed to the edge of the drawing space (the game's clipper puts far-off corners there: not where they are)
-                bool flat = true, pressed = false;
+                // (v0.10.9: corners at the picture's edge are left out of the comparison below, not the whole thing)
+                bool flat = true;
+                float z0 = -1.0f;
+                std::uint32_t in = 0;
                 for (std::uint32_t v = 0; v < b.count; ++v) {
-                    const float *q = &g_places[(b.first + v) * 3u];
-                    flat &= q[2] == g_places[b.first * 3u + 2];
-                    pressed |= q[0] <= 128.0f || q[0] >= 3968.0f || q[1] <= 128.0f || q[1] >= 3968.0f;
+                    if (!g_inside[b.first + v]) continue;
+                    const float z = g_places[(b.first + v) * 3u + 2];
+                    if (z0 < 0.0f) z0 = z;
+                    flat &= z == z0;
+                    ++in;
                 }
-                if (flat || pressed || b.edge) { ++g_why[4]; continue; }
+                if (flat || in < 4) { ++g_why[4]; continue; }
             }
             const auto it = before.find(k2);
             if (it == before.end()) { ++g_why[0]; continue; }
@@ -1579,13 +1595,13 @@ void on_mark(const float *m, int n_after, std::vector<float> &out) {
             for (std::uint32_t v = 0; v < b.count; ++v) {
                 const float *q = &world[(b.first + v) * 3u];
                 const float *o = &g_prev_world[(p.first + v) * 3u];
-                if (!std::isfinite(q[0]) || !std::isfinite(o[0])) { bad = true; break; }
+                if (!std::isfinite(q[0]) || !std::isfinite(o[0])) continue;   // at the edge in either step
                 const double d = std::hypot(q[0] - o[0], q[1] - o[1], q[2] - o[2]);
                 most = std::max(most, d);
                 for (int k = 0; k < 3; ++k) ca[k] += o[k], cb[k] += q[k];
                 ++used;
             }
-            if (bad || !used) continue;
+            if (bad || used < 4) continue;
             double precision = 0.0;
             {
                 const std::uint32_t mid = b.first + b.count / 2;
@@ -1604,6 +1620,7 @@ void on_mark(const float *m, int n_after, std::vector<float> &out) {
                 double px = 0.0;
                 for (std::uint32_t v = 0; v < b.count; ++v) {
                     const float *o = &g_prev_world[(p.first + v) * 3u];
+                    if (!std::isfinite(o[0]) || !std::isfinite(world[(b.first + v) * 3u])) continue;
                     double h[4];
                     for (int c = 0; c < 4; ++c) h[c] = o[0] * m[c] + o[1] * m[4 + c] + o[2] * m[8 + c] + m[12 + c];
                     if (!(std::fabs(h[3]) > 1e-9)) { px = 0.0; break; }
@@ -1620,12 +1637,13 @@ void on_mark(const float *m, int n_after, std::vector<float> &out) {
             for (std::uint32_t v = 0; v < b.count; ++v) {
                 const float *q = &world[(b.first + v) * 3u];
                 const float *pr = &g_prev_world[(p.first + v) * 3u];
+                if (!std::isfinite(q[0]) || !std::isfinite(pr[0])) continue;
                 for (int k = 0; k < 3; ++k) {
                     pa.push_back(pr[k] - ca[k]), pb.push_back(q[k] - cb[k]);
                     o.lo[k] = std::min(o.lo[k], static_cast<double>(q[k])), o.hi[k] = std::max(o.hi[k], static_cast<double>(q[k]));
                 }
             }
-            if (b.count >= 4) rotation_fit(pa, pb, o.R);
+            if (used >= 4) rotation_fit(pa, pb, o.R);
             else o.R[0] = o.R[4] = o.R[8] = 1.0;
             {   // a rigid move must explain it (not a bad match, not something bending)
                 double worst = 0.0;
@@ -1645,8 +1663,9 @@ void on_mark(const float *m, int n_after, std::vector<float> &out) {
                         xlo = std::min(xlo, q[0]), xhi = std::max(xhi, q[0]), ylo = std::min(ylo, q[1]), yhi = std::max(yhi, q[1]), zlo = std::min(zlo, q[2]), zhi = std::max(zhi, q[2]);
                     }
                     std::fprintf(stderr, "[frame gen] moved: key %016llx, %u places, at (%.2f %.2f %.2f) %.1f m away, %.3f m most, %.3f precision, %.3f off rigid, "
-                                 "screen %.0f..%.0f x %.0f..%.0f, depth %.0f..%.0f\n",
-                                 (unsigned long long)b.key, b.count, cb[0], cb[1], cb[2], cam, most, precision, worst, xlo, xhi, ylo, yhi, zlo, zhi);
+                                 "screen %.0f..%.0f x %.0f..%.0f, depth %.0f..%.0f; moved (%.2f %.2f %.2f), the eye (%.2f %.2f %.2f)\n",
+                                 (unsigned long long)b.key, b.count, cb[0], cb[1], cb[2], cam, most, precision, worst, xlo, xhi, ylo, yhi, zlo, zhi,
+                                 cb[0] - ca[0], cb[1] - ca[1], cb[2] - ca[2], eye_move[0], eye_move[1], eye_move[2]);
                 }
             }
             // q = R (p - ca) + cb  ->  t = cb - R ca
@@ -1687,14 +1706,16 @@ void on_mark(const float *m, int n_after, std::vector<float> &out) {
     out[at] = static_cast<float>(objs.size());
     g_stats[0] = g_batches.size(), g_stats[1] = matched, g_stats[2] = moved, g_stats[3] = objs.size();
     if (ps2::frame_generation_log())
-        std::fprintf(stderr, "[frame gen] things not matched: %llu new, %llu without a place (behind or at the eye), %llu none near, %llu on a character, %llu sprites or at the edge\n", (unsigned long long)g_why[0],
+        std::fprintf(stderr, "[frame gen] things not matched: %llu new, %llu without a place (behind or at the eye), %llu none near, %llu on a character, %llu sprites or under 4 corners inside the picture\n", (unsigned long long)g_why[0],
                      (unsigned long long)g_why[1], (unsigned long long)g_why[2], (unsigned long long)g_why[3], (unsigned long long)g_why[4]);
     std::fill(std::begin(g_why), std::end(g_why), 0ull);
     g_prev_batches.swap(g_batches);
     g_prev_world.swap(world);
     g_prev_valid = ok;
+    for (int k = 0; k < 3; ++k) prev_eye[k] = eye[k];
     g_batches.clear();
     g_places.clear();
+    g_inside.clear();
     g_key = ~0ull;
 }
 }
