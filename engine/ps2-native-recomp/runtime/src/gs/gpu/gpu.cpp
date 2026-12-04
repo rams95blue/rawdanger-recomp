@@ -163,7 +163,7 @@ struct InterpJob { bool on = false; int buf = 0; std::uint64_t cur_id = 0, prev_
 namespace interp {
 // 0 off, 1 smooth (the picture shown with the camera between the last two steps: two thirds of a step later, always right),
 // 2 predict (the camera carried on past the last step: no delay, a little off where it turns)
-std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_FRAME_GEN"); return v ? std::clamp(std::atoi(v), 0, 2) : 0; }()};
+std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_FRAME_GEN"); return v ? std::clamp(std::atoi(v), 0, 3) : 0; }()};   // 0 off, 1 smooth, 2 predict, 3 follow (v0.10.11)
 struct Pic { bool valid = false; bool colour = false; int buf = 0; std::uint64_t id = 0; float m[16] = {}; float ofx = 0, ofy = 0; std::uint32_t w = 0, h = 0; int limbs = 0; float limb[12][8] = {};
              std::vector<float> bones; int nbones = 0;      // v0.10.6: every character's bones (system.cpp all_bones_world, 21 floats each)
              std::vector<float> objects; int nobjects = 0; };   // v0.10.8: the things that moved (gs.cpp motion, 24 floats each)
@@ -172,7 +172,7 @@ constexpr std::uint32_t kObjectsAt = 4 + kMaxChars * 8 + kMaxBones * 24;   // fl
 constexpr std::uint32_t kBoneBufFloats = kObjectsAt + kMaxObjects * 24;
 std::uint64_t g_object_stats[4] = {};   // the last step's batches, matched, moved, objects (the log)
 std::atomic<bool> g_objects_on{[] { const char *v = std::getenv("PS2_FRAME_GEN_OBJECTS"); return !(v && *v == '0'); }()};   // Settings > Debug
-Pic g_cur, g_prev;
+Pic g_cur, g_prev, g_prev2;   // (g_prev2, v0.10.11: the step before that, for "follow": is the camera's move steady?)
 bool g_captured = false;
 int g_pending = 0;
 Pic g_cap;
@@ -183,7 +183,8 @@ std::atomic<bool> g_hud_mask_on{[] { const char *v = std::getenv("PS2_FRAME_GEN_
 int g_since = 1000, g_period = 3;
 std::chrono::steady_clock::time_point g_mark_time{};   // v0.10.7: when the last step's mark came (the paced pictures' clock)
 double g_step_seconds = 3.0 / 59.94;                   // v0.10.7: the real time between two steps' marks, smoothed
-Pic g_show_cur, g_show_prev;                            // v0.10.7: the steps of the game picture taken last (paced pictures)
+Pic g_show_cur, g_show_prev, g_show_prev2;
+float g_follow_lead = 0.0f;   // v0.10.11: follow's last lead (0 smooth .. 1 predict), for the log and the stats                            // v0.10.7: the steps of the game picture taken last (paced pictures)
 std::chrono::steady_clock::time_point g_show_mark_time{};
 std::uint64_t g_generated = 0, g_marks = 0;
 std::atomic<bool> g_log_on{std::getenv("PS2_FRAME_GEN_LOG") != nullptr};   // Settings > Debug: each step and refresh in the log
@@ -3254,13 +3255,43 @@ void plan_interp(std::uint32_t base, std::uint32_t width, std::uint32_t height, 
     // mark can come before its picture is taken)
     const Pic &cur = by_clock ? g_show_cur : g_cur;
     const Pic &prev = by_clock ? g_show_prev : g_prev;
+    const Pic &prev2 = by_clock ? g_show_prev2 : g_prev2;
     const auto mark_time = by_clock ? g_show_mark_time : g_mark_time;
     if (interp::log_on()) std::fprintf(stderr, "[frame gen] present (vblank %llu), refresh %d since the step\n", static_cast<unsigned long long>(frame_count()), k);
     const int mode = interp::g_mode.load(std::memory_order_relaxed);
     if (!mode || !g_interp_splat || !cur.valid || !prev.valid || game_w != cur.w || game_h != cur.h || (!by_clock && k >= g_period) || g_period < 2) return;
     // smooth: refresh k of the step shows the camera (k + 1) / period of the way from the step before (the last one: the step itself);
     // predict: the step itself first, then carried on by k / period of the last step's move
-    float f = mode == 1 ? static_cast<float>(k + 1) / static_cast<float>(g_period) : 1.0f + static_cast<float>(k) / static_cast<float>(g_period);
+    // follow (v0.10.11): as predict while the camera's move is steady (each picture where things are at that moment: no delay),
+    // as smooth where it changes (a turn begun or stopped: no overshoot), and anything between, by how alike the last two moves
+    // were: the screen's middle as seen by the last three steps' matrices
+    float lead = mode == 2 ? 1.0f : 0.0f;
+    if (mode == 3) {
+        lead = 0.0f;
+        double inv_c[16];
+        if (prev2.valid && prev2.w == cur.w && invert4(cur.m, inv_c)) {
+            const double cx = cur.ofx + cur.w * 0.5, cy = cur.ofy + cur.h * 0.5, cz = 16000.0;
+            double wpt[4];
+            for (int c = 0; c < 4; ++c) wpt[c] = cx * inv_c[c] + cy * inv_c[4 + c] + cz * inv_c[8 + c] + inv_c[12 + c];
+            const auto screen = [&](const float *m, double &x, double &y) {
+                double h[4];
+                for (int c = 0; c < 4; ++c) h[c] = wpt[0] * m[c] + wpt[1] * m[4 + c] + wpt[2] * m[8 + c] + wpt[3] * m[12 + c];
+                if (!(std::fabs(h[3]) > 1e-9)) return false;
+                x = h[0] / h[3], y = h[1] / h[3];
+                return std::isfinite(x) && std::isfinite(y);
+            };
+            double x0, y0, x1, y1, x2, y2;
+            if (std::fabs(wpt[3]) > 1e-12 && screen(cur.m, x0, y0) && screen(prev.m, x1, y1) && screen(prev2.m, x2, y2)) {
+                const double v0x = x0 - x1, v0y = y0 - y1, v1x = x1 - x2, v1y = y1 - y2;
+                const double big = std::max(std::hypot(v0x, v0y), std::hypot(v1x, v1y));
+                const double off = std::hypot(v0x - v1x, v0y - v1y);
+                lead = big < 1.0 ? 1.0f : static_cast<float>(std::clamp(1.0 - off / (0.5 * big + 1.0), 0.0, 1.0));   // (still: nothing to lag)
+            }
+        }
+        g_follow_lead = lead;
+    }
+    const float f_smooth = static_cast<float>(k + 1) / static_cast<float>(g_period), f_predict = 1.0f + static_cast<float>(k) / static_cast<float>(g_period);
+    float f = mode == 1 ? f_smooth : mode == 2 ? f_predict : f_smooth + (f_predict - f_smooth) * lead;
     if (by_clock) {
         // v0.10.7, the pictures shown at the window's pace: the moment by the clock since the step's mark came, a step lasting
         // period / 59.94 s (smooth: a third of the way at once, the step itself two thirds of a step later, then held; predict: the
@@ -3269,8 +3300,9 @@ void plan_interp(std::uint32_t base, std::uint32_t width, std::uint32_t height, 
         const double nominal = static_cast<double>(g_period) / 59.94;
         const double step = std::clamp(g_step_seconds, nominal * 0.75, 0.5);   // as the steps come (slower than the console's when the PC lags)
         const double t = std::clamp(since / step, 0.0, 1.0);
-        f = mode == 1 ? static_cast<float>(std::min(1.0, t + 1.0 / g_period)) : static_cast<float>(1.0 + std::min(t, 1.0 - 1.0 / g_period));
-        if (interp::log_on()) std::fprintf(stderr, "[frame gen] paced picture %.1f ms after the step's mark, a step %.1f ms: at %.2f\n", since * 1000.0, step * 1000.0, f);
+        const float fs = static_cast<float>(std::min(1.0, t + 1.0 / g_period)), fp = static_cast<float>(1.0 + std::min(t, 1.0 - 1.0 / g_period));
+        f = mode == 1 ? fs : mode == 2 ? fp : fs + (fp - fs) * lead;
+        if (interp::log_on()) std::fprintf(stderr, "[frame gen] paced picture %.1f ms after the step's mark, a step %.1f ms: at %.2f (lead %.2f)\n", since * 1000.0, step * 1000.0, f, lead);
     }
     static const char *const force = std::getenv("PS2_FRAME_GEN_AT");   // test: every refresh at this point of the step (0: the step before)
     if (force && *force) {
@@ -5472,6 +5504,7 @@ void interp_mark(const float *data, int n) {
     ++g_marks;
     if (g_captured) {
         const int period = g_since;
+        g_prev2 = g_prev;
         g_prev = g_cur;
         g_cur = g_cap;
         g_cur.valid = true;
@@ -5569,7 +5602,7 @@ void set_frame_generation_objects(bool on) { interp::g_objects_on.store(on, std:
 bool frame_generation_objects() { return interp::g_objects_on.load(std::memory_order_relaxed); }
 
 void set_frame_generation(int mode) {
-    interp::g_mode.store(std::clamp(mode, 0, 2), std::memory_order_relaxed);
+    interp::g_mode.store(std::clamp(mode, 0, 3), std::memory_order_relaxed);
     if (!mode) interp::g_cur.valid = interp::g_prev.valid = false;
 }
 int frame_generation() { return interp::g_mode.load(std::memory_order_relaxed); }
@@ -6291,7 +6324,7 @@ bool present(const DisplaySource &src) {
         paced::g_src = src;
         ++paced::g_taken;
         ++interp::g_since;   // (the refreshes a step takes are still counted by the game's presents)
-        interp::g_show_cur = interp::g_cur, interp::g_show_prev = interp::g_prev, interp::g_show_mark_time = interp::g_mark_time;
+        interp::g_show_cur = interp::g_cur, interp::g_show_prev = interp::g_prev, interp::g_show_prev2 = interp::g_prev2, interp::g_show_mark_time = interp::g_mark_time;
         return true;
     }
     return show_picture(src, false);

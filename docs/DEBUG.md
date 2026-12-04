@@ -125,3 +125,34 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## F9 recordings (v0.10.11)
+
+**F9** starts a recording, **F9** again stops it ("REC m:ss  F9 stops" stays on the screen meanwhile; it is not in the recorded
+pictures). **Shift+F9** is the problem report of before, at once. A recording is a folder in `reports\`,
+`<date>_<time>_f<frame>_recording`:
+
+| File | What |
+|---|---|
+| start.state, start.state.ps2 | the machine and the memory card when it began |
+| start.state.inputs | the pad from there on (`ps2run <program> --load-state start.state --replay start.state.inputs`; replays do not hold picture for picture yet with this engine's threads and live translation, so it is the inputs, not a proof) |
+| frames\NNNNNN.qoi | every new picture the game showed, named by the refresh since the start (a picture shown again, three refreshes a step at 20 steps, is written once); QOI, lossless, about 0.3 MB each |
+| data.csv | one row a refresh: frame, ms, pictures so far, then the game's numbers below |
+| end.state, info.txt, log.txt | the machine at the end; what was kept and left out; the last log lines |
+
+It stops by itself after `PS2_RECORD_MINUTES` (10) or with less than 2 GB left on that disk. The pictures are read back and written
+by a thread of their own: when the disk cannot keep up a picture is left out (counted in info.txt), the game is never slowed. The
+data is written every second, so a crash keeps all but the last one.
+
+data.csv's columns (Raw Danger US): scene, player (number), x y z (the player's place), root_x/y/z (the player's first bone), health,
+body_temp, vblanks_a_step (G+0x24C: 3 at 20 steps, 1 at 60), vblanks_since_picture (G+0x254: a step begins where it goes back to
+0), vblanks (G+0x23C), camera_yaw, camera_height, camera_mode, camera_x/y/z (the camera block's place), weather, load_done.
+`PS2_RECORD_WATCH` replaces them (`+...` adds): `name=expression:type`, comma separated; an expression is an address (hex) followed
+by `[A]` (plus four times the word at A: a table by number), `*` (read the word there: a pointer) and `+H`; types w, h, b, f. The
+player's 6th bone, for one: `b6y=5EAC80[48F3E4]*+F0*+4*+4*+4*+4*+4*+4*+44:f`.
+
+`rd.py rec FOLDER` sums it up (length, steps a second, how far the player went, the camera, the scenes); `rd.py rec FOLDER video`
+makes video.mp4 with ffmpeg (each picture as long as the game showed it; ffmpeg 5.1 or later reads QOI); `rd.py rec FOLDER png
+[A-B]` writes PNGs; **`rd.py rec FOLDER_A FOLDER_B`** puts two side by side by time since each began, a row a second (the steps in
+it, how far apart the players are, how far each moved, the camera's yaw) and then, for every column, the first refresh where they
+part: the same place recorded at 20 and at 60 steps, with the same presses, shows what runs at the wrong speed at 60.
+

@@ -232,8 +232,8 @@ std::string with_fps_limit(const std::string &file_text, int fps) {
     return with_line(file_text, "fpslimit", fps <= 0 ? std::string("fps_limit = none") : "fps_limit = " + std::to_string(fps));
 }
 std::string with_frame_generation(const std::string &file_text, int mode) {
-    static const char *const kNames[3] = {"off", "smooth", "predict"};
-    return with_line(file_text, "framegeneration", std::string("frame_generation = ") + kNames[std::clamp(mode, 0, 2)]);
+    static const char *const kNames[4] = {"off", "smooth", "predict", "follow"};
+    return with_line(file_text, "framegeneration", std::string("frame_generation = ") + kNames[std::clamp(mode, 0, 3)]);
 }
 std::string with_graphics_api(const std::string &file_text, int api) {
     static const char *const kNames[3] = {"auto", "vulkan", "dx12"};
@@ -420,7 +420,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             if (v == "off" || v == "0") config.frame_generation = 0;
             else if (v == "smooth" || v == "on" || v == "1") config.frame_generation = 1;
             else if (v == "predict" || v == "2") config.frame_generation = 2;
-            else bad("frame_generation is off, smooth or predict, ignored");
+            else if (v == "follow" || v == "3") config.frame_generation = 3;   // v0.10.11
+            else bad("frame_generation is off, smooth, predict or follow, ignored");
             continue;
         }
         if (name == "graphicsapi") {
@@ -682,8 +683,8 @@ std::string default_file_text() {
         "# Keys are written the English way: Space, Enter, Esc, Tab, Left Shift, Left Ctrl, Backspace, Up, Down, A, B, 1, 2, ...\n"
         "# and mean the place on the keyboard, whatever is printed there: on a German keyboard 'Z' is the key labelled Y.\n"
         "# Mouse: Left Mouse, Right Mouse, Middle Mouse, Mouse X1 and Mouse X2 (the two side buttons), Wheel Up, Wheel Down.\n"
-        "# F1, F2, F5, F8, F9 and F11 belong to the program (quick menu, picture look, quick save, quick load, problem report,\n"
-        "# full screen). On some laptops they need the Fn key: Fn + F1 opens the quick menu.\n"
+        "# F1, F2, F5, F8, F9 and F11 belong to the program (quick menu, picture look, quick save, quick load, recording\n"
+        "# (F9 starts and stops it; Shift+F9 a problem report at once), full screen). On some laptops they need the Fn key: Fn + F1 opens the quick menu.\n"
         "# A line that cannot be read is ignored and written to the log (logs folder); the rest still works.\n"
         "\n";
     for (int a = 0; a < ActionCount; ++a) {
@@ -744,7 +745,7 @@ std::string card_text(const Config &c) {
     t += "\nF1: the quick menu (save, load, picture look, resolution, full screen, show or change keys, quit)";
     if (!c.inputs[Menu].empty()) t += "; also " + list(c, Menu);
     t += "\nOn a controller: hold Select, then press Start (or press the Guide button)\n";
-    t += "F5 quick save   F8 quick load   F9 something is wrong   F11 full screen\n";
+    t += "F5 quick save   F8 quick load   F9 record (F9 again stops)   Shift+F9 something is wrong   F11 full screen\n";
     t += "F2 picture look, now: " + std::string(look_name(c.look < 0 ? kDefaultLook : c.look)) + " (raw pixels, soft, sharp, FSR 1; each with or without smooth edges)\n";
     t += "On some laptops the F keys need the Fn key held down: Fn + F1 opens the quick menu. The buttons below work without Fn.\n";
     if (!c.inputs[Help].empty()) t += "This card at once: " + list(c, Help) + "\n";
@@ -778,6 +779,7 @@ std::vector<std::pair<std::string, std::string>> screen_rows(const Config &c, bo
     rows.emplace_back("Menu", "F1");
     rows.emplace_back("Save / load", "F5 / F8");
     rows.emplace_back("Fast forward", "F6 (hold)");
+    rows.emplace_back("Record / stop", "F9");
     rows.emplace_back("This list", "F10");
     return rows;
 }

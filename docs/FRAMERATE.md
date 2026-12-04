@@ -272,3 +272,22 @@ below the street, sliding sideways 0.7 to 1.7 m a step while the eye stays put (
 running in the river; those are moved now, as they should be. The log line of each moved thing (Settings > Debug, each moved thing
 in the log) also gives its move and the eye's, to tell a thing that moves from one drawn with another step's camera.
 
+## v0.10.11: follow, and recordings to compare 20 with 60
+
+**Follow** (Frame generation: OFF / SMOOTH / PREDICT / FOLLOW). Smooth shows each made picture between the last two steps: never
+wrong, but up to a step behind (50 ms at 20 steps). Predict carries the last move on: no delay, but past the place when a move
+stops or turns. Follow takes the last three steps' matrices and looks at the screen's middle: when the last two moves were alike
+(a steady turn or walk), it leads as predict; when they differ (a turn begun or stopped, a cut), it stays between the steps as
+smooth; and anything between, by how alike they were. It follows the game's own step: the refreshes a step takes are counted (3 at
+20, 2 at 30, 1 at 60, where there is nothing to make at 60 Hz but the pictures above 60 still are). In a camera turn in the first
+chapter: two thirds of the pictures led (steady), a third stayed between (the turn's start and end). The log (Settings > Debug,
+each step in the log) gives the lead of each paced picture.
+
+**Comparing 20 with 60.** The F9 recording (docs/DEBUG.md) keeps the game's numbers every refresh; `rd.py rec A B` puts two side by
+side by time and says where each number first parts. A first try, from the tutorial's state saved at 60 (Del Ray relief centre,
+the talk before the walk-in), with Cross every 2 seconds in both: at 60 the camera and the hero went on at once and the hero walked
+from 6.9 s; at 20 (the step forced back to 3 refreshes) the talk took until 12 s. That state was made at 60, so its scene was set
+up with 60's numbers and the 20 run is not a fair one: the comparison needs a save taken before a map loads (the title, or a
+quick save on the map before a door), played to the same place at 20 and at 60 with the same presses. Not found yet: which of
+the 60 table's words make the walk-in cutscene a third short (v0.10.3).
+

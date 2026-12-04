@@ -462,8 +462,8 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
         return "Internal resolution:  < " + name(v.scale_next) + " >" + (v.scale_max < 8 ? "  (up to " + std::to_string(v.scale_max) + "x here)" : std::string());
     }
     case Command::frame_generation: {
-        static const char *const kNames[] = {"off", "smooth", "predict"};
-        return std::string("Frame generation:  < ") + kNames[std::clamp(v.frame_generation, 0, 2)] + " >  (60 pictures from the game's 20)";
+        static const char *const kNames[] = {"off", "smooth", "predict", "follow"};
+        return std::string("Frame generation:  < ") + kNames[std::clamp(v.frame_generation, 0, 3)] + " >  (pictures between the game's steps)";
     }
     case Command::fps_limit: {
         const std::string n = v.fps_limit <= 0 ? std::string("no limit") : v.fps_limit == 60 ? std::string("60 (the console's)") : std::to_string(v.fps_limit);
