@@ -10,7 +10,7 @@ pairs, li, slti) and in the data (floats). The vblanks a step (3 -> 2) is one of
 
 --fps 60 extrapolates (the same law three times instead of one and a half); not right yet (docs/FRAMERATE.md).
 """
-import argparse, math, struct, sys
+import argparse, difflib, math, struct, sys
 
 def segments(path):
     b = open(path, "rb").read()
@@ -58,16 +58,48 @@ def code_words(ub, uw, eb, ew, fps, similar=False):
     words, notes = {}, []
     rt, rs = (lambda w: (w >> 16) & 31), (lambda w: (w >> 21) & 31)
     for (a, b), (c, d) in zip(funcs(uw), funcs(ew)):
-        if b - a != d - c: continue
-        # (overlays: when the two files' functions do not line up, a pair of the same length may still be two different functions)
-        if similar and sum(mask(uw[a + k]) == mask(ew[c + k]) for k in range(b - a)) < 0.9 * (b - a): continue
+        if b - a == d - c:
+            # (overlays: when the two files' functions do not line up, a pair of the same length may still be two different functions)
+            if similar and sum(mask(uw[a + k]) == mask(ew[c + k]) for k in range(b - a)) < 0.9 * (b - a): continue
+            pairs = [(k, k) for k in range(b - a)]
+        else:
+            # v0.10.12: a pair of different lengths (the European one has a few words more or fewer) was left out whole; the
+            # animation's 20 steps a second (0x16E800) is in one. Its words are lined up where they match (the immediates left
+            # out), in runs of 6 or more; a frame rate number is looked for in those runs only
+            if similar: continue
+            mu = [mask(uw[a + k]) for k in range(b - a)]
+            me = [mask(ew[c + k]) for k in range(d - c)]
+            sm = difflib.SequenceMatcher(None, mu, me, autojunk=False)
+            blocks = [m for m in sm.get_matching_blocks() if m.size >= 6]
+            if sum(m.size for m in blocks) < 0.8 * min(b - a, d - c): continue
+            pairs = [(m.a + i, m.b + i) for m in blocks for i in range(m.size)]
         lu, le = {}, {}
-        for k in range(b - a):
-            x, y = uw[a + k], ew[c + k]
+
+        def lone(r):
+            # a float made by a lui alone (its low half 0, as 20.0 is 0x41A00000): v0.10.12, checked whenever the register is
+            # used again for another lui, not only at the function's end (the animation's steps a second, 20.0 at 0x16E800, was
+            # missed so: at 30 and 60 the characters' clips played 1.5 and 3 times too fast)
+            if r not in lu or r not in le: return
+            ua, uh = lu[r]
+            if uh != le[r] and not 0x10 <= uh <= 0x90 and ua not in EXCLUDE:
+                vu, ve = uh << 16, le[r] << 16
+                if fl(vu) and isfloat(vu) and isfloat(ve) and fpsish(fl(ve) / fl(vu)):
+                    nv = scale(vu, ve, True, fps)
+                    words[ua] = (uw[(ua - ub) // 4] & 0xFFFF0000) | ((nv >> 16) & 0xFFFF)
+                    notes.append((ua, "float %g -> %g" % (fl(vu), fl(nv & 0xFFFF0000))))
+
+        last = None
+        for k, ke in pairs:
+            if last is not None and (k != last[0] + 1 or ke != last[1] + 1):   # a gap: what the registers held is not known
+                for r in list(lu): lone(r)
+                lu, le = {}, {}
+            last = (k, ke)
+            x, y = uw[a + k], ew[c + ke]
             ua = ub + 4 * (a + k)
             if x >> 26 != y >> 26: continue
             op = x >> 26
             if op == 0xF:
+                if rt(x) == rt(y): lone(rt(x))
                 lu[rt(x)] = (ua, x & 0xFFFF); le[rt(y)] = y & 0xFFFF
                 continue
             if op in (0xD, 9) and rs(x) == rt(x) and rt(x) in lu and rs(y) == rt(y) and rt(y) in le:
@@ -94,13 +126,8 @@ def code_words(ub, uw, eb, ew, fps, similar=False):
                 if vu and fpsish(ve / vu):
                     nv = scale(vu, ve, False, fps)
                     words[ua] = (x & 0xFFFF0000) | (nv & 0xFFFF); notes.append((ua, "slti %d -> %d" % (vu, nv)))
-        for r, (ua, uh) in lu.items():
-            if r in le and uh != le[r] and not 0x10 <= uh <= 0x90 and ua not in EXCLUDE:
-                vu, ve = uh << 16, le[r] << 16
-                if fl(vu) and fpsish(fl(ve) / fl(vu)):
-                    nv = scale(vu, ve, True, fps)
-                    words[ua] = (uw[(ua - ub) // 4] & 0xFFFF0000) | ((nv >> 16) & 0xFFFF)
-                    notes.append((ua, "float %g -> %g" % (fl(vu), fl(nv & 0xFFFF0000))))
+        for r in list(lu):
+            lone(r)
     return words, notes
 
 def data_words(ub, uw, eb, ew, fps, start=0x380000, W=1024):
