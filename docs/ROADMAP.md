@@ -195,7 +195,8 @@ Asked for and not done yet, roughly by size:
     (the European constants); v0.10.0: 60 with the EE overclocked; v0.10.2: the overlays, and an option in the launcher (the
     Enhanced Edition, experimental). v0.10.3: at 60 the tutorial's walk-in cutscene runs a third quick (30 is right). v0.10.11:
     frame generation's follow mode (leads while the move is steady), and F9 recordings with `rd.py rec A B` to compare the same
-    place at 20 and 60 (a fair pair needs a save from before a map loads). Next: find the counts 60 gets wrong, every menu and the later cutscenes at 30 and 60.
+    place at 20 and 60 (a fair pair needs a save from before a map loads). v0.10.12: the characters' clips at the right speed at 30 and 60
+    (the animation's steps a second, 0x16E800, and 90 more words the table maker had missed). Next: find the counts 60 gets wrong, every menu and the later cutscenes at 30 and 60.
 22b. **Reported with v0.10.2**: black spots on the ground in the rain (the rooftop car park; not seen in the rainy street here:
     an F9 report there, with AO off and on, would tell whether it is the AO); the rest of that report is in v0.10.3. Found: the step waits G+0x24C vblanks
     (3 on the US disc; G = *(gp-0x3E70)); 2 or 1 makes the game step 30 or 60 times a second, but it is a fixed-step game

@@ -291,3 +291,25 @@ up with 60's numbers and the 20 run is not a fair one: the comparison needs a sa
 quick save on the map before a door), played to the same place at 20 and at 60 with the same presses. Not found yet: which of
 the 60 table's words make the walk-in cutscene a third short (v0.10.3).
 
+## v0.10.12: the characters' animation at 30 and 60
+
+Reported: at a higher step rate the characters' clips ran too fast, a walk cycle three times where it should be once. Found:
+
+- The animation player (0x3221C0) moves each clip on by its speed (+4) every step, and the sampler (0x324ED0) adds it to the clip's
+  time. The speed is set (0x3226C0) as the clip's rate x 60 / the steps a second, a float at gp-0x61FC (0x48DC74): the clips are made
+  at 60 a second, and the game moves them 3 of their frames a step at 20.
+- That float is set once, at start, by 0x16E800: `lui v0, 0x41A0` (20.0) then 0x323860. The European program sets 30.0 there
+  (`lui v0, 0x41F0`). The 30 and 60 tables did not have it, for two reasons in tools/rd_framerate.py: a float made by a lui alone
+  was only looked at when it was the register's last lui in the function (here v0 is used again after), and a function whose
+  European one is a few words longer or shorter (this one: 316 words against 304) was left out whole.
+- Both are fixed. A lone lui is checked whenever its register is used for another one; a pair of different lengths is lined up
+  where its words match (immediates left out, runs of 6 or more, 80% of the shorter one at least) and those runs are looked at
+  as before. The tables have 1245 words each, were 1154: 90 more, among them 21 more "20 -> 60" floats (other rates set the same
+  way) and 0x16E800 (20.0 -> 30.0 or 60.0). The word 0x48DC74 itself is set too, for a state saved at another rate.
+
+Checked from the first chapter's street, walking 4 s at 60 steps: with the old table the legs went round 31 times (0.63 m a
+cycle: the feet scrambling), with the new one 10 times (1.96 m a cycle, the stride at 20). (The walk itself covered twice the
+ground of one at 20 in both: the state was saved at 20 and the scene's own numbers are set when its map loads; after a fresh map
+load the walk is right, v0.10.0.) The Enhanced Edition's code overlays get the same fix when it is made again (the launcher's
+Enhanced Edition, rd.py hybrid), the program's words at the next start.
+
