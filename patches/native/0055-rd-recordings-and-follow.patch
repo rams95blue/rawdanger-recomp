@@ -1,0 +1,807 @@
+From 14633e204e48952062258bc439ead59cb587631c Mon Sep 17 00:00:00 2001
+From: rawdanger-recomp <rawdanger-recomp@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 09:38:54 +0000
+Subject: [PATCH] rd: F9 recordings (pictures, game numbers, pad), frame
+ generation follow mode (v0.10.11)
+
+F9 starts a recording, F9 again stops it; Shift+F9 is the problem report at once.
+reports/<stamp>_recording: start.state + inputs, frames/*.qoi (writer thread, repeated
+pictures written once), data.csv (PS2_RECORD_WATCH), end.state, info.txt, log.txt.
+Stops after PS2_RECORD_MINUTES or below 2 GB free. REC m:ss on screen.
+Follow (frame_generation = follow): leads as predict while the last two camera moves
+were alike, stays between the steps as smooth where they differ.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QNLFPekqhcU2dj7B3Utmea
+---
+ host/keymap.cpp                |  14 +-
+ host/keymap.hpp                |   3 +-
+ host/quickmenu.cpp             |   4 +-
+ host/window.cpp                |  32 ++-
+ runtime/include/ps2/system.hpp |   4 +-
+ runtime/src/gs/gpu/gpu.cpp     |  49 ++++-
+ runtime/src/quick_keys.inc     | 391 ++++++++++++++++++++++++++++++++-
+ runtime/src/system.cpp         |   1 +
+ 8 files changed, 470 insertions(+), 28 deletions(-)
+
+diff --git a/host/keymap.cpp b/host/keymap.cpp
+index 3e4a448..22ff785 100644
+--- a/host/keymap.cpp
++++ b/host/keymap.cpp
+@@ -232,8 +232,8 @@ std::string with_fps_limit(const std::string &file_text, int fps) {
+     return with_line(file_text, "fpslimit", fps <= 0 ? std::string("fps_limit = none") : "fps_limit = " + std::to_string(fps));
+ }
+ std::string with_frame_generation(const std::string &file_text, int mode) {
+-    static const char *const kNames[3] = {"off", "smooth", "predict"};
+-    return with_line(file_text, "framegeneration", std::string("frame_generation = ") + kNames[std::clamp(mode, 0, 2)]);
++    static const char *const kNames[4] = {"off", "smooth", "predict", "follow"};
++    return with_line(file_text, "framegeneration", std::string("frame_generation = ") + kNames[std::clamp(mode, 0, 3)]);
+ }
+ std::string with_graphics_api(const std::string &file_text, int api) {
+     static const char *const kNames[3] = {"auto", "vulkan", "dx12"};
+@@ -420,7 +420,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+             if (v == "off" || v == "0") config.frame_generation = 0;
+             else if (v == "smooth" || v == "on" || v == "1") config.frame_generation = 1;
+             else if (v == "predict" || v == "2") config.frame_generation = 2;
+-            else bad("frame_generation is off, smooth or predict, ignored");
++            else if (v == "follow" || v == "3") config.frame_generation = 3;   // v0.10.11
++            else bad("frame_generation is off, smooth, predict or follow, ignored");
+             continue;
+         }
+         if (name == "graphicsapi") {
+@@ -682,8 +683,8 @@ std::string default_file_text() {
+         "# Keys are written the English way: Space, Enter, Esc, Tab, Left Shift, Left Ctrl, Backspace, Up, Down, A, B, 1, 2, ...\n"
+         "# and mean the place on the keyboard, whatever is printed there: on a German keyboard 'Z' is the key labelled Y.\n"
+         "# Mouse: Left Mouse, Right Mouse, Middle Mouse, Mouse X1 and Mouse X2 (the two side buttons), Wheel Up, Wheel Down.\n"
+-        "# F1, F2, F5, F8, F9 and F11 belong to the program (quick menu, picture look, quick save, quick load, problem report,\n"
+-        "# full screen). On some laptops they need the Fn key: Fn + F1 opens the quick menu.\n"
++        "# F1, F2, F5, F8, F9 and F11 belong to the program (quick menu, picture look, quick save, quick load, recording\n"
++        "# (F9 starts and stops it; Shift+F9 a problem report at once), full screen). On some laptops they need the Fn key: Fn + F1 opens the quick menu.\n"
+         "# A line that cannot be read is ignored and written to the log (logs folder); the rest still works.\n"
+         "\n";
+     for (int a = 0; a < ActionCount; ++a) {
+@@ -744,7 +745,7 @@ std::string card_text(const Config &c) {
+     t += "\nF1: the quick menu (save, load, picture look, resolution, full screen, show or change keys, quit)";
+     if (!c.inputs[Menu].empty()) t += "; also " + list(c, Menu);
+     t += "\nOn a controller: hold Select, then press Start (or press the Guide button)\n";
+-    t += "F5 quick save   F8 quick load   F9 something is wrong   F11 full screen\n";
++    t += "F5 quick save   F8 quick load   F9 record (F9 again stops)   Shift+F9 something is wrong   F11 full screen\n";
+     t += "F2 picture look, now: " + std::string(look_name(c.look < 0 ? kDefaultLook : c.look)) + " (raw pixels, soft, sharp, FSR 1; each with or without smooth edges)\n";
+     t += "On some laptops the F keys need the Fn key held down: Fn + F1 opens the quick menu. The buttons below work without Fn.\n";
+     if (!c.inputs[Help].empty()) t += "This card at once: " + list(c, Help) + "\n";
+@@ -778,6 +779,7 @@ std::vector<std::pair<std::string, std::string>> screen_rows(const Config &c, bo
+     rows.emplace_back("Menu", "F1");
+     rows.emplace_back("Save / load", "F5 / F8");
+     rows.emplace_back("Fast forward", "F6 (hold)");
++    rows.emplace_back("Record / stop", "F9");
+     rows.emplace_back("This list", "F10");
+     return rows;
+ }
+diff --git a/host/keymap.hpp b/host/keymap.hpp
+index 747a257..a5bfa59 100644
+--- a/host/keymap.hpp
++++ b/host/keymap.hpp
+@@ -66,7 +66,8 @@ struct Config {
+     int lens_rain = 1;         // rawdanger-recomp: rain drops on the lens while playing (keys.ini rain_on_lens): 0 off, 1 on (how hard
+                                // follows the map's rain and its gusts); the old lens_rain line (off / light / heavy) is not read any more
+     int fps_limit = 60;        // rawdanger-recomp (v0.10.7): pictures a second with frame generation (60 the console's, 120, 144, 165, 240, 0 no limit)
+-    int frame_generation = 0;  // rawdanger-recomp (v0.10.5): 0 off, 1 smooth (the camera between the last two game steps), 2 predict (carried on)
++    int frame_generation = 0;  // rawdanger-recomp (v0.10.5): 0 off, 1 smooth (the camera between the last two game steps), 2 predict (carried on),
++                               // 3 follow (v0.10.11: predict while the move is steady, smooth where it changes)
+     int graphics_api = 0;      // rawdanger-recomp (v0.10.4): 0 auto (Direct3D 12 on Windows, Vulkan when the resolution needs it), 1 Vulkan, 2 Direct3D 12; at the next start
+     int smaa = 0;              // rawdanger-recomp: SMAA 1x on the console picture (anti-aliasing), 0 off, 1 on   // rawdanger-recomp: the volume of everything the game plays, 0 to 100 (%)
+ };
+diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
+index 7830f96..c2adb6d 100644
+--- a/host/quickmenu.cpp
++++ b/host/quickmenu.cpp
+@@ -462,8 +462,8 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
+         return "Internal resolution:  < " + name(v.scale_next) + " >" + (v.scale_max < 8 ? "  (up to " + std::to_string(v.scale_max) + "x here)" : std::string());
+     }
+     case Command::frame_generation: {
+-        static const char *const kNames[] = {"off", "smooth", "predict"};
+-        return std::string("Frame generation:  < ") + kNames[std::clamp(v.frame_generation, 0, 2)] + " >  (60 pictures from the game's 20)";
++        static const char *const kNames[] = {"off", "smooth", "predict", "follow"};
++        return std::string("Frame generation:  < ") + kNames[std::clamp(v.frame_generation, 0, 3)] + " >  (pictures between the game's steps)";
+     }
+     case Command::fps_limit: {
+         const std::string n = v.fps_limit <= 0 ? std::string("no limit") : v.fps_limit == 60 ? std::string("60 (the console's)") : std::to_string(v.fps_limit);
+diff --git a/host/window.cpp b/host/window.cpp
+index 2534df6..6688271 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -2351,9 +2351,9 @@ void native_option_rows() {
+             if (g_keys.graphics_api == 2) return std::string("DIRECT3D 12");
+             return now == "Vulkan" ? std::string("AUTO (VULKAN)") : std::string("AUTO (DIRECT3D 12)");
+         }, command(Command::graphics_api));
+-    spin("Frame generation", "60 pictures a second from the game's 20: the camera moved between two steps (smooth) or carried on (predict)", [] {
+-            static const char *const kNames[] = {"OFF", "SMOOTH", "PREDICT"};
+-            return std::string(kNames[std::clamp(g_keys.frame_generation, 0, 2)]);
++    spin("Frame generation", "Pictures between the game's steps (at 20, 30 or 60 a second): between the last two (smooth), carried on (predict), or carried on while the move is steady and between them where it changes (follow)", [] {
++            static const char *const kNames[] = {"OFF", "SMOOTH", "PREDICT", "FOLLOW"};
++            return std::string(kNames[std::clamp(g_keys.frame_generation, 0, 3)]);
+         }, command(Command::frame_generation));
+     spin("Pictures a second", "With frame generation: how many pictures a second are shown (the game's 60, or 120 to 240, or no limit)", [] {
+             const std::string n = g_keys.fps_limit <= 0 ? std::string("NO LIMIT") : std::to_string(g_keys.fps_limit);
+@@ -2936,12 +2936,13 @@ void menu_command(quickmenu::Command c, int step) {
+         }
+         break;
+     case Command::frame_generation: {
+-        g_keys.frame_generation = (g_keys.frame_generation + step + 3) % 3;
++        g_keys.frame_generation = (g_keys.frame_generation + step + 4) % 4;
+         ps2::set_frame_generation(g_keys.frame_generation);
+         rewrite_keys_file([](const std::string &t) { return keymap::with_frame_generation(t, g_keys.frame_generation); }, "frame generation");
+         static const char *const kNotes[] = {"Frame generation: off (each picture shown three times, as on the PS2)",
+                                              "Frame generation: smooth (the camera between the last two game steps; a moment behind)",
+-                                             "Frame generation: predict (the camera carried on past the last step; no delay)"};
++                                             "Frame generation: predict (the camera carried on past the last step; no delay)",
++                                             "Frame generation: follow (carried on while the move is steady, between the steps where it changes)"};
+         set_notice(kNotes[g_keys.frame_generation]);
+         break;
+     }
+@@ -3119,7 +3120,7 @@ bool menu_event(const SDL_Event &e) {
+         case SDL_SCANCODE_F9:
+             if (!e.key.repeat) {
+                 close_menu("F9");
+-                ps2::quick_request(ps2::QuickKey::report);
++                ps2::quick_request((e.key.keysym.mod & KMOD_SHIFT) ? ps2::QuickKey::report : ps2::QuickKey::record);   // v0.10.11
+             }
+             break;
+         case SDL_SCANCODE_F11: if (!e.key.repeat) menu_command(Command::fullscreen, 1); break;
+@@ -3205,6 +3206,22 @@ void show_notice() {
+         g_notice_text.clear();
+         refresh_title();
+     }
++    // v0.10.11: while F9 records, the time on the screen (the recorded pictures are the game's own: this note is not in them)
++    if (const double rec = ps2::quick_recording_seconds(); rec >= 0.0 && !g_menu.is_open() && !g_toast) {
++        static Uint32 shown = 0;
++        if (SDL_GetTicks() - shown >= 500 && (g_note_text.empty() || g_note_text.rfind("REC ", 0) == 0)) {
++            shown = SDL_GetTicks();
++            char text[64];
++            std::snprintf(text, sizeof text, "REC %d:%02d   F9 stops", static_cast<int>(rec) / 60, static_cast<int>(rec) % 60);
++            if (g_note_text != text) {
++                g_note_text = text;
++                g_note_until = SDL_GetTicks() + 1500;
++                menu_paint(false);
++            } else {
++                g_note_until = SDL_GetTicks() + 1500;
++            }
++        }
++    }
+     if (!g_note_text.empty() && static_cast<Sint32>(SDL_GetTicks() - g_note_until) >= 0) {
+         g_note_text.clear();
+         g_toast = false;
+@@ -3336,7 +3353,8 @@ void poll() {
+             }
+             if (e.key.keysym.scancode == SDL_SCANCODE_F5) ps2::quick_request(ps2::QuickKey::save);
+             else if (e.key.keysym.scancode == SDL_SCANCODE_F8) ps2::quick_request(ps2::QuickKey::load);
+-            else if (e.key.keysym.scancode == SDL_SCANCODE_F9) ps2::quick_request(ps2::QuickKey::report);
++            // v0.10.11: F9 starts a recording (the game's pictures, its numbers, the pad) and stops it; Shift+F9 the problem report at once
++            else if (e.key.keysym.scancode == SDL_SCANCODE_F9) ps2::quick_request((e.key.keysym.mod & KMOD_SHIFT) ? ps2::QuickKey::report : ps2::QuickKey::record);
+             if (e.key.keysym.scancode == SDL_SCANCODE_F7 && !e.key.repeat && !g_menu.is_open() && debug_scenes().set)
+                 open_debug_scene(!(e.key.keysym.mod & KMOD_SHIFT) || !debug_scenes().debug);
+             // rawdanger-recomp: F6 held: the game as fast as it can go (cutscenes, talk, walks it has no skip for); let go: normal
+diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
+index a45e87d..4e8dadb 100644
+--- a/runtime/include/ps2/system.hpp
++++ b/runtime/include/ps2/system.hpp
+@@ -218,9 +218,11 @@ bool memory_card_image(std::vector<std::uint8_t> &out, bool wait);
+ int save_memory_card_after_crash(const char **where);
+ 
+ // --- Keys of a window run (docs/play-keys.md): F5 quick save, F8 quick load, F9 problem report ---
+-enum class QuickKey { save, load, report };
++enum class QuickKey { save, load, report, record };   // record: rawdanger-recomp v0.10.11, F9 starts and stops a recording
+ // Asks for it; any thread may call this. The emulation does the work at the next frame boundary.
+ void quick_request(QuickKey key);
++// rawdanger-recomp v0.10.11: seconds since the F9 recording began, or -1 when none is running
++double quick_recording_seconds();
+ // What the player should be told. kind: 0 working on it, 1 saved, 2 loaded, 3 report written, 4 trouble. Returns the newest message
+ // that was not taken yet.
+ struct QuickNotice {
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+index 6221498..00412f7 100644
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -163,7 +163,7 @@ struct InterpJob { bool on = false; int buf = 0; std::uint64_t cur_id = 0, prev_
+ namespace interp {
+ // 0 off, 1 smooth (the picture shown with the camera between the last two steps: two thirds of a step later, always right),
+ // 2 predict (the camera carried on past the last step: no delay, a little off where it turns)
+-std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_FRAME_GEN"); return v ? std::clamp(std::atoi(v), 0, 2) : 0; }()};
++std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_FRAME_GEN"); return v ? std::clamp(std::atoi(v), 0, 3) : 0; }()};   // 0 off, 1 smooth, 2 predict, 3 follow (v0.10.11)
+ struct Pic { bool valid = false; bool colour = false; int buf = 0; std::uint64_t id = 0; float m[16] = {}; float ofx = 0, ofy = 0; std::uint32_t w = 0, h = 0; int limbs = 0; float limb[12][8] = {};
+              std::vector<float> bones; int nbones = 0;      // v0.10.6: every character's bones (system.cpp all_bones_world, 21 floats each)
+              std::vector<float> objects; int nobjects = 0; };   // v0.10.8: the things that moved (gs.cpp motion, 24 floats each)
+@@ -172,7 +172,7 @@ constexpr std::uint32_t kObjectsAt = 4 + kMaxChars * 8 + kMaxBones * 24;   // fl
+ constexpr std::uint32_t kBoneBufFloats = kObjectsAt + kMaxObjects * 24;
+ std::uint64_t g_object_stats[4] = {};   // the last step's batches, matched, moved, objects (the log)
+ std::atomic<bool> g_objects_on{[] { const char *v = std::getenv("PS2_FRAME_GEN_OBJECTS"); return !(v && *v == '0'); }()};   // Settings > Debug
+-Pic g_cur, g_prev;
++Pic g_cur, g_prev, g_prev2;   // (g_prev2, v0.10.11: the step before that, for "follow": is the camera's move steady?)
+ bool g_captured = false;
+ int g_pending = 0;
+ Pic g_cap;
+@@ -183,7 +183,8 @@ std::atomic<bool> g_hud_mask_on{[] { const char *v = std::getenv("PS2_FRAME_GEN_
+ int g_since = 1000, g_period = 3;
+ std::chrono::steady_clock::time_point g_mark_time{};   // v0.10.7: when the last step's mark came (the paced pictures' clock)
+ double g_step_seconds = 3.0 / 59.94;                   // v0.10.7: the real time between two steps' marks, smoothed
+-Pic g_show_cur, g_show_prev;                            // v0.10.7: the steps of the game picture taken last (paced pictures)
++Pic g_show_cur, g_show_prev, g_show_prev2;
++float g_follow_lead = 0.0f;   // v0.10.11: follow's last lead (0 smooth .. 1 predict), for the log and the stats                            // v0.10.7: the steps of the game picture taken last (paced pictures)
+ std::chrono::steady_clock::time_point g_show_mark_time{};
+ std::uint64_t g_generated = 0, g_marks = 0;
+ std::atomic<bool> g_log_on{std::getenv("PS2_FRAME_GEN_LOG") != nullptr};   // Settings > Debug: each step and refresh in the log
+@@ -3254,13 +3255,43 @@ void plan_interp(std::uint32_t base, std::uint32_t width, std::uint32_t height,
+     // mark can come before its picture is taken)
+     const Pic &cur = by_clock ? g_show_cur : g_cur;
+     const Pic &prev = by_clock ? g_show_prev : g_prev;
++    const Pic &prev2 = by_clock ? g_show_prev2 : g_prev2;
+     const auto mark_time = by_clock ? g_show_mark_time : g_mark_time;
+     if (interp::log_on()) std::fprintf(stderr, "[frame gen] present (vblank %llu), refresh %d since the step\n", static_cast<unsigned long long>(frame_count()), k);
+     const int mode = interp::g_mode.load(std::memory_order_relaxed);
+     if (!mode || !g_interp_splat || !cur.valid || !prev.valid || game_w != cur.w || game_h != cur.h || (!by_clock && k >= g_period) || g_period < 2) return;
+     // smooth: refresh k of the step shows the camera (k + 1) / period of the way from the step before (the last one: the step itself);
+     // predict: the step itself first, then carried on by k / period of the last step's move
+-    float f = mode == 1 ? static_cast<float>(k + 1) / static_cast<float>(g_period) : 1.0f + static_cast<float>(k) / static_cast<float>(g_period);
++    // follow (v0.10.11): as predict while the camera's move is steady (each picture where things are at that moment: no delay),
++    // as smooth where it changes (a turn begun or stopped: no overshoot), and anything between, by how alike the last two moves
++    // were: the screen's middle as seen by the last three steps' matrices
++    float lead = mode == 2 ? 1.0f : 0.0f;
++    if (mode == 3) {
++        lead = 0.0f;
++        double inv_c[16];
++        if (prev2.valid && prev2.w == cur.w && invert4(cur.m, inv_c)) {
++            const double cx = cur.ofx + cur.w * 0.5, cy = cur.ofy + cur.h * 0.5, cz = 16000.0;
++            double wpt[4];
++            for (int c = 0; c < 4; ++c) wpt[c] = cx * inv_c[c] + cy * inv_c[4 + c] + cz * inv_c[8 + c] + inv_c[12 + c];
++            const auto screen = [&](const float *m, double &x, double &y) {
++                double h[4];
++                for (int c = 0; c < 4; ++c) h[c] = wpt[0] * m[c] + wpt[1] * m[4 + c] + wpt[2] * m[8 + c] + wpt[3] * m[12 + c];
++                if (!(std::fabs(h[3]) > 1e-9)) return false;
++                x = h[0] / h[3], y = h[1] / h[3];
++                return std::isfinite(x) && std::isfinite(y);
++            };
++            double x0, y0, x1, y1, x2, y2;
++            if (std::fabs(wpt[3]) > 1e-12 && screen(cur.m, x0, y0) && screen(prev.m, x1, y1) && screen(prev2.m, x2, y2)) {
++                const double v0x = x0 - x1, v0y = y0 - y1, v1x = x1 - x2, v1y = y1 - y2;
++                const double big = std::max(std::hypot(v0x, v0y), std::hypot(v1x, v1y));
++                const double off = std::hypot(v0x - v1x, v0y - v1y);
++                lead = big < 1.0 ? 1.0f : static_cast<float>(std::clamp(1.0 - off / (0.5 * big + 1.0), 0.0, 1.0));   // (still: nothing to lag)
++            }
++        }
++        g_follow_lead = lead;
++    }
++    const float f_smooth = static_cast<float>(k + 1) / static_cast<float>(g_period), f_predict = 1.0f + static_cast<float>(k) / static_cast<float>(g_period);
++    float f = mode == 1 ? f_smooth : mode == 2 ? f_predict : f_smooth + (f_predict - f_smooth) * lead;
+     if (by_clock) {
+         // v0.10.7, the pictures shown at the window's pace: the moment by the clock since the step's mark came, a step lasting
+         // period / 59.94 s (smooth: a third of the way at once, the step itself two thirds of a step later, then held; predict: the
+@@ -3269,8 +3300,9 @@ void plan_interp(std::uint32_t base, std::uint32_t width, std::uint32_t height,
+         const double nominal = static_cast<double>(g_period) / 59.94;
+         const double step = std::clamp(g_step_seconds, nominal * 0.75, 0.5);   // as the steps come (slower than the console's when the PC lags)
+         const double t = std::clamp(since / step, 0.0, 1.0);
+-        f = mode == 1 ? static_cast<float>(std::min(1.0, t + 1.0 / g_period)) : static_cast<float>(1.0 + std::min(t, 1.0 - 1.0 / g_period));
+-        if (interp::log_on()) std::fprintf(stderr, "[frame gen] paced picture %.1f ms after the step's mark, a step %.1f ms: at %.2f\n", since * 1000.0, step * 1000.0, f);
++        const float fs = static_cast<float>(std::min(1.0, t + 1.0 / g_period)), fp = static_cast<float>(1.0 + std::min(t, 1.0 - 1.0 / g_period));
++        f = mode == 1 ? fs : mode == 2 ? fp : fs + (fp - fs) * lead;
++        if (interp::log_on()) std::fprintf(stderr, "[frame gen] paced picture %.1f ms after the step's mark, a step %.1f ms: at %.2f (lead %.2f)\n", since * 1000.0, step * 1000.0, f, lead);
+     }
+     static const char *const force = std::getenv("PS2_FRAME_GEN_AT");   // test: every refresh at this point of the step (0: the step before)
+     if (force && *force) {
+@@ -5472,6 +5504,7 @@ void interp_mark(const float *data, int n) {
+     ++g_marks;
+     if (g_captured) {
+         const int period = g_since;
++        g_prev2 = g_prev;
+         g_prev = g_cur;
+         g_cur = g_cap;
+         g_cur.valid = true;
+@@ -5569,7 +5602,7 @@ void set_frame_generation_objects(bool on) { interp::g_objects_on.store(on, std:
+ bool frame_generation_objects() { return interp::g_objects_on.load(std::memory_order_relaxed); }
+ 
+ void set_frame_generation(int mode) {
+-    interp::g_mode.store(std::clamp(mode, 0, 2), std::memory_order_relaxed);
++    interp::g_mode.store(std::clamp(mode, 0, 3), std::memory_order_relaxed);
+     if (!mode) interp::g_cur.valid = interp::g_prev.valid = false;
+ }
+ int frame_generation() { return interp::g_mode.load(std::memory_order_relaxed); }
+@@ -6291,7 +6324,7 @@ bool present(const DisplaySource &src) {
+         paced::g_src = src;
+         ++paced::g_taken;
+         ++interp::g_since;   // (the refreshes a step takes are still counted by the game's presents)
+-        interp::g_show_cur = interp::g_cur, interp::g_show_prev = interp::g_prev, interp::g_show_mark_time = interp::g_mark_time;
++        interp::g_show_cur = interp::g_cur, interp::g_show_prev = interp::g_prev, interp::g_show_prev2 = interp::g_prev2, interp::g_show_mark_time = interp::g_mark_time;
+         return true;
+     }
+     return show_picture(src, false);
+diff --git a/runtime/src/quick_keys.inc b/runtime/src/quick_keys.inc
+index 26b9757..6c1ef0c 100644
+--- a/runtime/src/quick_keys.inc
++++ b/runtime/src/quick_keys.inc
+@@ -18,6 +18,7 @@ using Clock = std::chrono::steady_clock;
+ constexpr std::size_t kKeepQuick = 20;           // quick saves kept in the states folder
+ constexpr std::size_t kReportLines = 300;        // lines of the log in a report
+ constexpr unsigned kSave = 1, kLoad = 2, kReport = 4, kHang = 8;  // kHang: only for tests, see test_keys()
++constexpr unsigned kRecord = 16;                 // rawdanger-recomp v0.10.11: F9 starts a recording, F9 again stops it
+ constexpr std::int64_t kGiveUpMs = 4000;         // a request the emulation has not answered in this time is dropped (the game hangs)
+ 
+ std::atomic<unsigned> g_requests{0};
+@@ -193,7 +194,7 @@ Worker &worker() {
+ // The machine can only be written out between two interrupt handlers of the game (state.cpp in kernel.cpp says so). A frame boundary
+ // is that almost always; when it is not, the key is tried again at the next frame, for a second.
+ constexpr int kTries = 60;
+-int g_tries[3] = {};
++int g_tries[4] = {};   // save, load, report, record (v0.10.11)
+ 
+ enum class Serialized { done, busy, failed };
+ 
+@@ -677,9 +678,11 @@ gs::DisplayRegs g_last_regs{};  // the last picture the drawing thread presented
+ bool g_have_regs = false;
+ 
+ // Called by the thread that draws, for every picture it presents. It is the one thread that may read the GPU back.
++void session_picture(const gs::DisplayRegs &regs);
+ void on_present(const gs::DisplayRegs &regs) {
+     g_last_regs = regs;
+     g_have_regs = true;
++    session_picture(regs);
+     if (!g_shot_wanted.load(std::memory_order_relaxed) || !g_shot_wanted.exchange(false)) return;
+     std::vector<std::uint32_t> pixels;
+     std::uint32_t w = 0, h = 0;
+@@ -926,6 +929,373 @@ void report(bool emergency) {
+     });
+ }
+ 
++
++// ---- F9 recordings (rawdanger-recomp v0.10.11) ----
++//
++// F9 starts one, F9 again stops it (Shift+F9 is the old problem report, at once). A recording is a folder in reports/,
++// <date>_<time>_f<frame>_recording, with:
++//   start.state (+ .ps2)          the machine and the memory card when it began
++//   start.state.inputs            the pad from there on: ps2run <program> --load-state start.state --replay start.state.inputs plays
++//                                 it again, picture for picture (docs/replay.md)
++//   frames/000000.qoi ...         every new picture the game showed, named by the refresh it came at (a picture shown again, as
++//                                 at 20 steps a second, is not written twice); QOI, a simple lossless format: `rd.py rec <folder>`
++//                                 makes a video with ffmpeg, or PNGs
++//   data.csv                      one row a refresh: the frame, the time, and the game's own numbers (PS2_RECORD_WATCH, below)
++//   end.state (+ .ps2), info.txt, log.txt
++// It stops by itself after PS2_RECORD_MINUTES (10) or when less than 2 GB is left on the disk. The pictures are read back and
++// written by a thread of their own; when the disk cannot keep up a picture is left out (counted in info.txt), never the game slowed.
++
++// What data.csv has, one column each: name=expression:type, comma separated. An expression starts at an address (hex) and goes on:
++// [A] adds four times the word at A (a table indexed by a number), * reads the word there (a pointer), +H adds H. Types: w (32-bit
++// word), h (16-bit), b (byte), f (float). PS2_RECORD_WATCH replaces the list; PS2_RECORD_WATCH=+... adds to it.
++const char *kWatchRawDanger =
++    "scene=48F488:w,player=48F3E4:w,"
++    "x=5EAC80[48F3E4]*+40:f,y=5EAC80[48F3E4]*+44:f,z=5EAC80[48F3E4]*+48:f,"
++    "root_x=5EAC80[48F3E4]*+F0*+4*+40:f,root_y=5EAC80[48F3E4]*+F0*+4*+44:f,root_z=5EAC80[48F3E4]*+F0*+4*+48:f,"
++    "health=5EAC80[48F3E4]*+368:f,body_temp=5EAC80[48F3E4]*+370:f,"
++    "vblanks_a_step=490000*+24C:w,vblanks_since_picture=490000*+254:w,vblanks=490000*+23C:w,"
++    "camera_yaw=5FDBAC:f,camera_height=5FDB88:f,camera_mode=48F4E0*+3EC:w,"
++    "camera_x=48F4E0*+160:f,camera_y=48F4E0*+164:f,camera_z=48F4E0*+168:f,weather=48F310:w,load_done=48F530:b";
++
++struct Watch {
++    std::string name;
++    struct Op { char kind; std::uint32_t v; };   // 'a' address, '[' index, '*' read, '+' add
++    std::vector<Op> ops;
++    char type = 'w';
++};
++
++std::uint32_t ram_word(std::uint32_t a) {
++    a &= 0x1FFFFFFFu;
++    if (a > kRamSize - 4) return 0;
++    std::uint32_t v;
++    std::memcpy(&v, g_ram + (a & ~3u), 4);
++    return v;
++}
++
++std::vector<Watch> parse_watch(const std::string &spec) {
++    std::vector<Watch> out;
++    std::size_t at = 0;
++    while (at <= spec.size()) {
++        std::size_t end = spec.find(',', at);
++        if (end == std::string::npos) end = spec.size();
++        const std::string item = spec.substr(at, end - at);
++        at = end + 1;
++        const std::size_t eq = item.find('='), colon = item.rfind(':');
++        if (item.empty() || eq == std::string::npos || colon == std::string::npos || colon < eq) continue;
++        Watch w;
++        w.name = item.substr(0, eq);
++        w.type = item[colon + 1];
++        const std::string e = item.substr(eq + 1, colon - eq - 1);
++        std::size_t i = 0;
++        const auto hex = [&]() {
++            std::uint32_t v = 0;
++            while (i < e.size() && std::isxdigit(static_cast<unsigned char>(e[i]))) v = v * 16 + static_cast<std::uint32_t>(std::stoul(std::string(1, e[i++]), nullptr, 16));
++            return v;
++        };
++        w.ops.push_back({'a', hex()});
++        bool ok = true;
++        while (i < e.size() && ok) {
++            const char c = e[i++];
++            if (c == '[') { w.ops.push_back({'[', hex()}); ok = i < e.size() && e[i++] == ']'; }
++            else if (c == '*') w.ops.push_back({'*', 0});
++            else if (c == '+') w.ops.push_back({'+', hex()});
++            else ok = false;
++        }
++        if (ok) out.push_back(w);
++        else std::fprintf(stderr, "[record] PS2_RECORD_WATCH: '%s' is not understood, left out\n", item.c_str());
++    }
++    return out;
++}
++
++std::string watch_value(const Watch &w) {
++    std::uint32_t v = 0;
++    for (const Watch::Op &o : w.ops) {
++        if (o.kind == 'a') v = o.v;
++        else if (o.kind == '[') v += 4u * ram_word(o.v);
++        else if (o.kind == '*') v = ram_word(v);
++        else v += o.v;
++    }
++    const std::uint32_t a = v & 0x1FFFFFFFu;
++    if (a >= kRamSize) return "";
++    char text[40];
++    if (w.type == 'f') {
++        float f;
++        const std::uint32_t word = ram_word(a);
++        std::memcpy(&f, &word, 4);
++        std::snprintf(text, sizeof text, "%.5g", static_cast<double>(f));
++    } else if (w.type == 'h') {
++        std::uint16_t h;
++        std::memcpy(&h, g_ram + (a & ~1u), 2);
++        std::snprintf(text, sizeof text, "%u", static_cast<unsigned>(h));
++    } else if (w.type == 'b') {
++        std::snprintf(text, sizeof text, "%u", static_cast<unsigned>(g_ram[a]));
++    } else {
++        std::snprintf(text, sizeof text, "%u", ram_word(a));
++    }
++    return text;
++}
++
++// QOI (qoiformat.org), RGB: about a quarter of the raw size for a game picture, and fast enough to keep up with the refreshes
++std::vector<std::uint8_t> qoi_encode(const std::uint32_t *px, std::uint32_t w, std::uint32_t h) {
++    std::vector<std::uint8_t> o;
++    o.reserve(static_cast<std::size_t>(w) * h * 2 + 32);
++    const auto u32 = [&](std::uint32_t v) { for (int k = 3; k >= 0; --k) o.push_back(static_cast<std::uint8_t>(v >> (8 * k))); };
++    o.insert(o.end(), {'q', 'o', 'i', 'f'});
++    u32(w), u32(h);
++    o.push_back(3), o.push_back(0);
++    std::uint8_t idx[64][4] = {};
++    std::uint8_t pr = 0, pg = 0, pb = 0, pa = 255;
++    int run = 0;
++    const std::size_t n = static_cast<std::size_t>(w) * h;
++    for (std::size_t i = 0; i < n; ++i) {
++        const std::uint32_t c = px[i];
++        const std::uint8_t r = c & 255, g = (c >> 8) & 255, b = (c >> 16) & 255, a = 255;
++        if (r == pr && g == pg && b == pb) {
++            if (++run == 62 || i + 1 == n) { o.push_back(static_cast<std::uint8_t>(0xC0 | (run - 1))); run = 0; }
++            continue;
++        }
++        if (run) { o.push_back(static_cast<std::uint8_t>(0xC0 | (run - 1))); run = 0; }
++        const int hi = (r * 3 + g * 5 + b * 7 + a * 11) % 64;
++        if (idx[hi][0] == r && idx[hi][1] == g && idx[hi][2] == b && idx[hi][3] == a) {
++            o.push_back(static_cast<std::uint8_t>(hi));
++        } else {
++            idx[hi][0] = r, idx[hi][1] = g, idx[hi][2] = b, idx[hi][3] = a;
++            const int dr = static_cast<std::int8_t>(r - pr), dg = static_cast<std::int8_t>(g - pg), db = static_cast<std::int8_t>(b - pb);
++            const int dr_dg = dr - dg, db_dg = db - dg;
++            if (dr > -3 && dr < 2 && dg > -3 && dg < 2 && db > -3 && db < 2) {
++                o.push_back(static_cast<std::uint8_t>(0x40 | (dr + 2) << 4 | (dg + 2) << 2 | (db + 2)));
++            } else if (dr_dg > -9 && dr_dg < 8 && dg > -33 && dg < 32 && db_dg > -9 && db_dg < 8) {
++                o.push_back(static_cast<std::uint8_t>(0x80 | (dg + 32)));
++                o.push_back(static_cast<std::uint8_t>((dr_dg + 8) << 4 | (db_dg + 8)));
++            } else {
++                o.push_back(0xFE), o.push_back(r), o.push_back(g), o.push_back(b);
++            }
++        }
++        pr = r, pg = g, pb = b, pa = a;
++    }
++    (void)pa;
++    for (int k = 0; k < 7; ++k) o.push_back(0);
++    o.push_back(1);
++    return o;
++}
++
++struct Session {
++    std::atomic<bool> on{false};
++    fs::path dir;
++    std::uint64_t first_frame = 0;
++    Clock::time_point began;
++    std::FILE *data = nullptr;
++    std::string rows;
++    std::vector<Watch> watch;
++    bool pads = false;          // the pad is recorded into the folder (not with --record, which keeps its own file)
++    std::uint64_t limit_frames = 0;
++    // the pictures: the drawing thread hands them over, the writer encodes and writes them
++    std::mutex lock;
++    std::condition_variable wake;
++    std::deque<std::pair<std::uint64_t, std::vector<std::uint32_t>>> queue;
++    std::uint32_t qw = 0, qh = 0;
++    std::thread writer;
++    bool writer_stop = false;
++    std::atomic<std::uint64_t> kept{0}, dropped{0}, bytes{0}, again{0};
++    std::uint64_t last_hash = 0;
++    std::uint64_t picture_no = 0;
++    std::atomic<bool> stop_asked{false};
++};
++Session g_ses;
++
++void session_writer() {
++    for (;;) {
++        std::pair<std::uint64_t, std::vector<std::uint32_t>> job;
++        std::uint32_t w, h;
++        {
++            std::unique_lock<std::mutex> hold(g_ses.lock);
++            g_ses.wake.wait(hold, [] { return g_ses.writer_stop || !g_ses.queue.empty(); });
++            if (g_ses.queue.empty()) return;
++            job = std::move(g_ses.queue.front());
++            g_ses.queue.pop_front();
++            w = g_ses.qw, h = g_ses.qh;
++        }
++        const std::vector<std::uint8_t> q = qoi_encode(job.second.data(), w, h);
++        char name[32];
++        std::snprintf(name, sizeof name, "%06llu.qoi", static_cast<unsigned long long>(job.first));
++        if (std::FILE *f = os::open(os::utf8(g_ses.dir / "frames" / name), "wb")) {
++            std::fwrite(q.data(), 1, q.size(), f);
++            std::fclose(f);
++            g_ses.kept.fetch_add(1, std::memory_order_relaxed);
++            g_ses.bytes.fetch_add(q.size(), std::memory_order_relaxed);
++        } else {
++            g_ses.dropped.fetch_add(1, std::memory_order_relaxed);
++        }
++    }
++}
++
++std::string session_info(const char *ended) {
++    const double seconds = std::chrono::duration<double>(Clock::now() - g_ses.began).count();
++    std::string t = "Recording of ps2run (F9 started it, F9 stopped it)\n\n";
++    t += "began at frame:    " + std::to_string(g_ses.first_frame) + "\n";
++    t += "ended at frame:    " + std::to_string(g_frames) + " (" + std::to_string(g_frames - g_ses.first_frame) + " refreshes, " + minutes_text(seconds) + ")\n";
++    t += std::string("ended:             ") + ended + "\n";
++    t += "pictures kept:     " + std::to_string(g_ses.kept.load()) + " (" + megabytes(g_ses.bytes.load()) + ")\n";
++    t += "pictures left out: " + std::to_string(g_ses.dropped.load()) + " (the disk did not keep up, or a picture could not be read)\n";
++    t += "shown again:       " + std::to_string(g_ses.again.load()) + " (the same picture as the refresh before: not written again)\n";
++    t += "program:           " + g_options.program_path + "\n";
++    t += "command line:      " + g_options.command_line + "\n\nfiles:\n";
++    t += "    start.state, start.state.ps2   the machine and the memory card when it began\n";
++    t += g_ses.pads ? "    start.state.inputs             the pad: ps2run <program> --load-state start.state --replay start.state.inputs\n"
++                    : "    (no pad recording here: --record keeps its own file)\n";
++    t += "    end.state, end.state.ps2       the machine when it ended\n";
++    t += "    frames/                        every new picture the game showed, frames/<refresh since the start>.qoi (rd.py rec <this folder>)\n";
++    t += "    data.csv                       a row a refresh: frame, ms, pictures, then the game's numbers (PS2_RECORD_WATCH)\n";
++    t += "    log.txt                        the last lines of the log\n";
++    return t;
++}
++
++void session_start() {
++    worker().drain(10000);
++    const fs::path dir = reports_dir() / (stamp() + "_" + frame_text() + "_recording");
++    std::error_code error;
++    fs::create_directories(dir / "frames", error);
++    if (error) {
++        notice(4, "Could not start a recording: no folder " + os::utf8(dir));
++        return;
++    }
++    state::Writer w;
++    std::string why;
++    const Serialized result = serialize(w, why);
++    if (result == Serialized::busy && retry_later(kRecord, 3)) return;
++    g_tries[3] = 0;
++    if (result != Serialized::done) {
++        notice(4, "Could not start a recording: " + why);
++        return;
++    }
++    std::vector<std::uint8_t> card;
++    const bool has_card = memory_card_image(card, true);
++    const fs::path start = dir / "start.state";
++    worker().post([start, bytes = std::move(w.out), card = std::move(card), has_card]() {
++        std::string why;
++        if (!write_whole(start, bytes.data(), bytes.size(), why)) notice(4, "The recording's start state was not written: " + why);
++        if (has_card) write_whole(with_suffix(start, ".ps2"), card.data(), card.size(), why);
++    });
++    g_ses.dir = dir;
++    g_ses.first_frame = g_frames;
++    g_ses.began = Clock::now();
++    g_ses.kept = 0, g_ses.dropped = 0, g_ses.bytes = 0;
++    g_ses.picture_no = 0;
++    g_ses.again = 0;
++    g_ses.last_hash = 0;
++    g_ses.stop_asked = false;
++    const std::string mine = os::env("PS2_RECORD_WATCH");
++    g_ses.watch = parse_watch(mine.empty() ? std::string(kWatchRawDanger) : mine[0] == '+' ? std::string(kWatchRawDanger) + "," + mine.substr(1) : mine);
++    double minutes = 10.0;
++    if (!os::env("PS2_RECORD_MINUTES").empty()) minutes = std::max(0.1, std::atof(os::env("PS2_RECORD_MINUTES").c_str()));
++    g_ses.limit_frames = static_cast<std::uint64_t>(minutes * 60.0 * (g_options.pal ? 50.0 : 60.0));
++    g_ses.data = os::open(os::utf8(dir / "data.csv"), "wb");
++    g_ses.rows = "frame,ms,picture";
++    for (const Watch &x : g_ses.watch) g_ses.rows += "," + x.name;
++    g_ses.rows += "\n";
++    g_ses.pads = g_options.record_path.empty();
++    if (g_ses.pads) record_start(with_suffix(start, ".inputs"), start, CardAt::state);
++    {
++        std::lock_guard<std::mutex> hold(g_ses.lock);
++        g_ses.writer_stop = false;
++        g_ses.queue.clear();
++    }
++    g_ses.writer = std::thread(session_writer);
++    g_ses.on = true;
++    std::fprintf(stderr, "[record] recording into %s\n", os::utf8(dir).c_str());
++    notice(1, "Recording (F9 stops it)");
++}
++
++void session_stop(const char *ended) {
++    if (!g_ses.on.exchange(false)) return;
++    {
++        std::lock_guard<std::mutex> hold(g_ses.lock);
++        g_ses.writer_stop = true;
++    }
++    g_ses.wake.notify_all();
++    if (g_ses.writer.joinable()) g_ses.writer.join();
++    if (g_ses.data) {
++        std::fwrite(g_ses.rows.data(), 1, g_ses.rows.size(), g_ses.data);
++        std::fclose(g_ses.data);
++        g_ses.data = nullptr;
++    }
++    g_ses.rows.clear();
++    if (g_ses.pads) record_stop();
++    const fs::path dir = g_ses.dir;
++    state::Writer w;
++    std::string why;
++    const bool has_state = serialize(w, why) == Serialized::done;
++    std::vector<std::uint8_t> card;
++    const bool has_card = memory_card_image(card, true);
++    const std::string info = session_info(ended), log = g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured)\n");
++    const fs::path end = dir / "end.state";
++    worker().post([dir, end, state = std::move(w.out), card = std::move(card), has_state, has_card, info, log]() {
++        std::string why;
++        bool ok = write_whole(dir / "info.txt", info.data(), info.size(), why);
++        ok = write_whole(dir / "log.txt", log.data(), log.size(), why) && ok;
++        if (has_state) ok = write_whole(end, state.data(), state.size(), why) && ok;
++        if (has_card) write_whole(with_suffix(end, ".ps2"), card.data(), card.size(), why);
++        std::fprintf(stderr, "[record] recording written: %s%s\n", os::utf8(dir).c_str(), ok ? "" : (" (a file failed: " + why + ")").c_str());
++        notice(ok ? 3 : 4, ok ? "Recording saved (F9): reports\\" + os::utf8(dir.filename()) : "The recording could not be written completely: " + why);
++    });
++    // the pad recording of the run goes on from here, in the states folder (from the recording's end state, as after a quick save)
++    if (g_ses.pads && has_state && g_options.auto_record) record_start(states_dir() / ("run_" + stamp() + "_" + frame_text() + ".inputs"), end, CardAt::state);
++}
++
++// every refresh, on the emulation thread
++void session_tick() {
++    if (!g_ses.on.load(std::memory_order_relaxed)) return;
++    char head[64];
++    std::snprintf(head, sizeof head, "%llu,%.1f,%llu", static_cast<unsigned long long>(g_frames),
++                  std::chrono::duration<double, std::milli>(Clock::now() - g_ses.began).count(), static_cast<unsigned long long>(g_ses.picture_no));
++    g_ses.rows += head;
++    for (const Watch &x : g_ses.watch) g_ses.rows += "," + watch_value(x);
++    g_ses.rows += "\n";
++    if ((g_ses.rows.size() > (256u << 10) || (g_frames - g_ses.first_frame) % 60 == 59) && g_ses.data) {   // (a second at most kept back:
++        std::fwrite(g_ses.rows.data(), 1, g_ses.rows.size(), g_ses.data);                                    // a crash keeps the rest)
++        std::fflush(g_ses.data);
++        g_ses.rows.clear();
++    }
++    bool stop = g_frames - g_ses.first_frame >= g_ses.limit_frames;
++    if (!stop && (g_frames & 255) == 0) {
++        std::error_code error;
++        const fs::space_info space = fs::space(g_ses.dir, error);
++        stop = !error && space.available < (2ull << 30);
++    }
++    if (stop && !g_ses.stop_asked.exchange(true)) {
++        if (g_requests.fetch_or(kRecord) == 0) g_asked_at.store(now_ms());
++    }
++}
++
++// every picture the game shows, on the drawing thread
++void session_picture(const gs::DisplayRegs &regs) {
++    if (!g_ses.on.load(std::memory_order_relaxed)) return;
++    std::vector<std::uint32_t> pixels;
++    std::uint32_t w = 0, h = 0;
++    g_ses.picture_no++;
++    const std::uint64_t no = g_frames - g_ses.first_frame;   // the refresh it came at
++    if (!gs::display(regs, pixels, w, h) || !w || !h) {
++        g_ses.dropped.fetch_add(1, std::memory_order_relaxed);
++        return;
++    }
++    const std::uint64_t hash = mix(hash_bytes(pixels.data(), pixels.size() * 4), (static_cast<std::uint64_t>(w) << 32) | h);
++    if (hash == g_ses.last_hash) {   // the same picture again (the game shows each of its pictures for as many refreshes as a step takes)
++        g_ses.again.fetch_add(1, std::memory_order_relaxed);
++        return;
++    }
++    g_ses.last_hash = hash;
++    {
++        std::lock_guard<std::mutex> hold(g_ses.lock);
++        if (g_ses.queue.size() >= 90 || (g_ses.qw && (g_ses.qw != w || g_ses.qh != h) && !g_ses.queue.empty())) {
++            g_ses.dropped.fetch_add(1, std::memory_order_relaxed);
++            return;
++        }
++        g_ses.qw = w, g_ses.qh = h;
++        g_ses.queue.emplace_back(no, std::move(pixels));
++    }
++    g_ses.wake.notify_one();
++}
++
+ // ---- called by the rest of system.cpp ----
+ 
+ struct TestKey {
+@@ -934,7 +1304,7 @@ struct TestKey {
+     bool done = false;  // pressed once only: a load goes back in time and would press it again
+ };
+ 
+-// PS2_TEST_KEYS=<frame>:<save|load|report|hang>[,<frame>:<key>...] presses the keys at those frames, for tests without a window. "hang"
++// PS2_TEST_KEYS=<frame>:<save|load|report|record|hang>[,<frame>:<key>...] presses the keys at those frames, for tests without a window. "hang"
+ // makes the emulation thread stand still for 12 seconds, to see what the window does when the game hangs. Not for players.
+ std::vector<TestKey> &test_keys() {
+     static std::vector<TestKey> keys = [] {
+@@ -948,7 +1318,7 @@ std::vector<TestKey> &test_keys() {
+             const std::size_t colon = item.find(':');
+             if (colon != std::string::npos) {
+                 const std::string what = item.substr(colon + 1);
+-                const unsigned bits = what == "save" ? kSave : what == "load" ? kLoad : what == "report" ? kReport : what == "hang" ? kHang : 0u;
++                const unsigned bits = what == "save" ? kSave : what == "load" ? kLoad : what == "report" ? kReport : what == "hang" ? kHang : what == "record" ? kRecord : 0u;
+                 if (bits) list.push_back({std::strtoull(item.c_str(), nullptr, 10), bits});
+             }
+             at = end + 1;
+@@ -959,8 +1329,10 @@ std::vector<TestKey> &test_keys() {
+ }
+ 
+ // every frame, on the emulation thread: true when a key is waiting to be served
++void session_tick();
+ bool vblank_tick() {
+     note_frame();
++    session_tick();
+     for (TestKey &k : test_keys())
+         if (!k.done && k.frame == g_frames) {
+             k.done = true;
+@@ -987,6 +1359,10 @@ void service() {
+     if (!want) return;
+     const auto start = Clock::now();
+     if (want & kReport) report(false);
++    if (want & kRecord) {
++        if (g_ses.on.load()) session_stop(g_ses.stop_asked ? "by itself (the time limit, or the disk nearly full)" : "F9");
++        else session_start();
++    }
+     if (want & kSave) save();
+     if (want & kLoad) load();
+     std::fprintf(stderr, "[keys] the game stood still for %.0f ms\n", std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+@@ -994,6 +1370,7 @@ void service() {
+ 
+ // the emulation is over: the files that are still being written are finished
+ void finish() {
++    session_stop("the game was closed");
+     record_stop();
+     worker().drain(20000);
+     worker().stop();
+@@ -1070,6 +1447,9 @@ void quick_request(QuickKey key) {
+     if (key == QuickKey::load) {
+         bit = quick::kLoad;
+         text = "Loading (F8)...";
++    } else if (key == QuickKey::record) {
++        bit = quick::kRecord;
++        text = quick::g_ses.on.load() ? "Stopping the recording (F9)..." : "Starting a recording (F9)...";
+     } else if (key == QuickKey::report) {
+         bit = quick::kReport;
+         text = "Writing a report (F9)...";
+@@ -1083,6 +1463,11 @@ void quick_request(QuickKey key) {
+     quick::notice(0, text);
+ }
+ 
++double quick_recording_seconds() {
++    if (!quick::g_ses.on.load(std::memory_order_relaxed)) return -1.0;
++    return std::chrono::duration<double>(quick::Clock::now() - quick::g_ses.began).count();
++}
++
+ bool quick_notice(QuickNotice &out) {
+     std::lock_guard<std::mutex> hold(quick::g_notice_lock);
+     if (!quick::g_notice_fresh) return false;
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index 15a320f..16c6463 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -656,6 +656,7 @@ bool replay_active() { return false; }
+ int replay_status() { return 0; }
+ void record_begin_run() {}
+ void quick_request(QuickKey) {}
++double quick_recording_seconds() { return -1.0; }
+ bool quick_notice(QuickNotice &) { return false; }
+ void quick_watchdog() {}
+ std::string quick_folder(const char *) { return {}; }
+-- 
+2.43.0
+

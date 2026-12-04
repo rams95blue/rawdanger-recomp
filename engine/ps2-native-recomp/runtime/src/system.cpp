@@ -656,6 +656,7 @@ bool replay_active() { return false; }
 int replay_status() { return 0; }
 void record_begin_run() {}
 void quick_request(QuickKey) {}
+double quick_recording_seconds() { return -1.0; }
 bool quick_notice(QuickNotice &) { return false; }
 void quick_watchdog() {}
 std::string quick_folder(const char *) { return {}; }

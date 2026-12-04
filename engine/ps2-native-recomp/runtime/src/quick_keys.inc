@@ -18,6 +18,7 @@ using Clock = std::chrono::steady_clock;
 constexpr std::size_t kKeepQuick = 20;           // quick saves kept in the states folder
 constexpr std::size_t kReportLines = 300;        // lines of the log in a report
 constexpr unsigned kSave = 1, kLoad = 2, kReport = 4, kHang = 8;  // kHang: only for tests, see test_keys()
+constexpr unsigned kRecord = 16;                 // rawdanger-recomp v0.10.11: F9 starts a recording, F9 again stops it
 constexpr std::int64_t kGiveUpMs = 4000;         // a request the emulation has not answered in this time is dropped (the game hangs)
 
 std::atomic<unsigned> g_requests{0};
@@ -193,7 +194,7 @@ Worker &worker() {
 // The machine can only be written out between two interrupt handlers of the game (state.cpp in kernel.cpp says so). A frame boundary
 // is that almost always; when it is not, the key is tried again at the next frame, for a second.
 constexpr int kTries = 60;
-int g_tries[3] = {};
+int g_tries[4] = {};   // save, load, report, record (v0.10.11)
 
 enum class Serialized { done, busy, failed };
 
@@ -677,9 +678,11 @@ gs::DisplayRegs g_last_regs{};  // the last picture the drawing thread presented
 bool g_have_regs = false;
 
 // Called by the thread that draws, for every picture it presents. It is the one thread that may read the GPU back.
+void session_picture(const gs::DisplayRegs &regs);
 void on_present(const gs::DisplayRegs &regs) {
     g_last_regs = regs;
     g_have_regs = true;
+    session_picture(regs);
     if (!g_shot_wanted.load(std::memory_order_relaxed) || !g_shot_wanted.exchange(false)) return;
     std::vector<std::uint32_t> pixels;
     std::uint32_t w = 0, h = 0;
@@ -926,6 +929,373 @@ void report(bool emergency) {
     });
 }
 
+
+// ---- F9 recordings (rawdanger-recomp v0.10.11) ----
+//
+// F9 starts one, F9 again stops it (Shift+F9 is the old problem report, at once). A recording is a folder in reports/,
+// <date>_<time>_f<frame>_recording, with:
+//   start.state (+ .ps2)          the machine and the memory card when it began
+//   start.state.inputs            the pad from there on: ps2run <program> --load-state start.state --replay start.state.inputs plays
+//                                 it again, picture for picture (docs/replay.md)
+//   frames/000000.qoi ...         every new picture the game showed, named by the refresh it came at (a picture shown again, as
+//                                 at 20 steps a second, is not written twice); QOI, a simple lossless format: `rd.py rec <folder>`
+//                                 makes a video with ffmpeg, or PNGs
+//   data.csv                      one row a refresh: the frame, the time, and the game's own numbers (PS2_RECORD_WATCH, below)
+//   end.state (+ .ps2), info.txt, log.txt
+// It stops by itself after PS2_RECORD_MINUTES (10) or when less than 2 GB is left on the disk. The pictures are read back and
+// written by a thread of their own; when the disk cannot keep up a picture is left out (counted in info.txt), never the game slowed.
+
+// What data.csv has, one column each: name=expression:type, comma separated. An expression starts at an address (hex) and goes on:
+// [A] adds four times the word at A (a table indexed by a number), * reads the word there (a pointer), +H adds H. Types: w (32-bit
+// word), h (16-bit), b (byte), f (float). PS2_RECORD_WATCH replaces the list; PS2_RECORD_WATCH=+... adds to it.
+const char *kWatchRawDanger =
+    "scene=48F488:w,player=48F3E4:w,"
+    "x=5EAC80[48F3E4]*+40:f,y=5EAC80[48F3E4]*+44:f,z=5EAC80[48F3E4]*+48:f,"
+    "root_x=5EAC80[48F3E4]*+F0*+4*+40:f,root_y=5EAC80[48F3E4]*+F0*+4*+44:f,root_z=5EAC80[48F3E4]*+F0*+4*+48:f,"
+    "health=5EAC80[48F3E4]*+368:f,body_temp=5EAC80[48F3E4]*+370:f,"
+    "vblanks_a_step=490000*+24C:w,vblanks_since_picture=490000*+254:w,vblanks=490000*+23C:w,"
+    "camera_yaw=5FDBAC:f,camera_height=5FDB88:f,camera_mode=48F4E0*+3EC:w,"
+    "camera_x=48F4E0*+160:f,camera_y=48F4E0*+164:f,camera_z=48F4E0*+168:f,weather=48F310:w,load_done=48F530:b";
+
+struct Watch {
+    std::string name;
+    struct Op { char kind; std::uint32_t v; };   // 'a' address, '[' index, '*' read, '+' add
+    std::vector<Op> ops;
+    char type = 'w';
+};
+
+std::uint32_t ram_word(std::uint32_t a) {
+    a &= 0x1FFFFFFFu;
+    if (a > kRamSize - 4) return 0;
+    std::uint32_t v;
+    std::memcpy(&v, g_ram + (a & ~3u), 4);
+    return v;
+}
+
+std::vector<Watch> parse_watch(const std::string &spec) {
+    std::vector<Watch> out;
+    std::size_t at = 0;
+    while (at <= spec.size()) {
+        std::size_t end = spec.find(',', at);
+        if (end == std::string::npos) end = spec.size();
+        const std::string item = spec.substr(at, end - at);
+        at = end + 1;
+        const std::size_t eq = item.find('='), colon = item.rfind(':');
+        if (item.empty() || eq == std::string::npos || colon == std::string::npos || colon < eq) continue;
+        Watch w;
+        w.name = item.substr(0, eq);
+        w.type = item[colon + 1];
+        const std::string e = item.substr(eq + 1, colon - eq - 1);
+        std::size_t i = 0;
+        const auto hex = [&]() {
+            std::uint32_t v = 0;
+            while (i < e.size() && std::isxdigit(static_cast<unsigned char>(e[i]))) v = v * 16 + static_cast<std::uint32_t>(std::stoul(std::string(1, e[i++]), nullptr, 16));
+            return v;
+        };
+        w.ops.push_back({'a', hex()});
+        bool ok = true;
+        while (i < e.size() && ok) {
+            const char c = e[i++];
+            if (c == '[') { w.ops.push_back({'[', hex()}); ok = i < e.size() && e[i++] == ']'; }
+            else if (c == '*') w.ops.push_back({'*', 0});
+            else if (c == '+') w.ops.push_back({'+', hex()});
+            else ok = false;
+        }
+        if (ok) out.push_back(w);
+        else std::fprintf(stderr, "[record] PS2_RECORD_WATCH: '%s' is not understood, left out\n", item.c_str());
+    }
+    return out;
+}
+
+std::string watch_value(const Watch &w) {
+    std::uint32_t v = 0;
+    for (const Watch::Op &o : w.ops) {
+        if (o.kind == 'a') v = o.v;
+        else if (o.kind == '[') v += 4u * ram_word(o.v);
+        else if (o.kind == '*') v = ram_word(v);
+        else v += o.v;
+    }
+    const std::uint32_t a = v & 0x1FFFFFFFu;
+    if (a >= kRamSize) return "";
+    char text[40];
+    if (w.type == 'f') {
+        float f;
+        const std::uint32_t word = ram_word(a);
+        std::memcpy(&f, &word, 4);
+        std::snprintf(text, sizeof text, "%.5g", static_cast<double>(f));
+    } else if (w.type == 'h') {
+        std::uint16_t h;
+        std::memcpy(&h, g_ram + (a & ~1u), 2);
+        std::snprintf(text, sizeof text, "%u", static_cast<unsigned>(h));
+    } else if (w.type == 'b') {
+        std::snprintf(text, sizeof text, "%u", static_cast<unsigned>(g_ram[a]));
+    } else {
+        std::snprintf(text, sizeof text, "%u", ram_word(a));
+    }
+    return text;
+}
+
+// QOI (qoiformat.org), RGB: about a quarter of the raw size for a game picture, and fast enough to keep up with the refreshes
+std::vector<std::uint8_t> qoi_encode(const std::uint32_t *px, std::uint32_t w, std::uint32_t h) {
+    std::vector<std::uint8_t> o;
+    o.reserve(static_cast<std::size_t>(w) * h * 2 + 32);
+    const auto u32 = [&](std::uint32_t v) { for (int k = 3; k >= 0; --k) o.push_back(static_cast<std::uint8_t>(v >> (8 * k))); };
+    o.insert(o.end(), {'q', 'o', 'i', 'f'});
+    u32(w), u32(h);
+    o.push_back(3), o.push_back(0);
+    std::uint8_t idx[64][4] = {};
+    std::uint8_t pr = 0, pg = 0, pb = 0, pa = 255;
+    int run = 0;
+    const std::size_t n = static_cast<std::size_t>(w) * h;
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::uint32_t c = px[i];
+        const std::uint8_t r = c & 255, g = (c >> 8) & 255, b = (c >> 16) & 255, a = 255;
+        if (r == pr && g == pg && b == pb) {
+            if (++run == 62 || i + 1 == n) { o.push_back(static_cast<std::uint8_t>(0xC0 | (run - 1))); run = 0; }
+            continue;
+        }
+        if (run) { o.push_back(static_cast<std::uint8_t>(0xC0 | (run - 1))); run = 0; }
+        const int hi = (r * 3 + g * 5 + b * 7 + a * 11) % 64;
+        if (idx[hi][0] == r && idx[hi][1] == g && idx[hi][2] == b && idx[hi][3] == a) {
+            o.push_back(static_cast<std::uint8_t>(hi));
+        } else {
+            idx[hi][0] = r, idx[hi][1] = g, idx[hi][2] = b, idx[hi][3] = a;
+            const int dr = static_cast<std::int8_t>(r - pr), dg = static_cast<std::int8_t>(g - pg), db = static_cast<std::int8_t>(b - pb);
+            const int dr_dg = dr - dg, db_dg = db - dg;
+            if (dr > -3 && dr < 2 && dg > -3 && dg < 2 && db > -3 && db < 2) {
+                o.push_back(static_cast<std::uint8_t>(0x40 | (dr + 2) << 4 | (dg + 2) << 2 | (db + 2)));
+            } else if (dr_dg > -9 && dr_dg < 8 && dg > -33 && dg < 32 && db_dg > -9 && db_dg < 8) {
+                o.push_back(static_cast<std::uint8_t>(0x80 | (dg + 32)));
+                o.push_back(static_cast<std::uint8_t>((dr_dg + 8) << 4 | (db_dg + 8)));
+            } else {
+                o.push_back(0xFE), o.push_back(r), o.push_back(g), o.push_back(b);
+            }
+        }
+        pr = r, pg = g, pb = b, pa = a;
+    }
+    (void)pa;
+    for (int k = 0; k < 7; ++k) o.push_back(0);
+    o.push_back(1);
+    return o;
+}
+
+struct Session {
+    std::atomic<bool> on{false};
+    fs::path dir;
+    std::uint64_t first_frame = 0;
+    Clock::time_point began;
+    std::FILE *data = nullptr;
+    std::string rows;
+    std::vector<Watch> watch;
+    bool pads = false;          // the pad is recorded into the folder (not with --record, which keeps its own file)
+    std::uint64_t limit_frames = 0;
+    // the pictures: the drawing thread hands them over, the writer encodes and writes them
+    std::mutex lock;
+    std::condition_variable wake;
+    std::deque<std::pair<std::uint64_t, std::vector<std::uint32_t>>> queue;
+    std::uint32_t qw = 0, qh = 0;
+    std::thread writer;
+    bool writer_stop = false;
+    std::atomic<std::uint64_t> kept{0}, dropped{0}, bytes{0}, again{0};
+    std::uint64_t last_hash = 0;
+    std::uint64_t picture_no = 0;
+    std::atomic<bool> stop_asked{false};
+};
+Session g_ses;
+
+void session_writer() {
+    for (;;) {
+        std::pair<std::uint64_t, std::vector<std::uint32_t>> job;
+        std::uint32_t w, h;
+        {
+            std::unique_lock<std::mutex> hold(g_ses.lock);
+            g_ses.wake.wait(hold, [] { return g_ses.writer_stop || !g_ses.queue.empty(); });
+            if (g_ses.queue.empty()) return;
+            job = std::move(g_ses.queue.front());
+            g_ses.queue.pop_front();
+            w = g_ses.qw, h = g_ses.qh;
+        }
+        const std::vector<std::uint8_t> q = qoi_encode(job.second.data(), w, h);
+        char name[32];
+        std::snprintf(name, sizeof name, "%06llu.qoi", static_cast<unsigned long long>(job.first));
+        if (std::FILE *f = os::open(os::utf8(g_ses.dir / "frames" / name), "wb")) {
+            std::fwrite(q.data(), 1, q.size(), f);
+            std::fclose(f);
+            g_ses.kept.fetch_add(1, std::memory_order_relaxed);
+            g_ses.bytes.fetch_add(q.size(), std::memory_order_relaxed);
+        } else {
+            g_ses.dropped.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+}
+
+std::string session_info(const char *ended) {
+    const double seconds = std::chrono::duration<double>(Clock::now() - g_ses.began).count();
+    std::string t = "Recording of ps2run (F9 started it, F9 stopped it)\n\n";
+    t += "began at frame:    " + std::to_string(g_ses.first_frame) + "\n";
+    t += "ended at frame:    " + std::to_string(g_frames) + " (" + std::to_string(g_frames - g_ses.first_frame) + " refreshes, " + minutes_text(seconds) + ")\n";
+    t += std::string("ended:             ") + ended + "\n";
+    t += "pictures kept:     " + std::to_string(g_ses.kept.load()) + " (" + megabytes(g_ses.bytes.load()) + ")\n";
+    t += "pictures left out: " + std::to_string(g_ses.dropped.load()) + " (the disk did not keep up, or a picture could not be read)\n";
+    t += "shown again:       " + std::to_string(g_ses.again.load()) + " (the same picture as the refresh before: not written again)\n";
+    t += "program:           " + g_options.program_path + "\n";
+    t += "command line:      " + g_options.command_line + "\n\nfiles:\n";
+    t += "    start.state, start.state.ps2   the machine and the memory card when it began\n";
+    t += g_ses.pads ? "    start.state.inputs             the pad: ps2run <program> --load-state start.state --replay start.state.inputs\n"
+                    : "    (no pad recording here: --record keeps its own file)\n";
+    t += "    end.state, end.state.ps2       the machine when it ended\n";
+    t += "    frames/                        every new picture the game showed, frames/<refresh since the start>.qoi (rd.py rec <this folder>)\n";
+    t += "    data.csv                       a row a refresh: frame, ms, pictures, then the game's numbers (PS2_RECORD_WATCH)\n";
+    t += "    log.txt                        the last lines of the log\n";
+    return t;
+}
+
+void session_start() {
+    worker().drain(10000);
+    const fs::path dir = reports_dir() / (stamp() + "_" + frame_text() + "_recording");
+    std::error_code error;
+    fs::create_directories(dir / "frames", error);
+    if (error) {
+        notice(4, "Could not start a recording: no folder " + os::utf8(dir));
+        return;
+    }
+    state::Writer w;
+    std::string why;
+    const Serialized result = serialize(w, why);
+    if (result == Serialized::busy && retry_later(kRecord, 3)) return;
+    g_tries[3] = 0;
+    if (result != Serialized::done) {
+        notice(4, "Could not start a recording: " + why);
+        return;
+    }
+    std::vector<std::uint8_t> card;
+    const bool has_card = memory_card_image(card, true);
+    const fs::path start = dir / "start.state";
+    worker().post([start, bytes = std::move(w.out), card = std::move(card), has_card]() {
+        std::string why;
+        if (!write_whole(start, bytes.data(), bytes.size(), why)) notice(4, "The recording's start state was not written: " + why);
+        if (has_card) write_whole(with_suffix(start, ".ps2"), card.data(), card.size(), why);
+    });
+    g_ses.dir = dir;
+    g_ses.first_frame = g_frames;
+    g_ses.began = Clock::now();
+    g_ses.kept = 0, g_ses.dropped = 0, g_ses.bytes = 0;
+    g_ses.picture_no = 0;
+    g_ses.again = 0;
+    g_ses.last_hash = 0;
+    g_ses.stop_asked = false;
+    const std::string mine = os::env("PS2_RECORD_WATCH");
+    g_ses.watch = parse_watch(mine.empty() ? std::string(kWatchRawDanger) : mine[0] == '+' ? std::string(kWatchRawDanger) + "," + mine.substr(1) : mine);
+    double minutes = 10.0;
+    if (!os::env("PS2_RECORD_MINUTES").empty()) minutes = std::max(0.1, std::atof(os::env("PS2_RECORD_MINUTES").c_str()));
+    g_ses.limit_frames = static_cast<std::uint64_t>(minutes * 60.0 * (g_options.pal ? 50.0 : 60.0));
+    g_ses.data = os::open(os::utf8(dir / "data.csv"), "wb");
+    g_ses.rows = "frame,ms,picture";
+    for (const Watch &x : g_ses.watch) g_ses.rows += "," + x.name;
+    g_ses.rows += "\n";
+    g_ses.pads = g_options.record_path.empty();
+    if (g_ses.pads) record_start(with_suffix(start, ".inputs"), start, CardAt::state);
+    {
+        std::lock_guard<std::mutex> hold(g_ses.lock);
+        g_ses.writer_stop = false;
+        g_ses.queue.clear();
+    }
+    g_ses.writer = std::thread(session_writer);
+    g_ses.on = true;
+    std::fprintf(stderr, "[record] recording into %s\n", os::utf8(dir).c_str());
+    notice(1, "Recording (F9 stops it)");
+}
+
+void session_stop(const char *ended) {
+    if (!g_ses.on.exchange(false)) return;
+    {
+        std::lock_guard<std::mutex> hold(g_ses.lock);
+        g_ses.writer_stop = true;
+    }
+    g_ses.wake.notify_all();
+    if (g_ses.writer.joinable()) g_ses.writer.join();
+    if (g_ses.data) {
+        std::fwrite(g_ses.rows.data(), 1, g_ses.rows.size(), g_ses.data);
+        std::fclose(g_ses.data);
+        g_ses.data = nullptr;
+    }
+    g_ses.rows.clear();
+    if (g_ses.pads) record_stop();
+    const fs::path dir = g_ses.dir;
+    state::Writer w;
+    std::string why;
+    const bool has_state = serialize(w, why) == Serialized::done;
+    std::vector<std::uint8_t> card;
+    const bool has_card = memory_card_image(card, true);
+    const std::string info = session_info(ended), log = g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured)\n");
+    const fs::path end = dir / "end.state";
+    worker().post([dir, end, state = std::move(w.out), card = std::move(card), has_state, has_card, info, log]() {
+        std::string why;
+        bool ok = write_whole(dir / "info.txt", info.data(), info.size(), why);
+        ok = write_whole(dir / "log.txt", log.data(), log.size(), why) && ok;
+        if (has_state) ok = write_whole(end, state.data(), state.size(), why) && ok;
+        if (has_card) write_whole(with_suffix(end, ".ps2"), card.data(), card.size(), why);
+        std::fprintf(stderr, "[record] recording written: %s%s\n", os::utf8(dir).c_str(), ok ? "" : (" (a file failed: " + why + ")").c_str());
+        notice(ok ? 3 : 4, ok ? "Recording saved (F9): reports\\" + os::utf8(dir.filename()) : "The recording could not be written completely: " + why);
+    });
+    // the pad recording of the run goes on from here, in the states folder (from the recording's end state, as after a quick save)
+    if (g_ses.pads && has_state && g_options.auto_record) record_start(states_dir() / ("run_" + stamp() + "_" + frame_text() + ".inputs"), end, CardAt::state);
+}
+
+// every refresh, on the emulation thread
+void session_tick() {
+    if (!g_ses.on.load(std::memory_order_relaxed)) return;
+    char head[64];
+    std::snprintf(head, sizeof head, "%llu,%.1f,%llu", static_cast<unsigned long long>(g_frames),
+                  std::chrono::duration<double, std::milli>(Clock::now() - g_ses.began).count(), static_cast<unsigned long long>(g_ses.picture_no));
+    g_ses.rows += head;
+    for (const Watch &x : g_ses.watch) g_ses.rows += "," + watch_value(x);
+    g_ses.rows += "\n";
+    if ((g_ses.rows.size() > (256u << 10) || (g_frames - g_ses.first_frame) % 60 == 59) && g_ses.data) {   // (a second at most kept back:
+        std::fwrite(g_ses.rows.data(), 1, g_ses.rows.size(), g_ses.data);                                    // a crash keeps the rest)
+        std::fflush(g_ses.data);
+        g_ses.rows.clear();
+    }
+    bool stop = g_frames - g_ses.first_frame >= g_ses.limit_frames;
+    if (!stop && (g_frames & 255) == 0) {
+        std::error_code error;
+        const fs::space_info space = fs::space(g_ses.dir, error);
+        stop = !error && space.available < (2ull << 30);
+    }
+    if (stop && !g_ses.stop_asked.exchange(true)) {
+        if (g_requests.fetch_or(kRecord) == 0) g_asked_at.store(now_ms());
+    }
+}
+
+// every picture the game shows, on the drawing thread
+void session_picture(const gs::DisplayRegs &regs) {
+    if (!g_ses.on.load(std::memory_order_relaxed)) return;
+    std::vector<std::uint32_t> pixels;
+    std::uint32_t w = 0, h = 0;
+    g_ses.picture_no++;
+    const std::uint64_t no = g_frames - g_ses.first_frame;   // the refresh it came at
+    if (!gs::display(regs, pixels, w, h) || !w || !h) {
+        g_ses.dropped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const std::uint64_t hash = mix(hash_bytes(pixels.data(), pixels.size() * 4), (static_cast<std::uint64_t>(w) << 32) | h);
+    if (hash == g_ses.last_hash) {   // the same picture again (the game shows each of its pictures for as many refreshes as a step takes)
+        g_ses.again.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    g_ses.last_hash = hash;
+    {
+        std::lock_guard<std::mutex> hold(g_ses.lock);
+        if (g_ses.queue.size() >= 90 || (g_ses.qw && (g_ses.qw != w || g_ses.qh != h) && !g_ses.queue.empty())) {
+            g_ses.dropped.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        g_ses.qw = w, g_ses.qh = h;
+        g_ses.queue.emplace_back(no, std::move(pixels));
+    }
+    g_ses.wake.notify_one();
+}
+
 // ---- called by the rest of system.cpp ----
 
 struct TestKey {
@@ -934,7 +1304,7 @@ struct TestKey {
     bool done = false;  // pressed once only: a load goes back in time and would press it again
 };
 
-// PS2_TEST_KEYS=<frame>:<save|load|report|hang>[,<frame>:<key>...] presses the keys at those frames, for tests without a window. "hang"
+// PS2_TEST_KEYS=<frame>:<save|load|report|record|hang>[,<frame>:<key>...] presses the keys at those frames, for tests without a window. "hang"
 // makes the emulation thread stand still for 12 seconds, to see what the window does when the game hangs. Not for players.
 std::vector<TestKey> &test_keys() {
     static std::vector<TestKey> keys = [] {
@@ -948,7 +1318,7 @@ std::vector<TestKey> &test_keys() {
             const std::size_t colon = item.find(':');
             if (colon != std::string::npos) {
                 const std::string what = item.substr(colon + 1);
-                const unsigned bits = what == "save" ? kSave : what == "load" ? kLoad : what == "report" ? kReport : what == "hang" ? kHang : 0u;
+                const unsigned bits = what == "save" ? kSave : what == "load" ? kLoad : what == "report" ? kReport : what == "hang" ? kHang : what == "record" ? kRecord : 0u;
                 if (bits) list.push_back({std::strtoull(item.c_str(), nullptr, 10), bits});
             }
             at = end + 1;
@@ -959,8 +1329,10 @@ std::vector<TestKey> &test_keys() {
 }
 
 // every frame, on the emulation thread: true when a key is waiting to be served
+void session_tick();
 bool vblank_tick() {
     note_frame();
+    session_tick();
     for (TestKey &k : test_keys())
         if (!k.done && k.frame == g_frames) {
             k.done = true;
@@ -987,6 +1359,10 @@ void service() {
     if (!want) return;
     const auto start = Clock::now();
     if (want & kReport) report(false);
+    if (want & kRecord) {
+        if (g_ses.on.load()) session_stop(g_ses.stop_asked ? "by itself (the time limit, or the disk nearly full)" : "F9");
+        else session_start();
+    }
     if (want & kSave) save();
     if (want & kLoad) load();
     std::fprintf(stderr, "[keys] the game stood still for %.0f ms\n", std::chrono::duration<double, std::milli>(Clock::now() - start).count());
@@ -994,6 +1370,7 @@ void service() {
 
 // the emulation is over: the files that are still being written are finished
 void finish() {
+    session_stop("the game was closed");
     record_stop();
     worker().drain(20000);
     worker().stop();
@@ -1070,6 +1447,9 @@ void quick_request(QuickKey key) {
     if (key == QuickKey::load) {
         bit = quick::kLoad;
         text = "Loading (F8)...";
+    } else if (key == QuickKey::record) {
+        bit = quick::kRecord;
+        text = quick::g_ses.on.load() ? "Stopping the recording (F9)..." : "Starting a recording (F9)...";
     } else if (key == QuickKey::report) {
         bit = quick::kReport;
         text = "Writing a report (F9)...";
@@ -1081,6 +1461,11 @@ void quick_request(QuickKey key) {
     }
     if (quick::g_requests.fetch_or(bit) == 0) quick::g_asked_at.store(quick::now_ms());
     quick::notice(0, text);
+}
+
+double quick_recording_seconds() {
+    if (!quick::g_ses.on.load(std::memory_order_relaxed)) return -1.0;
+    return std::chrono::duration<double>(quick::Clock::now() - quick::g_ses.began).count();
 }
 
 bool quick_notice(QuickNotice &out) {

@@ -18,6 +18,7 @@ rd.py - Raw Danger! PC recomp pipeline.
   python rd.py ra-port      the same set moved to the US program's addresses: achievements/ra/5616.us.json
                             -> work/reports/engine_updates.md (RawDangerPC.exe shows the same at start)
   python rd.py run          launch the recompiled game
+  python rd.py rec F [video|png|F2]  an F9 recording: a summary, a video, PNGs, or two compared by time
   python rd.py sym X        what is known of an address (0x2CBD10) or where a word is (camera): tools/rd_symbols.txt + docs
   python rd.py all          setup -> extract -> compare -> analyze -> config -> recomp -> build
 
@@ -566,6 +567,11 @@ def step_sym(a):
     py("rd_symbols.py", *a.paths)
 
 
+def step_rec(a):
+    """An F9 recording (tools/rd_rec.py): rd.py rec FOLDER | FOLDER video | FOLDER png [A-B] | FOLDER_A FOLDER_B."""
+    py("rd_rec.py", *a.paths)
+
+
 def step_all(a):
     for fn in (step_setup, step_extract, step_compare, step_analyze, step_config, step_recomp, step_build):
         print(f"\n==== {fn.__name__[5:]} ====")
@@ -575,7 +581,7 @@ def step_all(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("step", choices=["setup", "extract", "compare", "analyze", "ghidra", "config", "recomp", "sync",
-                                     "build", "overlays", "voicepack", "demos", "engine-check", "ra-logic", "ra-port", "run", "framerate", "eu", "sym", "all"])
+                                     "build", "overlays", "voicepack", "demos", "engine-check", "ra-logic", "ra-port", "run", "framerate", "eu", "sym", "rec", "all"])
     ap.add_argument("paths", nargs="*", help="voicepack: disc paths to swap")
     ap.add_argument("--us-iso"); ap.add_argument("--jp-iso"); ap.add_argument("--force", action="store_true")
     ap.add_argument("--only", help="overlays: comma list of overlay names to recompile (default: all)")
@@ -600,7 +606,7 @@ def main(argv=None):
     {"setup": step_setup, "extract": step_extract, "compare": step_compare, "analyze": step_analyze,
      "ghidra": step_ghidra,
      "config": step_config, "recomp": step_recomp, "sync": step_sync, "build": step_build,
-     "overlays": step_overlays, "voicepack": step_voicepack, "demos": step_demos, "engine-check": step_engine_check, "ra-logic": step_ra_logic, "ra-port": step_ra_port, "run": step_run, "framerate": step_framerate, "eu": step_eu, "sym": step_sym, "all": step_all}[a.step](a)
+     "overlays": step_overlays, "voicepack": step_voicepack, "demos": step_demos, "engine-check": step_engine_check, "ra-logic": step_ra_logic, "ra-port": step_ra_port, "run": step_run, "framerate": step_framerate, "eu": step_eu, "sym": step_sym, "rec": step_rec, "all": step_all}[a.step](a)
     return 0
 
 

@@ -179,6 +179,11 @@
   degrees in a bone's local turn goes half the way each step; the spine and chest get breathing standing still, a hunch when
   wet, shivering when cold and a lean into turns, turned in the world after they are built (the head and arms follow).
   Settings > Controls > Livelier hero (keys.ini anim_layers, on); Settings > Debug: the layers x4.
+- **0055-rd-recordings-and-follow** (rawdanger-recomp v0.10.11): F9 starts a recording, F9 again stops it (Shift+F9: the problem
+  report at once): reports/<stamp>_recording with start.state + inputs, every new picture as QOI (a writer thread; never slows the
+  game), data.csv (a row a refresh: the game's numbers, PS2_RECORD_WATCH), end.state, info.txt; PS2_RECORD_MINUTES, 2 GB floor;
+  "REC m:ss" on screen. Frame generation's follow mode (3): leads as predict while the last two camera moves were alike, stays as
+  smooth where they differ. The FPS limit row says when frame generation is off.
 - **0054-rd-frame-generation-edge** (rawdanger-recomp v0.10.10): moving things are compared by their corners inside the picture
   (2 game pixels in) and away from the near plane (1.5 m from the eye), at least 4; a thing crossing the edge of the screen moves
   too. The moved-thing log line gives its move and the eye's.

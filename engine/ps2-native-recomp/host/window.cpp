@@ -2351,9 +2351,9 @@ void native_option_rows() {
             if (g_keys.graphics_api == 2) return std::string("DIRECT3D 12");
             return now == "Vulkan" ? std::string("AUTO (VULKAN)") : std::string("AUTO (DIRECT3D 12)");
         }, command(Command::graphics_api));
-    spin("Frame generation", "60 pictures a second from the game's 20: the camera moved between two steps (smooth) or carried on (predict)", [] {
-            static const char *const kNames[] = {"OFF", "SMOOTH", "PREDICT"};
-            return std::string(kNames[std::clamp(g_keys.frame_generation, 0, 2)]);
+    spin("Frame generation", "Pictures between the game's steps (at 20, 30 or 60 a second): between the last two (smooth), carried on (predict), or carried on while the move is steady and between them where it changes (follow)", [] {
+            static const char *const kNames[] = {"OFF", "SMOOTH", "PREDICT", "FOLLOW"};
+            return std::string(kNames[std::clamp(g_keys.frame_generation, 0, 3)]);
         }, command(Command::frame_generation));
     spin("Pictures a second", "With frame generation: how many pictures a second are shown (the game's 60, or 120 to 240, or no limit)", [] {
             const std::string n = g_keys.fps_limit <= 0 ? std::string("NO LIMIT") : std::to_string(g_keys.fps_limit);
@@ -2936,12 +2936,13 @@ void menu_command(quickmenu::Command c, int step) {
         }
         break;
     case Command::frame_generation: {
-        g_keys.frame_generation = (g_keys.frame_generation + step + 3) % 3;
+        g_keys.frame_generation = (g_keys.frame_generation + step + 4) % 4;
         ps2::set_frame_generation(g_keys.frame_generation);
         rewrite_keys_file([](const std::string &t) { return keymap::with_frame_generation(t, g_keys.frame_generation); }, "frame generation");
         static const char *const kNotes[] = {"Frame generation: off (each picture shown three times, as on the PS2)",
                                              "Frame generation: smooth (the camera between the last two game steps; a moment behind)",
-                                             "Frame generation: predict (the camera carried on past the last step; no delay)"};
+                                             "Frame generation: predict (the camera carried on past the last step; no delay)",
+                                             "Frame generation: follow (carried on while the move is steady, between the steps where it changes)"};
         set_notice(kNotes[g_keys.frame_generation]);
         break;
     }
@@ -3119,7 +3120,7 @@ bool menu_event(const SDL_Event &e) {
         case SDL_SCANCODE_F9:
             if (!e.key.repeat) {
                 close_menu("F9");
-                ps2::quick_request(ps2::QuickKey::report);
+                ps2::quick_request((e.key.keysym.mod & KMOD_SHIFT) ? ps2::QuickKey::report : ps2::QuickKey::record);   // v0.10.11
             }
             break;
         case SDL_SCANCODE_F11: if (!e.key.repeat) menu_command(Command::fullscreen, 1); break;
@@ -3204,6 +3205,22 @@ void show_notice() {
     } else if (!g_notice_text.empty() && static_cast<Sint32>(SDL_GetTicks() - g_notice_until) >= 0) {
         g_notice_text.clear();
         refresh_title();
+    }
+    // v0.10.11: while F9 records, the time on the screen (the recorded pictures are the game's own: this note is not in them)
+    if (const double rec = ps2::quick_recording_seconds(); rec >= 0.0 && !g_menu.is_open() && !g_toast) {
+        static Uint32 shown = 0;
+        if (SDL_GetTicks() - shown >= 500 && (g_note_text.empty() || g_note_text.rfind("REC ", 0) == 0)) {
+            shown = SDL_GetTicks();
+            char text[64];
+            std::snprintf(text, sizeof text, "REC %d:%02d   F9 stops", static_cast<int>(rec) / 60, static_cast<int>(rec) % 60);
+            if (g_note_text != text) {
+                g_note_text = text;
+                g_note_until = SDL_GetTicks() + 1500;
+                menu_paint(false);
+            } else {
+                g_note_until = SDL_GetTicks() + 1500;
+            }
+        }
     }
     if (!g_note_text.empty() && static_cast<Sint32>(SDL_GetTicks() - g_note_until) >= 0) {
         g_note_text.clear();
@@ -3336,7 +3353,8 @@ void poll() {
             }
             if (e.key.keysym.scancode == SDL_SCANCODE_F5) ps2::quick_request(ps2::QuickKey::save);
             else if (e.key.keysym.scancode == SDL_SCANCODE_F8) ps2::quick_request(ps2::QuickKey::load);
-            else if (e.key.keysym.scancode == SDL_SCANCODE_F9) ps2::quick_request(ps2::QuickKey::report);
+            // v0.10.11: F9 starts a recording (the game's pictures, its numbers, the pad) and stops it; Shift+F9 the problem report at once
+            else if (e.key.keysym.scancode == SDL_SCANCODE_F9) ps2::quick_request((e.key.keysym.mod & KMOD_SHIFT) ? ps2::QuickKey::report : ps2::QuickKey::record);
             if (e.key.keysym.scancode == SDL_SCANCODE_F7 && !e.key.repeat && !g_menu.is_open() && debug_scenes().set)
                 open_debug_scene(!(e.key.keysym.mod & KMOD_SHIFT) || !debug_scenes().debug);
             // rawdanger-recomp: F6 held: the game as fast as it can go (cutscenes, talk, walks it has no skip for); let go: normal
