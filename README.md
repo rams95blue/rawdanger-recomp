@@ -48,8 +48,21 @@ You need: Windows 10 or 11 (64-bit), a GPU with Vulkan or DirectX 12, and your o
 
 ## Screenshots
 
-<!-- Add your own captures here: docs/images/shot-1.png ... -->
-*Screenshots from your own build go here.*
+The launcher (RawDangerPC.exe):
+
+<p align="center">
+  <img src="docs/screenshots/modern.png" width="49%" alt="MODERN tab: the Enhanced Edition, its five discs, build speed and frame rate">
+  <img src="docs/screenshots/my-games.png" width="49%" alt="Your games: play, shortcuts, options, achievements">
+</p>
+<p align="center">
+  <img src="docs/screenshots/building.png" width="49%" alt="A build in progress with its details shown">
+  <img src="docs/screenshots/done.png" width="49%" alt="The build done, ready to play">
+</p>
+<p align="center">
+  <img src="docs/screenshots/japanese.png" width="49%" alt="The launcher in Japanese">
+</p>
+
+<sub>The cast panel on the right changes as you go: the game's characters, with their US and Japanese names.</sub>
 
 ---
 
@@ -132,11 +145,6 @@ tools...** lists them with their links and where they are found (docs/BUILD_TOOL
 Docs: `docs\ROADMAP.md` (what is done and what is next, and the known bugs), `docs\DEBUG.md` (the debug tab, F9 recordings,
 environment switches), `docs\FRAMERATE.md`, `docs\CAMERA.md`, `docs\GRAPHICS.md`, `docs\DEMOS.md`, `docs\VOICE_SWAP.md`,
 `docs\NATIVE_RECOMP.md`.
-
-## Tools (rd.py)
-
-`rd.py demos` compares the demo discs with retail (`work\reports\demos.md`). The rest of `rd.py` is the older
-ps2recomp pipeline, kept for its research; the sections below describe it.
 
 ## Tools (rd.py)
 
