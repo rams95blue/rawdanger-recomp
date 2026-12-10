@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.13";
+        public const string Version = "0.10.14";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 
@@ -72,9 +72,16 @@ namespace RawDangerLauncher
                     LanguageSwitch.WaitAll();   // stays (without a window) while the game may ask for its other language
                     return 0;
                 }
-                // Changing the language closes the window and opens it again in the other language.
-                new System.Threading.Thread(delegate() { WizardForm.RemoveOldBuildTemps(); }) { IsBackground = true }.Start();   // v0.9.9
-                do { Restart = false; Lang.Choose(settings); Application.Run(new WizardForm(settings)); } while (Restart);
+                // v0.10.14: one launcher window at a time: a second start brings the open one to the front and ends
+                bool first;
+                using (System.Threading.Mutex one = new System.Threading.Mutex(true, "Local\\RawDangerPC.launcher", out first))
+                {
+                    if (!first) { SingleRun.FrontOther(); Trace("another launcher window is open: brought to the front"); return 0; }
+                    // Changing the language closes the window and opens it again in the other language.
+                    new System.Threading.Thread(delegate() { WizardForm.RemoveOldBuildTemps(); }) { IsBackground = true }.Start();   // v0.9.9
+                    do { Restart = false; Lang.Choose(settings); Application.Run(new WizardForm(settings)); } while (Restart);
+                    one.ReleaseMutex();   // the window is closed: a new launcher may open while a game started from this one runs
+                }
                 LanguageSwitch.WaitAll();   // the window closed while a game runs: a language switch still works
             }
             catch (Exception e) { Crash(e); return 1; }
@@ -554,6 +561,13 @@ namespace RawDangerLauncher
         // env: extra variables for this run (the performance report sets the engine's own measuring switches).
         public static string Play(Settings s, string name, Dictionary<string, string> env)
         {
+            // v0.10.14: one game at a time (the engine holds this name while its window is open, host/main.cpp single_game)
+            if (SingleRun.GameOpen())
+            {
+                SingleRun.FrontGame();
+                return Lang.L("A game is already open: it was brought to the front. Close it to start another.",
+                              "ゲームはすでに起動しています（前面に表示しました）。別のゲームを始めるには閉じてください。");
+            }
             Dictionary<string, string> app = ReadApp(s, name);
             string exe = Runner(s, name);
             if (app == null || !System.IO.File.Exists(exe)) return Lang.L("'" + name + "' is not built yet. Open the launcher and build it.", "「" + name + "」はまだビルドされていません。ランチャーを開いてビルドしてください。");
@@ -812,6 +826,52 @@ namespace RawDangerLauncher
     // PS2_LANGUAGE_SWITCH_FILE; choosing the entry writes that file and ends the game. Then the saves are carried over to the
     // other build's memory card (tools\rd_card.py mirror: same save format in both programs, folders BASLUS-21501* <->
     // BISLPS-25606*, the old card kept as .bak) and the other build starts, at the title, ready to load.
+    // v0.10.14: one launcher window and one game at a time
+    static class SingleRun
+    {
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr w, int cmd);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr w);
+
+        static void Front(Process p)
+        {
+            IntPtr w = p.MainWindowHandle;
+            if (w == IntPtr.Zero) return;
+            if (IsIconic(w)) ShowWindow(w, 9);   // SW_RESTORE
+            SetForegroundWindow(w);
+        }
+
+        public static void FrontOther()
+        {
+            Process me = Process.GetCurrentProcess();
+            foreach (Process p in Process.GetProcessesByName(me.ProcessName))
+                try { if (p.Id != me.Id && p.MainWindowHandle != IntPtr.Zero) { Front(p); return; } } catch (Exception) { }
+        }
+
+        public static bool GameOpen()
+        {
+            System.Threading.Mutex m;
+            if (!System.Threading.Mutex.TryOpenExisting("Local\\ps2-native-recomp.game", out m)) return false;
+            m.Dispose();
+            return true;
+        }
+
+        // the game's process id is kept by the engine in a small shared block (host/main.cpp single_game)
+        public static void FrontGame()
+        {
+            try
+            {
+                using (var map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Local\\ps2-native-recomp.game.pid"))
+                using (var view = map.CreateViewAccessor(0, 4))
+                {
+                    int pid = view.ReadInt32(0);
+                    if (pid != 0) Front(Process.GetProcessById(pid));
+                }
+            }
+            catch (Exception e) { Program.Trace("bring the game to the front: " + e.Message); }
+        }
+    }
+
     static class LanguageSwitch
     {
         static int running;

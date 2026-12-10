@@ -4,6 +4,7 @@
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 
+#include "ps2/os.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -49,8 +50,11 @@ void save() {
         out << line << "\n";
     }
     in.close();
-    std::ofstream w(g_path, std::ios::trunc);
-    w << out.str();
+    // v0.10.14: written whole and then put in place: a crash while writing keeps the old recomp.ini, never half of one
+    const std::string text = out.str();
+    std::string why;
+    if (!ps2::os::replace_file(g_path, text.data(), text.size(), &why))
+        std::fprintf(stderr, "[recomp] cannot write %s: %s\n", g_path.c_str(), why.c_str());
 }
 
 // each section with a remap gets its own slot (its place in the file), so the voices and the texture options work together

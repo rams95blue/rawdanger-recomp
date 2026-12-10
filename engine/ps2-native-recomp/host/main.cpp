@@ -61,8 +61,65 @@
 #endif
 #endif
 
+#if defined(PS2_WINDOW) && !defined(_WIN32)
+#include <sys/file.h>
+#endif
+
 #ifndef _WIN32
 extern char **environ;  // the process's environment, read once for the log head (log_start_lines)
+#endif
+
+#ifdef PS2_WINDOW
+// rawdanger-recomp v0.10.14: one game window at a time. A second game (the same one or another, started by the launcher, a
+// shortcut or a double-click) does not open: the window already open comes to the front and the second run ends (exit code 6).
+// Two games at once fought over the same saves folder, the same keys.ini and the graphics card. PS2_ALLOW_SECOND=1 lets a second
+// one open (tests). The name is the launcher's too (Mutex "Local\ps2-native-recomp.game"), so it can tell a game is running.
+namespace single_game {
+#ifdef _WIN32
+HANDLE g_mutex = nullptr;
+HANDLE g_shared = nullptr;
+struct Shared { DWORD pid; };
+BOOL CALLBACK front(HWND w, LPARAM pid) {
+    DWORD owner = 0;
+    GetWindowThreadProcessId(w, &owner);
+    if (owner != static_cast<DWORD>(pid) || !IsWindowVisible(w) || GetWindow(w, GW_OWNER) != nullptr) return TRUE;
+    if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
+    SetForegroundWindow(w);
+    return FALSE;
+}
+#else
+int g_lock = -1;
+#endif
+// true: this run may open its window; false: another game is open (brought to the front)
+bool claim() {
+    if (ps2::os::env("PS2_ALLOW_SECOND") == "1") return true;
+#ifdef _WIN32
+    g_mutex = CreateMutexW(nullptr, FALSE, L"Local\\ps2-native-recomp.game");
+    const bool other = g_mutex != nullptr && GetLastError() == ERROR_ALREADY_EXISTS;
+    g_shared = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Shared), L"Local\\ps2-native-recomp.game.pid");
+    Shared *shared = g_shared ? static_cast<Shared *>(MapViewOfFile(g_shared, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Shared))) : nullptr;
+    if (!other) {
+        if (shared) shared->pid = GetCurrentProcessId(), UnmapViewOfFile(shared);
+        return true;
+    }
+    const DWORD pid = shared ? shared->pid : 0;
+    if (shared) UnmapViewOfFile(shared);
+    if (pid) {
+        AllowSetForegroundWindow(pid);
+        EnumWindows(front, static_cast<LPARAM>(pid));
+    }
+    std::fprintf(stderr, "[game] another game is already open (process %lu): brought to the front, this one ends\n", static_cast<unsigned long>(pid));
+    return false;
+#else
+    const char *dir = std::getenv("XDG_RUNTIME_DIR");
+    const std::string path = std::string(dir && *dir ? dir : "/tmp") + "/ps2-native-recomp.game.lock";
+    g_lock = ::open(path.c_str(), O_RDWR | O_CREAT, 0600);
+    if (g_lock < 0 || ::flock(g_lock, LOCK_EX | LOCK_NB) == 0) return true;
+    std::fprintf(stderr, "[game] another game is already open (%s is held): this one ends\n", path.c_str());
+    return false;
+#endif
+}
+}  // namespace single_game
 #endif
 
 void register_generated_code();
@@ -960,6 +1017,7 @@ int main(int argc, char **argv) {
     };
 #ifdef PS2_WINDOW
     if (window) {
+        if (!single_game::claim()) return 6;   // v0.10.14: one game window at a time (single_game above)
         log_machine();
         return run_window(emulate);
     }

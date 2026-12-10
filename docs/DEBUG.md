@@ -125,6 +125,13 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.14: one game at a time
+
+A second game (or the same one again) does not open while one is: the open window comes to the front and the log of the second
+says `[game] another game is already open (process N): brought to the front, this one ends` (exit code 6). For tests that need two
+at once: `PS2_ALLOW_SECOND=1`. The launcher too opens once (a second RawDangerPC.exe brings the first to the front), and Play
+says when a game is already open.
+
 ## v0.10.13: new lines in the log
 
 - `[camera] the camera step runs through the host (Fixed cameras: ON|OFF)`: once, when the game first runs its camera through

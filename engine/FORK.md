@@ -179,6 +179,11 @@
   degrees in a bone's local turn goes half the way each step; the spine and chest get breathing standing still, a hunch when
   wet, shivering when cold and a lean into turns, turned in the world after they are built (the head and arms follow).
   Settings > Controls > Livelier hero (keys.ini anim_layers, on); Settings > Debug: the layers x4.
+- **0057-rd-single-game-safe-settings** (rawdanger-recomp v0.10.14): **one game window at a time**: a window run takes the
+  named mutex `Local\ps2-native-recomp.game` (Linux: a lock file in XDG_RUNTIME_DIR) and keeps its process id in the shared block
+  `Local\ps2-native-recomp.game.pid`; a second game brings the open one to the front and ends with exit code 6
+  (`PS2_ALLOW_SECOND=1` lets it open, for tests). keys.ini, recomp.ini and the achievements' off list are written whole and then
+  put in place (os::replace_file): a crash or a power cut while writing keeps the old file, never half of one.
 - **0056-rd-fixed-cameras-ssaa-crash-stack** (rawdanger-recomp v0.10.13): **Fixed cameras: OFF** checked from the camera's step
   every step (host call 203 at 0x17DC88) as well as from the blend (0x17C9B0 runs only while +0x400 is 1, so a place already on a
   fixed camera never switched); "[camera]" lines say when a fixed camera is left or kept (bars seen). **Supersampling** in the

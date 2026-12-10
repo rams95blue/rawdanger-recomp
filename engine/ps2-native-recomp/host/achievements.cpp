@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <cstdint>
+#include "ps2/os.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -449,10 +450,12 @@ void add(Achievement a, const std::string &logic) {
 
 void save_off() {
     if (g_off_path.empty()) return;
-    std::ofstream f(g_off_path, std::ios::trunc);
-    f << "# achievements switched off (ids), rawdanger-recomp: F1 -> Achievements or RawDangerPC.exe\n";
+    std::string text = "# achievements switched off (ids), rawdanger-recomp: F1 -> Achievements or RawDangerPC.exe\n";
     for (const Achievement &a : g_list)
-        if (!a.enabled) f << a.id << "\n";
+        if (!a.enabled) text += a.id + "\n";
+    std::string why;   // v0.10.14: whole, then in place (a crash while writing keeps the old list)
+    if (!ps2::os::replace_file(g_off_path, text.data(), text.size(), &why))
+        std::fprintf(stderr, "[achievements] cannot write %s: %s\n", g_off_path.c_str(), why.c_str());
 }
 
 // RACache\Data\<id>.json: only the fields used here, read without a JSON library (strings with \" and \\ escapes)

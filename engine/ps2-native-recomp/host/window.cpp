@@ -1479,12 +1479,13 @@ void rewrite_keys_file(const std::function<std::string(const std::string &)> &ch
         text = keymap::default_file_text();
     }
     text = change(text);
-    if (std::FILE *out = ps2::os::open(g_keys_path, "wb")) {
-        std::fwrite(text.data(), 1, text.size(), out);
-        std::fclose(out);
+    // v0.10.14: written whole beside it and then put in its place (os::replace_file): a crash or a power cut while writing
+    // leaves the old keys.ini, never half of one
+    std::string why;
+    if (ps2::os::replace_file(g_keys_path, text.data(), text.size(), &why)) {
         remember_keys_time();
     } else {
-        std::fprintf(stderr, "[keys] cannot write %s: the %s is kept until the game closes\n", g_keys_path.c_str(), what);
+        std::fprintf(stderr, "[keys] cannot write %s (%s): the %s is kept until the game closes\n", g_keys_path.c_str(), why.c_str(), what);
     }
 }
 
