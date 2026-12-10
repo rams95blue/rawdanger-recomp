@@ -136,6 +136,7 @@ ROOT.FAT); if it does, they are candidates for the Enhanced Edition.
 | v0.10.2 changes | ✅ | **Game speed 20 / 30 / 60 for the Enhanced Edition** (experimental, docs/FRAMERATE.md): the code overlays' 218 frame-rate constants from the European ones, written into the disc (rd_hybrid.py --steps), with the program's (patches/framerate); 60 with the EE overclocked. The tutorial's start checked at 30 (same timing as at 20). The head turn and the wet look ease by time (engine patch 0046) |
 | v0.10.3 changes | ✅ | Reported: **AO** after the game's colour filter (it came out two or three times as dark under it: black halos), closer occluders only, gentler, 9x cheaper at 3x resolution; **the Options list's values** (Resolution, Upscale filter...) drawn by the window in the game's font; **cutscene bars** hidden while they slide in and out too; **Frame rate** named in FPS, with the measured steps in Settings > Debug > Stats and the log; **Skip opening movie** (a switch, off by default, F1 -> Recomp options); **Pause in background** off by default; the launcher no longer freezes while PLAY prepares the game; F9 reports copied to logs\reports |
 | **Pending (v0.10.3)** | ⏳ | See the list below |
+| v0.10.13 changes | ✅ | **Japanese textures**: 258 of the Japanese pictures (38 in TEX\\, 220 in the maps) are 8-bit pictures the Japanese release keeps in the GS's 32-bit layout; copied under the US headers they showed as noise (the striped NPC face, clothes, food, a hydrant) and, on the disc, stayed after a restart. Both rd_hybrid.py and rd_jp_overrides.py now put them back in rows; an older disc is covered by the override list (made again by the launcher in the background). The Japanese pictures no longer reach the menus and other screens (the in-game menu's tabs over each other, its letters as boxes, a broken backdrop). **Fixed cameras OFF** works where the camera was already fixed (it only switched during a camera blend). **Supersampling** in the anti-aliasing list. **60 FPS by default** in the launcher (30 and 20 under Advanced). README brought up to date; the old pipeline moved to docs/PS2RECOMP_PIPELINE.md. Engine patch 0056 |
 | Still open after v0.7.4 | ✅ | All three done: direct mouse look (v0.7.9), the debug menus' text (v0.7.8), saves without the memory card (v0.7.8) |
 | Keyboard prompts | ✅ | v0.7.1: key caps with the player's keys in the game's own font (see *PC keys in the game's texts*) |
 | In-game menu for Raw Danger | ✅ | Engine patch 0005: Resume, Quick save/load, Game options (F3), Graphics page (look, resolution, text filter, full screen, widescreen, pause in the background), Achievements (F4), Key card, Change keys, **Quit to desktop**, hazard-tape look with the game's name. Next: options inside the game's own Options screen (see below) |
@@ -152,11 +153,17 @@ Code patches go into `patches\pnach\SLUS-21501_2905C5C6.pnach` as named sections
 compiled in at build time (the native engine ignores runtime writes to code). Each one is verified on a headless build
 of the same engine: boot or a save state, frames captured every N frames, compared with the unpatched build.
 
-## Pending (as of v0.10.5)
+## Pending (as of v0.10.13)
+
+Bugs reported and still open, first: **a crash at f9147 in scene 21** after the in-game menu, on the 60 steps build (the game
+returned to 0x3DFD3192, a float: a return address written over; v0.10.13 prints the stack when it happens, so the next report
+shows whose); **a crash after loading a map from the debug select** (22a); **black spots on the ground in the rain** (22b);
+**slow scene loads** (15); **the hero's voice switching at once** (6); **specks under the Japanese title** (3). Asked for and not
+done yet: **Japanese text** (4: the game's texts and the PC menus), more speed.
 
 Asked for and not done yet, roughly by size:
 
-1. ~~Orbit camera~~: done in v0.9.0. **Fixed cameras OFF** is in too but has not been tried in a place with a fixed camera while playing (the saved states have none): a report from such a place (F9) would confirm it.
+1. ~~Orbit camera~~: done in v0.9.0. ~~Fixed cameras OFF~~: v0.10.13, it only switched during a camera blend (a report in scene 21 stayed on the fixed camera for minutes); now from every step, checked in the tutorial. The livelier hero and the head turn need the follow camera, so they come back with it.
 2. ~~First-person mouse~~: done in v0.9.1 (the view turns with the left stick; checked with the stick, the mouse itself only in a slow test window).
 3. **Japanese title**: the menu over the words is fixed (v0.9.1). Still open: one or two tiny specks that drift down past the copyright lines, only with the Japanese logo picture and not the lens rain (they are not in the picture itself: something the US program draws picks them from the Japanese one).
 4. **Japanese text** for the menus and subtitles (an option, like the voices).
@@ -168,7 +175,7 @@ Asked for and not done yet, roughly by size:
 10. **Water**: movement and reflections.
 11. **Lights**: smoother light sources, dynamic shadows.
 12. **A PC port's engine, not an emulated PS2** (docs/NATIVE_RENDERER.md): phase 1 (what the game draws) in progress.
-13. Anti-aliasing: SMAA works but changes little (FXAA added in v0.8.3). v0.10.4: it found almost no edges in the dark pictures; its edge test now uses a brightness curve (twice the pixels smoothed at night). 3x / 4x is the real fix, and now works up to 4x on Direct3D 12 and above on Vulkan (5x and up used to fail).
+13. ~~Anti-aliasing~~ (v0.10.13: **supersampling** smooths every edge; SMAA and FXAA stay for slower GPUs). Before: SMAA works but changes little (FXAA added in v0.8.3). v0.10.4: it found almost no edges in the dark pictures; its edge test now uses a brightness curve (twice the pixels smoothed at night). 3x / 4x is the real fix, and now works up to 4x on Direct3D 12 and above on Vulkan (5x and up used to fail).
 14. **More regional toggles**: the Japanese character models and the Columbia items (docs/VERSION_DIFFERENCES.md: they need the Japan-only textures on the disc first).
 15. **Slow scene loads and a black screen in the tutorial** (reported with v0.8.6; not seen here with the US or the Enhanced disc,
     English voices, the window and the launcher's settings): an F9 report taken during it would show where it waits. v0.10.2:
@@ -179,7 +186,7 @@ Asked for and not done yet, roughly by size:
     override of it).
 17. ~~The hero's head follows the camera~~: done in v0.9.4 (docs/CAMERA.md, "The hero's head").
 18. **Debug menu of our own**: Settings > Debug (v0.9.5) has Where am I, heal / keep, dry / soak, the wet look's tests, a fixed head turn and the developers' menus. Found in v0.9.5: the things pool (docs/CHARACTERS.md). Still to do: add an item (the pool's free entries and the item definitions), the last gate (restart).
-19. **Striped NPC face after switching the textures**: v0.8.9 makes every picture again at the switch; if it still shows, an F9 report at that moment (which map, which person) would say which picture it is.
+19. ~~Striped NPC face after switching the textures~~: v0.10.13, the Japanese pictures kept in the GS's 32-bit layout (see the v0.10.13 row). Before: v0.8.9 makes every picture again at the switch; if it still shows, an F9 report at that moment (which map, which person) would say which picture it is.
 20. **Engine pipeline** (see "Engine pipeline" below).
 21. **Animation, made livelier** (asked after v0.9.4; the head turn's call 0x323FB0 sees every bone of every character):
     1. *Layers on the game's animation*, no new assets: breathing and a shift of weight standing still, a lean into turns,

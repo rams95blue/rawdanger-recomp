@@ -1,0 +1,304 @@
+From 0c3ce88e4036f235ef4f4d069007e8c67dfe0867 Mon Sep 17 00:00:00 2001
+From: rams95blue <113950769+rams95blue@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:06:56 +0000
+Subject: [PATCH] rd: fixed cameras OFF from the camera's step, supersampling
+ anti-aliasing, crash stack report, pictures test key (v0.10.13)
+
+---
+ host/keymap.cpp            |  7 +++---
+ host/quickmenu.cpp         |  4 +--
+ host/window.cpp            | 51 ++++++++++++++++++++++++++++++--------
+ runtime/src/dispatch.cpp   | 23 +++++++++++++++++
+ runtime/src/quick_keys.inc | 13 +++++++---
+ runtime/src/system.cpp     | 40 ++++++++++++++++++++++--------
+ 6 files changed, 109 insertions(+), 29 deletions(-)
+
+diff --git a/host/keymap.cpp b/host/keymap.cpp
+index 22ff785..9a53805 100644
+--- a/host/keymap.cpp
++++ b/host/keymap.cpp
+@@ -240,8 +240,8 @@ std::string with_graphics_api(const std::string &file_text, int api) {
+     return with_line(file_text, "graphicsapi", std::string("graphics_api = ") + kNames[std::clamp(api, 0, 2)]);
+ }
+ std::string with_smaa(const std::string &file_text, int on) {
+-    static const char *const kNames[6] = {"off", "low", "medium", "high", "ultra", "fxaa"};   // rawdanger-recomp: 5 = FXAA
+-    return with_line(file_text, "smaa", std::string("smaa = ") + kNames[std::clamp(on, 0, 5)]);
++    static const char *const kNames[7] = {"off", "low", "medium", "high", "ultra", "fxaa", "ssaa"};   // rawdanger-recomp: 5 = FXAA, 6 = supersampling
++    return with_line(file_text, "smaa", std::string("smaa = ") + kNames[std::clamp(on, 0, 6)]);
+ }
+ 
+ const char *sharp_2d_word(int sharp) {
+@@ -440,7 +440,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+             else if (v == "medium") config.smaa = 2;
+             else if (v == "ultra") config.smaa = 4;
+             else if (v == "fxaa") config.smaa = 5;
+-            else bad("smaa is off, low, medium, high, ultra or fxaa, ignored");
++            else if (v == "ssaa") config.smaa = 6;   // v0.10.13: supersampling (the inner resolution twice the screen's, reduced)
++            else bad("smaa is off, low, medium, high, ultra, fxaa or ssaa, ignored");
+             continue;
+         }
+         if (name == "lookspeed") {
+diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
+index c2adb6d..664c9d1 100644
+--- a/host/quickmenu.cpp
++++ b/host/quickmenu.cpp
+@@ -445,8 +445,8 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
+     case Command::achievements: return "Achievements";
+     case Command::look: return "Upscale filter:  < " + (v.filter.empty() ? v.look : v.filter) + " >";
+     case Command::antialias: {
+-        static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA"};
+-        return std::string("Anti-aliasing:  < ") + kAa[std::clamp(v.antialias, 0, 6)] + " >";
++        static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA", "supersampling"};
++        return std::string("Anti-aliasing:  < ") + kAa[std::clamp(v.antialias, 0, 7)] + " >";
+     }
+     case Command::integer_scale: return std::string("Whole-number scaling:  < ") + (v.integer_scale ? "on" : "off") + " >";
+     case Command::menu_skin: return std::string("Menu look:  < ") + (v.menu_skin == 2 ? "the game's Options screen" : v.menu_skin == 1 ? "Japanese (blue on white)" : "hazard (yellow on black)") + " >";
+diff --git a/host/window.cpp b/host/window.cpp
+index 6688271..170abe2 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -403,10 +403,25 @@ int g_last_dx = 0, g_last_dy = -1;  // the last direction the walk keys gave, fo
+ int g_look = keymap::kDefaultLook;
+ bool g_blank_picture = false;   // rawdanger-recomp: a skipped scene (PS2_SKIP_SCENE): the picture is black
+ std::uint32_t video_bits() {
+-    return (g_blank_picture ? 128u : 0u) | static_cast<std::uint32_t>(g_look) | (g_keys.integer_scale ? 8u : 0u) | (g_keys.smaa ? 16u : 0u) | (static_cast<std::uint32_t>(std::clamp(g_keys.sharpen, 0, 3)) << 5);
++    return (g_blank_picture ? 128u : 0u) | static_cast<std::uint32_t>(g_look) | (g_keys.integer_scale ? 8u : 0u) | (g_keys.smaa >= 1 && g_keys.smaa <= 5 ? 16u : 0u) | (static_cast<std::uint32_t>(std::clamp(g_keys.sharpen, 0, 3)) << 5);
+ }
+ bool g_look_forced = false;
+ 
++// v0.10.13: the inner resolution of a scale choice (auto: at least as tall as the screen), and supersampling's: twice the screen's
++// height, at most what the graphics hold (8x; Direct3D 12 less, gpu.cpp says so and holds it)
++int resolved_scale(int scale) {
++    if (scale >= 1 && scale <= 8) return scale;
++    SDL_DisplayMode mode;
++    return SDL_GetDesktopDisplayMode(0, &mode) == 0 && mode.h > 0 ? std::clamp((mode.h + 447) / 448, 1, 6) : 2;
++}
++int ssaa_scale() {
++    SDL_DisplayMode mode;
++    const int h = SDL_GetDesktopDisplayMode(0, &mode) == 0 && mode.h > 0 ? mode.h : 1080;
++    int use = std::clamp((2 * h + 447) / 448, 2, 8);
++    if (const unsigned most = ps2::max_internal_scale(); most >= 1 && use > static_cast<int>(most)) use = static_cast<int>(most);
++    return use;
++}
++
+ // The title shows the speed; for a few seconds after F5, F8 or F9 a message is put in front of it.
+ std::string g_speed_title = "ps2-native-recomp";
+ // rawdanger-recomp (v0.9.6, Settings > Debug): the stats at the left of the picture, once a second
+@@ -896,7 +911,7 @@ void load_keys() {
+         quickmenu::set_skin(skin);
+         g_skin_chosen = skin;
+         ps2::set_reverb(g_keys.reverb != 0);
+-        if (g_keys.smaa) ps2::set_smaa_quality(g_keys.smaa == 5 ? 8u : static_cast<unsigned>(g_keys.smaa));
++        if (g_keys.smaa >= 1 && g_keys.smaa <= 5) ps2::set_smaa_quality(g_keys.smaa == 5 ? 8u : static_cast<unsigned>(g_keys.smaa));
+         send_key_prompts();
+     }
+     ps2::set_bar_opacity(static_cast<unsigned>(std::clamp(g_keys.black_bars, 0, 100)));
+@@ -2409,8 +2424,8 @@ void native_option_rows() {
+             return g_keys.field_of_view <= 0 ? std::to_string(game) + "\xC2\xB0 (PS2)" : std::to_string(g_keys.field_of_view) + "\xC2\xB0";
+         }, command(Command::field_of_view));
+     spin("Anti-aliasing", "Smooth edges", [] {
+-            static const char *const kAa[] = {"OFF", "EDGES", "SMAA LOW", "SMAA MEDIUM", "SMAA HIGH", "SMAA ULTRA", "FXAA"};
+-            return std::string(kAa[std::clamp(g_keys.smaa ? 1 + g_keys.smaa : (g_look & 1) ? 1 : 0, 0, 6)]);
++            static const char *const kAa[] = {"OFF", "EDGES", "SMAA LOW", "SMAA MEDIUM", "SMAA HIGH", "SMAA ULTRA", "FXAA", "SUPERSAMPLING"};
++            return std::string(kAa[std::clamp(g_keys.smaa ? 1 + g_keys.smaa : (g_look & 1) ? 1 : 0, 0, 7)]);
+         }, command(Command::antialias));
+     spin("Sharpen", "Contrast-adaptive sharpening", [] {
+             static const char *const kLevels[] = {"OFF", "LOW", "MEDIUM", "HIGH"};
+@@ -2530,18 +2545,29 @@ void menu_command(quickmenu::Command c, int step) {
+         break;
+     }
+     case Command::antialias: {
+-        // off -> smooth edges (the edge blend of the looks) -> SMAA low, medium, high, ultra -> FXAA (on the picture) -> off; at once
++        // off -> smooth edges (the edge blend of the looks) -> SMAA low, medium, high, ultra -> FXAA (on the picture) -> supersampling
++        // -> off; at once
+         int aa = g_keys.smaa ? 1 + g_keys.smaa : (g_look & 1) ? 1 : 0;
+-        aa = (aa + step + 7) % 7;
++        const bool was_ssaa = g_keys.smaa == 6;
++        aa = (aa + step + 8) % 8;
+         g_look = (g_look & ~1) | (aa == 1 ? 1 : 0);
+         g_keys.look = g_look;
+         g_keys.smaa = aa >= 2 ? aa - 1 : 0;
+-        if (g_keys.smaa) ps2::set_smaa_quality(g_keys.smaa == 5 ? 8u : static_cast<unsigned>(g_keys.smaa));
++        if (g_keys.smaa >= 1 && g_keys.smaa <= 5) ps2::set_smaa_quality(g_keys.smaa == 5 ? 8u : static_cast<unsigned>(g_keys.smaa));
+         ps2::set_video_options(video_bits());
+         if (!g_look_forced) rewrite_keys_file([](const std::string &t) { return keymap::with_look(t, g_look); }, "look");
+         rewrite_keys_file([](const std::string &t) { return keymap::with_smaa(t, g_keys.smaa); }, "smaa");
+-        static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA"};
+-        set_notice(std::string("Anti-aliasing: ") + kAa[aa]);
++        static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA", "supersampling"};
++        std::string extra;
++        if ((g_keys.smaa == 6) != was_ssaa && !g_scale_locked) {
++            // v0.10.13: supersampling draws the game at twice the screen's height (or the most the graphics hold) and the window
++            // reduces it, every screen pixel the average of the ones it covers: the edges smooth on every picture, dark ones too
++            const int use = g_keys.smaa == 6 ? ssaa_scale() : resolved_scale(g_keys.scale);
++            ps2::set_internal_scale(static_cast<unsigned>(use));
++            extra = "  (inner resolution " + std::to_string(640 * use) + " x " + std::to_string(448 * use) + ")";
++            std::fprintf(stderr, "[menu] anti-aliasing %s: resolution %dx\n", kAa[aa], use);
++        }
++        set_notice(std::string("Anti-aliasing: ") + kAa[aa] + extra);
+         break;
+     }
+     case Command::window_size: {
+@@ -4112,7 +4138,12 @@ bool open_window(bool fullscreen) {
+     // The inner resolution: PS2_SCALE when it is set, else the 'scale' line of keys.ini (the quick menu writes it), else 1. It is read
+     // when the graphics start (run_window, after this), so setting it here is in time.
+     g_scale_locked = !ps2::os::env("PS2_SCALE").empty();
+-    if (!g_scale_locked && g_keys.scale == keymap::kScaleAuto) {
++    if (!g_scale_locked && g_keys.smaa == 6) {
++        // v0.10.13: supersampling (keys.ini smaa = ssaa): the inner resolution twice the screen's height, reduced by the window
++        const int use = ssaa_scale();
++        ps2::os::set_env("PS2_SCALE", std::to_string(use));
++        std::fprintf(stderr, "[video] resolution %dx for supersampling (smaa = ssaa)\n", use);
++    } else if (!g_scale_locked && g_keys.scale == keymap::kScaleAuto) {
+         // auto: the inner resolution whose picture is at least as tall as the screen (so the window shows it reduced, never
+         // enlarged: no filter is needed), at most 4x
+         SDL_DisplayMode mode;
+diff --git a/runtime/src/dispatch.cpp b/runtime/src/dispatch.cpp
+index 0c842e8..57524bf 100644
+--- a/runtime/src/dispatch.cpp
++++ b/runtime/src/dispatch.cpp
+@@ -1,6 +1,7 @@
+ #include "ps2/ee_live.hpp"
+ #include "ps2/generated.hpp"
+ #include "ps2/os.hpp"
++#include "ps2/memory.hpp"
+ #include "ps2/system.hpp"
+ #include "dispatch_cache.hpp"
+ 
+@@ -289,6 +290,28 @@ void dispatch(Cpu &c, std::uint32_t, std::uint32_t depth) {
+         std::fprintf(stderr, "[ee] no translated code at 0x%08X (ra 0x%08X)\n", pc, c.r[31].w[0]);
+         for (int i = 1; i < 32; i += 4)
+             std::fprintf(stderr, "[ee]   r%-2d %08X %08X %08X %08X\n", i, c.r[i].w[0], c.r[i + 1].w[0], c.r[i + 2].w[0], i + 3 < 32 ? c.r[i + 3].w[0] : 0u);
++        // rawdanger-recomp v0.10.13: the stack, for a jump to data (a return address overwritten): the words from sp up, and the
++        // ones that look like return addresses into the program (the calls still under way, newest first)
++        const std::uint32_t sp = c.r[29].w[0];
++        if (sp >= 0x00100000u && sp < 0x02000000u - 0x400u) {
++            for (std::uint32_t at = sp; at < sp + 0x300u; at += 32)
++                std::fprintf(stderr, "[ee]   stack %08X: %08X %08X %08X %08X %08X %08X %08X %08X\n", at, ld32(at), ld32(at + 4), ld32(at + 8),
++                             ld32(at + 12), ld32(at + 16), ld32(at + 20), ld32(at + 24), ld32(at + 28));
++            std::string chain;
++            int found = 0;
++            for (std::uint32_t at = sp; at < std::min(sp + 0x2000u, 0x02000000u) && found < 16; at += 4) {
++                const std::uint32_t w = ld32(at);
++                if ((w & 3u) || w < 0x00100000u || w >= 0x00900000u) continue;
++                const std::uint32_t before = ld32(w - 8u);   // a return address follows a jal / jalr and its delay slot
++                if ((before >> 26) == 3u || (before & 0xFC00003Fu) == 9u) {
++                    char one[40];
++                    std::snprintf(one, sizeof one, " %08X(sp+%X)", w, at - sp);
++                    chain += one;
++                    ++found;
++                }
++            }
++            std::fprintf(stderr, "[ee]   calls under way:%s\n", chain.empty() ? " none found" : chain.c_str());
++        }
+         halt(reason);
+         c.pc = pc | kUnwind;
+         return;
+diff --git a/runtime/src/quick_keys.inc b/runtime/src/quick_keys.inc
+index 6c1ef0c..c6a51a6 100644
+--- a/runtime/src/quick_keys.inc
++++ b/runtime/src/quick_keys.inc
+@@ -18,7 +18,8 @@ using Clock = std::chrono::steady_clock;
+ constexpr std::size_t kKeepQuick = 20;           // quick saves kept in the states folder
+ constexpr std::size_t kReportLines = 300;        // lines of the log in a report
+ constexpr unsigned kSave = 1, kLoad = 2, kReport = 4, kHang = 8;  // kHang: only for tests, see test_keys()
+-constexpr unsigned kRecord = 16;                 // rawdanger-recomp v0.10.11: F9 starts a recording, F9 again stops it
++constexpr unsigned kRecord = 16;
++constexpr unsigned kPictures = 32;               // rawdanger-recomp v0.10.13: tests only: the next 6 presents saved (PS2_TEST_KEYS N:pictures)                 // rawdanger-recomp v0.10.11: F9 starts a recording, F9 again stops it
+ constexpr std::int64_t kGiveUpMs = 4000;         // a request the emulation has not answered in this time is dropped (the game hangs)
+ 
+ std::atomic<unsigned> g_requests{0};
+@@ -1304,7 +1305,7 @@ struct TestKey {
+     bool done = false;  // pressed once only: a load goes back in time and would press it again
+ };
+ 
+-// PS2_TEST_KEYS=<frame>:<save|load|report|record|hang>[,<frame>:<key>...] presses the keys at those frames, for tests without a window. "hang"
++// PS2_TEST_KEYS=<frame>:<save|load|report|record|hang|pictures>[,<frame>:<key>...] presses the keys at those frames, for tests without a window. "hang"
+ // makes the emulation thread stand still for 12 seconds, to see what the window does when the game hangs. Not for players.
+ std::vector<TestKey> &test_keys() {
+     static std::vector<TestKey> keys = [] {
+@@ -1318,7 +1319,7 @@ std::vector<TestKey> &test_keys() {
+             const std::size_t colon = item.find(':');
+             if (colon != std::string::npos) {
+                 const std::string what = item.substr(colon + 1);
+-                const unsigned bits = what == "save" ? kSave : what == "load" ? kLoad : what == "report" ? kReport : what == "hang" ? kHang : what == "record" ? kRecord : 0u;
++                const unsigned bits = what == "save" ? kSave : what == "load" ? kLoad : what == "report" ? kReport : what == "hang" ? kHang : what == "record" ? kRecord : what == "pictures" ? kPictures : 0u;
+                 if (bits) list.push_back({std::strtoull(item.c_str(), nullptr, 10), bits});
+             }
+             at = end + 1;
+@@ -1341,6 +1342,12 @@ bool vblank_tick() {
+                 std::this_thread::sleep_for(std::chrono::seconds(12));
+                 continue;
+             }
++            if (k.bits == kPictures) {   // straight away: the next presents (pictures-fFRAME.N.ppm in the quick folder)
++                const std::string dir = g_options.quick_dir.empty() ? std::string(".") : g_options.quick_dir;
++                ps2::dump_presents((dir + "/pictures-f" + std::to_string(g_frames)).c_str(), 6);
++                std::fprintf(stderr, "[keys] test: the next 6 pictures saved as %s/pictures-f%llu.N.ppm\n", dir.c_str(), static_cast<unsigned long long>(g_frames));
++                continue;
++            }
+             if (k.bits == kReport) {
+                 {
+                     std::lock_guard<std::mutex> hold(g_shot_lock);
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index 16c6463..2b870b8 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -1292,19 +1292,35 @@ struct FreeCamera {
+ };
+ FreeCamera g_free_camera;
+ std::atomic<bool> g_free_camera_on{false};
++// v0.10.13: the switch itself, before the camera's step. The call at AT (0x17C9B0) only runs while the camera blends from one
++// mode to another (0x17C960 leaves at once unless +0x400 is 1): a place already on a fixed camera, a loaded state or the scene the
++// game starts in, never blended, so "Fixed cameras: OFF" did nothing there (a recording in scene 21 stayed on mode 10 for minutes).
++// The check now also runs from the camera's step every step (the call at 0x17DC88, camera_frame_call), and from the blend as before.
++void free_camera_check(Cpu &c) {
++    if (!g_free_camera.set || !g_free_camera_on.load(std::memory_order_relaxed) || ld32(g_free_camera.when) != g_free_camera.when_value) return;
++    const std::uint32_t cam = ld32(g_free_camera.pointer);
++    if (cam < 0x100000u || cam >= 0x2000000u || ld32(cam + g_free_camera.mode) != g_free_camera.fixed) return;
++    const std::int64_t bars = ms_since_cinema_bars();
++    if (bars <= 1000) {   // said why a fixed camera stays (a few times), for reports
++        static std::uint32_t kept = 0;
++        if (kept < 4) ++kept, std::fprintf(stderr, "[camera] a fixed camera kept: black bars across the screen were drawn %lld ms ago (a cutscene)\n", static_cast<long long>(bars));
++        return;
++    }
++    static std::uint32_t told = 0;
++    if (told < 4) ++told, std::fprintf(stderr, "[camera] a fixed camera left for the follow camera (Fixed cameras: OFF)\n");
++    const std::uint32_t back = c.r[31].w[0];
++    const std::uint64_t a0 = c.r[4].sd[0];
++    const float f12 = c.f[12];
++    c.r[4].sd[0] = 0;
++    c.f[12] = 0;
++    call(c, g_free_camera.setmode, 1);
++    c.r[4].sd[0] = static_cast<std::int64_t>(a0);
++    c.f[12] = f12;
++    c.r[31].sd[0] = static_cast<std::int32_t>(back);
++}
+ void free_camera_call(Cpu &c) {
+     const std::uint32_t back = c.r[31].w[0];
+-    if (g_free_camera_on.load(std::memory_order_relaxed) && ld32(g_free_camera.when) == g_free_camera.when_value) {
+-        const std::uint32_t cam = ld32(g_free_camera.pointer);
+-        if (cam >= 0x100000u && cam < 0x2000000u && ld32(cam + g_free_camera.mode) == g_free_camera.fixed && ms_since_cinema_bars() > 1000) {
+-            static std::uint32_t told = 0;
+-            if (told < 4) ++told, std::fprintf(stderr, "[camera] a fixed camera left for the follow camera (Fixed cameras: OFF)\n");
+-            c.r[4].sd[0] = 0;
+-            c.f[12] = 0;
+-            c.r[31].sd[0] = static_cast<std::int32_t>(back);
+-            call(c, g_free_camera.setmode, 1);
+-        }
+-    }
++    free_camera_check(c);
+     c.r[31].sd[0] = static_cast<std::int32_t>(back);
+     call(c, g_free_camera.run, 1);
+     c.r[31].sd[0] = static_cast<std::int32_t>(back);
+@@ -1333,6 +1349,8 @@ void camera_frame_call(Cpu &c) {
+         frame_step(m.data(), static_cast<int>(m.size()));
+     }
+     const std::uint32_t back = c.r[31].w[0];
++    free_camera_check(c);   // v0.10.13: Fixed cameras: OFF where the camera never blends (see free_camera_check)
++    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+     call(c, g_camera_frame.step, 1);
+     c.r[31].sd[0] = static_cast<std::int32_t>(back);
+     const float lift = g_orbit_lift.load(std::memory_order_relaxed);
+-- 
+2.43.0
+

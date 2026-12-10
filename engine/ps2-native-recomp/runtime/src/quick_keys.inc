@@ -18,7 +18,8 @@ using Clock = std::chrono::steady_clock;
 constexpr std::size_t kKeepQuick = 20;           // quick saves kept in the states folder
 constexpr std::size_t kReportLines = 300;        // lines of the log in a report
 constexpr unsigned kSave = 1, kLoad = 2, kReport = 4, kHang = 8;  // kHang: only for tests, see test_keys()
-constexpr unsigned kRecord = 16;                 // rawdanger-recomp v0.10.11: F9 starts a recording, F9 again stops it
+constexpr unsigned kRecord = 16;
+constexpr unsigned kPictures = 32;               // rawdanger-recomp v0.10.13: tests only: the next 6 presents saved (PS2_TEST_KEYS N:pictures)                 // rawdanger-recomp v0.10.11: F9 starts a recording, F9 again stops it
 constexpr std::int64_t kGiveUpMs = 4000;         // a request the emulation has not answered in this time is dropped (the game hangs)
 
 std::atomic<unsigned> g_requests{0};
@@ -1304,7 +1305,7 @@ struct TestKey {
     bool done = false;  // pressed once only: a load goes back in time and would press it again
 };
 
-// PS2_TEST_KEYS=<frame>:<save|load|report|record|hang>[,<frame>:<key>...] presses the keys at those frames, for tests without a window. "hang"
+// PS2_TEST_KEYS=<frame>:<save|load|report|record|hang|pictures>[,<frame>:<key>...] presses the keys at those frames, for tests without a window. "hang"
 // makes the emulation thread stand still for 12 seconds, to see what the window does when the game hangs. Not for players.
 std::vector<TestKey> &test_keys() {
     static std::vector<TestKey> keys = [] {
@@ -1318,7 +1319,7 @@ std::vector<TestKey> &test_keys() {
             const std::size_t colon = item.find(':');
             if (colon != std::string::npos) {
                 const std::string what = item.substr(colon + 1);
-                const unsigned bits = what == "save" ? kSave : what == "load" ? kLoad : what == "report" ? kReport : what == "hang" ? kHang : what == "record" ? kRecord : 0u;
+                const unsigned bits = what == "save" ? kSave : what == "load" ? kLoad : what == "report" ? kReport : what == "hang" ? kHang : what == "record" ? kRecord : what == "pictures" ? kPictures : 0u;
                 if (bits) list.push_back({std::strtoull(item.c_str(), nullptr, 10), bits});
             }
             at = end + 1;
@@ -1339,6 +1340,12 @@ bool vblank_tick() {
             if (k.bits == kHang) {
                 std::fprintf(stderr, "[keys] test: the emulation stands still for 12 seconds\n");
                 std::this_thread::sleep_for(std::chrono::seconds(12));
+                continue;
+            }
+            if (k.bits == kPictures) {   // straight away: the next presents (pictures-fFRAME.N.ppm in the quick folder)
+                const std::string dir = g_options.quick_dir.empty() ? std::string(".") : g_options.quick_dir;
+                ps2::dump_presents((dir + "/pictures-f" + std::to_string(g_frames)).c_str(), 6);
+                std::fprintf(stderr, "[keys] test: the next 6 pictures saved as %s/pictures-f%llu.N.ppm\n", dir.c_str(), static_cast<unsigned long long>(g_frames));
                 continue;
             }
             if (k.bits == kReport) {

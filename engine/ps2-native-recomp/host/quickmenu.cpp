@@ -445,8 +445,8 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::achievements: return "Achievements";
     case Command::look: return "Upscale filter:  < " + (v.filter.empty() ? v.look : v.filter) + " >";
     case Command::antialias: {
-        static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA"};
-        return std::string("Anti-aliasing:  < ") + kAa[std::clamp(v.antialias, 0, 6)] + " >";
+        static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA", "supersampling"};
+        return std::string("Anti-aliasing:  < ") + kAa[std::clamp(v.antialias, 0, 7)] + " >";
     }
     case Command::integer_scale: return std::string("Whole-number scaling:  < ") + (v.integer_scale ? "on" : "off") + " >";
     case Command::menu_skin: return std::string("Menu look:  < ") + (v.menu_skin == 2 ? "the game's Options screen" : v.menu_skin == 1 ? "Japanese (blue on white)" : "hazard (yellow on black)") + " >";

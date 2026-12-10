@@ -1,6 +1,7 @@
 #include "ps2/ee_live.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/os.hpp"
+#include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 #include "dispatch_cache.hpp"
 
@@ -289,6 +290,28 @@ void dispatch(Cpu &c, std::uint32_t, std::uint32_t depth) {
         std::fprintf(stderr, "[ee] no translated code at 0x%08X (ra 0x%08X)\n", pc, c.r[31].w[0]);
         for (int i = 1; i < 32; i += 4)
             std::fprintf(stderr, "[ee]   r%-2d %08X %08X %08X %08X\n", i, c.r[i].w[0], c.r[i + 1].w[0], c.r[i + 2].w[0], i + 3 < 32 ? c.r[i + 3].w[0] : 0u);
+        // rawdanger-recomp v0.10.13: the stack, for a jump to data (a return address overwritten): the words from sp up, and the
+        // ones that look like return addresses into the program (the calls still under way, newest first)
+        const std::uint32_t sp = c.r[29].w[0];
+        if (sp >= 0x00100000u && sp < 0x02000000u - 0x400u) {
+            for (std::uint32_t at = sp; at < sp + 0x300u; at += 32)
+                std::fprintf(stderr, "[ee]   stack %08X: %08X %08X %08X %08X %08X %08X %08X %08X\n", at, ld32(at), ld32(at + 4), ld32(at + 8),
+                             ld32(at + 12), ld32(at + 16), ld32(at + 20), ld32(at + 24), ld32(at + 28));
+            std::string chain;
+            int found = 0;
+            for (std::uint32_t at = sp; at < std::min(sp + 0x2000u, 0x02000000u) && found < 16; at += 4) {
+                const std::uint32_t w = ld32(at);
+                if ((w & 3u) || w < 0x00100000u || w >= 0x00900000u) continue;
+                const std::uint32_t before = ld32(w - 8u);   // a return address follows a jal / jalr and its delay slot
+                if ((before >> 26) == 3u || (before & 0xFC00003Fu) == 9u) {
+                    char one[40];
+                    std::snprintf(one, sizeof one, " %08X(sp+%X)", w, at - sp);
+                    chain += one;
+                    ++found;
+                }
+            }
+            std::fprintf(stderr, "[ee]   calls under way:%s\n", chain.empty() ? " none found" : chain.c_str());
+        }
         halt(reason);
         c.pc = pc | kUnwind;
         return;

@@ -313,3 +313,13 @@ ground of one at 20 in both: the state was saved at 20 and the scene's own numbe
 load the walk is right, v0.10.0.) The Enhanced Edition's code overlays get the same fix when it is made again (the launcher's
 Enhanced Edition, rd.py hybrid), the program's words at the next start.
 
+
+## v0.10.13: 60 by default
+
+The launcher builds the Enhanced Edition at 60 steps a second unless 30 or 20 is picked under **Advanced...** (`EnhancedSteps=` and
+`EnhancedStepsAdvanced=1` in launcher.ini). Why the number is still chosen before the build and not followed at run time: Raw Danger
+is a fixed-step game. Its speeds, timers and animation rates are constants compiled into the program (the 1,245 words of the
+tables) and copied into the maps' data when a map loads; the translated program cannot change its own code while it runs. So the
+step rate is fixed per build, 60 being the one that matches a 60 Hz screen at the game's own speed. Above 60, frame generation draws
+pictures between the steps (paced to the screen, up to 240 or no limit), so the picture follows the monitor while the game's world
+keeps its step.

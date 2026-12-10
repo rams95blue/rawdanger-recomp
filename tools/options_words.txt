@@ -145,3 +145,5 @@ V	105°
 V	110°
 V	58° (PS2)
 V	45° (PS2)
+# v0.10.13: anti-aliasing by supersampling
+V	SUPERSAMPLING

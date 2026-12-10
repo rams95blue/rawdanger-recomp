@@ -240,8 +240,8 @@ std::string with_graphics_api(const std::string &file_text, int api) {
     return with_line(file_text, "graphicsapi", std::string("graphics_api = ") + kNames[std::clamp(api, 0, 2)]);
 }
 std::string with_smaa(const std::string &file_text, int on) {
-    static const char *const kNames[6] = {"off", "low", "medium", "high", "ultra", "fxaa"};   // rawdanger-recomp: 5 = FXAA
-    return with_line(file_text, "smaa", std::string("smaa = ") + kNames[std::clamp(on, 0, 5)]);
+    static const char *const kNames[7] = {"off", "low", "medium", "high", "ultra", "fxaa", "ssaa"};   // rawdanger-recomp: 5 = FXAA, 6 = supersampling
+    return with_line(file_text, "smaa", std::string("smaa = ") + kNames[std::clamp(on, 0, 6)]);
 }
 
 const char *sharp_2d_word(int sharp) {
@@ -440,7 +440,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else if (v == "medium") config.smaa = 2;
             else if (v == "ultra") config.smaa = 4;
             else if (v == "fxaa") config.smaa = 5;
-            else bad("smaa is off, low, medium, high, ultra or fxaa, ignored");
+            else if (v == "ssaa") config.smaa = 6;   // v0.10.13: supersampling (the inner resolution twice the screen's, reduced)
+            else bad("smaa is off, low, medium, high, ultra, fxaa or ssaa, ignored");
             continue;
         }
         if (name == "lookspeed") {

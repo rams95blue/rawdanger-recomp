@@ -1292,19 +1292,35 @@ struct FreeCamera {
 };
 FreeCamera g_free_camera;
 std::atomic<bool> g_free_camera_on{false};
+// v0.10.13: the switch itself, before the camera's step. The call at AT (0x17C9B0) only runs while the camera blends from one
+// mode to another (0x17C960 leaves at once unless +0x400 is 1): a place already on a fixed camera, a loaded state or the scene the
+// game starts in, never blended, so "Fixed cameras: OFF" did nothing there (a recording in scene 21 stayed on mode 10 for minutes).
+// The check now also runs from the camera's step every step (the call at 0x17DC88, camera_frame_call), and from the blend as before.
+void free_camera_check(Cpu &c) {
+    if (!g_free_camera.set || !g_free_camera_on.load(std::memory_order_relaxed) || ld32(g_free_camera.when) != g_free_camera.when_value) return;
+    const std::uint32_t cam = ld32(g_free_camera.pointer);
+    if (cam < 0x100000u || cam >= 0x2000000u || ld32(cam + g_free_camera.mode) != g_free_camera.fixed) return;
+    const std::int64_t bars = ms_since_cinema_bars();
+    if (bars <= 1000) {   // said why a fixed camera stays (a few times), for reports
+        static std::uint32_t kept = 0;
+        if (kept < 4) ++kept, std::fprintf(stderr, "[camera] a fixed camera kept: black bars across the screen were drawn %lld ms ago (a cutscene)\n", static_cast<long long>(bars));
+        return;
+    }
+    static std::uint32_t told = 0;
+    if (told < 4) ++told, std::fprintf(stderr, "[camera] a fixed camera left for the follow camera (Fixed cameras: OFF)\n");
+    const std::uint32_t back = c.r[31].w[0];
+    const std::uint64_t a0 = c.r[4].sd[0];
+    const float f12 = c.f[12];
+    c.r[4].sd[0] = 0;
+    c.f[12] = 0;
+    call(c, g_free_camera.setmode, 1);
+    c.r[4].sd[0] = static_cast<std::int64_t>(a0);
+    c.f[12] = f12;
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+}
 void free_camera_call(Cpu &c) {
     const std::uint32_t back = c.r[31].w[0];
-    if (g_free_camera_on.load(std::memory_order_relaxed) && ld32(g_free_camera.when) == g_free_camera.when_value) {
-        const std::uint32_t cam = ld32(g_free_camera.pointer);
-        if (cam >= 0x100000u && cam < 0x2000000u && ld32(cam + g_free_camera.mode) == g_free_camera.fixed && ms_since_cinema_bars() > 1000) {
-            static std::uint32_t told = 0;
-            if (told < 4) ++told, std::fprintf(stderr, "[camera] a fixed camera left for the follow camera (Fixed cameras: OFF)\n");
-            c.r[4].sd[0] = 0;
-            c.f[12] = 0;
-            c.r[31].sd[0] = static_cast<std::int32_t>(back);
-            call(c, g_free_camera.setmode, 1);
-        }
-    }
+    free_camera_check(c);
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     call(c, g_free_camera.run, 1);
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
@@ -1333,6 +1349,8 @@ void camera_frame_call(Cpu &c) {
         frame_step(m.data(), static_cast<int>(m.size()));
     }
     const std::uint32_t back = c.r[31].w[0];
+    free_camera_check(c);   // v0.10.13: Fixed cameras: OFF where the camera never blends (see free_camera_check)
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
     call(c, g_camera_frame.step, 1);
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     const float lift = g_orbit_lift.load(std::memory_order_relaxed);

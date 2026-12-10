@@ -179,6 +179,13 @@
   degrees in a bone's local turn goes half the way each step; the spine and chest get breathing standing still, a hunch when
   wet, shivering when cold and a lean into turns, turned in the world after they are built (the head and arms follow).
   Settings > Controls > Livelier hero (keys.ini anim_layers, on); Settings > Debug: the layers x4.
+- **0056-rd-fixed-cameras-ssaa-crash-stack** (rawdanger-recomp v0.10.13): **Fixed cameras: OFF** checked from the camera's step
+  every step (host call 203 at 0x17DC88) as well as from the blend (0x17C9B0 runs only while +0x400 is 1, so a place already on a
+  fixed camera never switched); "[camera]" lines say when a fixed camera is left or kept (bars seen). **Supersampling** in the
+  anti-aliasing list (keys.ini `smaa = ssaa`): the inner resolution twice the screen's height (at most what the graphics hold),
+  reduced by the window's area filter; SMAA's pass is not run with it. A jump to code that does not exist ("missing code") now
+  also prints the stack from sp and the return addresses found on it (the calls under way). Test key `PS2_TEST_KEYS=N:pictures`
+  (the next 6 presents saved).
 - **0055-rd-recordings-and-follow** (rawdanger-recomp v0.10.11): F9 starts a recording, F9 again stops it (Shift+F9: the problem
   report at once): reports/<stamp>_recording with start.state + inputs, every new picture as QOI (a writer thread; never slows the
   game), data.csv (a row a refresh: the game's numbers, PS2_RECORD_WATCH), end.state, info.txt; PS2_RECORD_MINUTES, 2 GB floor;

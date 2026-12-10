@@ -125,6 +125,21 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.13: new lines in the log
+
+- `[camera] the camera step runs through the host (Fixed cameras: ON|OFF)`: once, when the game first runs its camera through
+  the engine. `[camera] a fixed camera left for the follow camera` / `a fixed camera kept: black bars ... drawn N ms ago`: up to
+  four times each, when Fixed cameras OFF takes a fixed camera away or leaves it for a cutscene.
+- A jump to code that does not exist (`[ee] no translated code at ...`, the game stops) now prints the stack from sp
+  (`[ee]   stack ADDR: ...`) and `[ee]   calls under way:` (the return addresses on the stack, newest first, with where they sit).
+  A return address overwritten by numbers (0x3DFD3192 in a report: a float) shows which call's frame was written over.
+- `[video] resolution Nx for supersampling (smaa = ssaa)` and `[menu] anti-aliasing supersampling: resolution Nx`.
+- `japanese pictures made again: ...` in launcher.log: the Japanese pictures list made again from the US and Japanese discs
+  (prompts\jp_index.v3 marks it done; delete that file to make it again).
+
+Tests only: `PS2_TEST_KEYS=<frame>:pictures` saves the next 6 presents as `pictures-f<frame>.N.ppm` in the quick-save folder
+(with SMAA on, its edges and weights too).
+
 ## F9 recordings (v0.10.11)
 
 **F9** starts a recording, **F9** again stops it ("REC m:ss  F9 stops" stays on the screen meanwhile; it is not in the recorded

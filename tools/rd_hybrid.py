@@ -207,6 +207,45 @@ def to_24k(data):
     return bytes(head) + y.tobytes()
 
 
+def unswizzle8(buf, w, h):
+    """8-bit pixels kept in the GS's 32-bit layout (a TIM2 picture whose GsTex0 says PSMCT32 though it has 256 colours: the
+    Japanese release stores 258 of its pictures that way, to send them faster) put back in rows, as the US release stores them"""
+    out = bytearray(w * h)
+    for y in range(h):
+        block_y = (y & ~0xF) * w
+        swap = (((y + 2) >> 2) & 1) * 4
+        col = ((((y & ~3) >> 1) + (y & 1)) & 7) * w * 2
+        byte_y = (y >> 1) & 1
+        row = y * w
+        for x in range(w):
+            at = block_y + (x & ~0xF) * 2 + col + ((x + swap) & 7) * 4 + byte_y + ((x >> 2) & 2)
+            if at < len(buf):
+                out[row + x] = buf[at]
+    return bytes(out)
+
+
+def tex0_psm(d, q):
+    """the pixel format the picture's GsTex0 (at q + 24 from its picture header) gives the GS"""
+    return (struct.unpack_from("<Q", d, q + 24)[0] >> 20) & 0x3F
+
+
+def jp_pixels(usd, q, jpd, qj):
+    """The Japanese picture's pixels and palette as the US header takes them, or None when that cannot be (v0.10.13: 38 of the
+    TEX\\ pictures and 220 in the maps are 8-bit pictures the Japanese release keeps in the GS's 32-bit layout; copied as they
+    were under the US header, they showed as noise on clothes, faces and signs)"""
+    hdr = struct.unpack_from("<H", jpd, qj + 12)[0]
+    imsz = struct.unpack_from("<I", jpd, qj + 8)[0]
+    clsz = struct.unpack_from("<I", jpd, qj + 4)[0]
+    pix, pal = jpd[qj + hdr:qj + hdr + imsz], jpd[qj + hdr + imsz:qj + hdr + imsz + clsz]
+    pu, pj = tex0_psm(usd, q), tex0_psm(jpd, qj)
+    if pu == pj:
+        return pix, pal
+    imtype, w, h = jpd[qj + 19], struct.unpack_from("<H", jpd, qj + 20)[0], struct.unpack_from("<H", jpd, qj + 22)[0]
+    if imtype == 5 and pu == 0x13 and pj == 0:
+        return unswizzle8(pix, w, h), pal
+    return None
+
+
 def with_tims(usd, jpd, which, name):
     """The US file with the TIM2 pictures numbered in `which` taken from the Japanese file (same place and size in both: the logos
     in BOOT.DAT and TITLE.DAT), or the US file unchanged when they are not where expected."""
@@ -238,7 +277,13 @@ def with_tims(usd, jpd, which, name):
             print(f"  {name}: picture {k} differs in size or format, kept as in the US release")
             continue
         qj = tj[k] + (q - tu[k])
-        out[q + hdr:tu[k + 1]] = jpd[qj + hdr:tj[k + 1]]
+        got = jp_pixels(usd, q, jpd, qj)
+        if got is None:
+            print(f"  {name}: picture {k} is kept by the GS in another way in the Japanese release, kept as in the US release")
+            continue
+        pix, pal = got
+        tail = jpd[qj + hdr + len(pix) + len(pal):tj[k + 1]]
+        out[q + hdr:tu[k + 1]] = pix + pal + tail
     return bytes(out)
 
 
@@ -757,7 +802,7 @@ def main(argv=None):
         tex = "".join((f"sounds_jp_slots = {g['us_start']} {g['jp_start']} {g['sectors']} {g['count']}\n" if g["name"] == "sounds" else
                        f"textures_{g['name']} = {g['us_start']} {g['jp_start']} {g['sectors']} {g['count']}\n") for g in (swaps["groups"] if swaps else []))
         f.write(f"version = 4\nmedia = 2\ntitle_words = {a.version or '-'}\ntextures_start_on = {a.jp_textures}\n{tex}voices_jp_start = {jp_start}\nvoices_en_start = {en_start}\nvoices_sectors = {area // SECTOR}\n"
-                f"voices_converted = {len(convert)}\n" + ("eu = 1\n" if a.eu else "") + f"steps = {a.steps if a.eu else 20}\n")
+                f"voices_converted = {len(convert)}\n" + ("eu = 1\n" if a.eu else "") + f"steps = {a.steps if a.eu else 20}\ntex_rows = 1\n")
     print(f"voice areas: Japanese at sector {jp_start} (STR.DAT), English at {en_start}, {area // SECTOR} sectors each")
     print(f"hybrid disc: {a.out}  ({total * SECTOR / 1e9:.2f} GB)")
 

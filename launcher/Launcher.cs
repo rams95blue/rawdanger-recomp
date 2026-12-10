@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.12";
+        public const string Version = "0.10.13";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 
@@ -185,7 +185,9 @@ namespace RawDangerLauncher
         public string EngineCheck = "0";   // check ps2-native-recomp for changes that can help, at start (once a day); off by default since
                                            // v0.7.4: the fork in engine\ is maintained for this game on its own (1 = check again)
         public string EngineSeen = "";     // the upstream change the player hid the notice at ("Hide until new ones")
-        public string Steps = "20";        // the Enhanced Edition's game steps a second: 20 (the original), 30 or 60 (v0.10.2, experimental)
+        public string Steps = "60";        // the Enhanced Edition's game steps a second: 20 (the original), 30 or 60 (v0.10.2); 60 by default
+                                           // since v0.10.13 (20 and 30 behind the Advanced button)
+        public string StepsAdvanced = "0"; // v0.10.13: the Advanced button was used: the chosen steps are kept as they are
         public string TexturesAsked = "0";  // the Enhanced Edition's "make the disc again for the Japanese textures" question was shown
         public string Window = "";         // where the window was last ("x,y"), so it opens there again (also after a language change)
         public Dictionary<string, string> Choices = new Dictionary<string, string>();   // game name -> ticked sections, | separated
@@ -219,9 +221,11 @@ namespace RawDangerLauncher
                     else if (key == "AchievementsUnofficial") s.Unofficial = value;
                     else if (key == "EnhancedTexturesAsked") s.TexturesAsked = value;
                     else if (key == "EnhancedSteps") s.Steps = value == "30" || value == "60" ? value : "20";
+                    else if (key == "EnhancedStepsAdvanced") s.StepsAdvanced = value == "1" ? "1" : "0";
                     else if (key.StartsWith("Sections.")) s.Choices[key.Substring(9)] = value;
                 }
             }
+            if (s.StepsAdvanced != "1") s.Steps = "60";   // v0.10.13: 60 is the game's frame rate unless chosen under Advanced
             s.FillDefaults();
             return s;
         }
@@ -326,6 +330,7 @@ namespace RawDangerLauncher
             sb.AppendLine("AchievementsUnofficial=" + Unofficial);
             sb.AppendLine("EnhancedTexturesAsked=" + TexturesAsked);
             sb.AppendLine("EnhancedSteps=" + Steps);
+            sb.AppendLine("EnhancedStepsAdvanced=" + StepsAdvanced);
             foreach (KeyValuePair<string, string> kv in Choices) sb.AppendLine("Sections." + kv.Key + "=" + kv.Value);
             try { System.IO.File.WriteAllText(File, sb.ToString(), new UTF8Encoding(false)); } catch (Exception) { }
         }
@@ -481,7 +486,8 @@ namespace RawDangerLauncher
                     !System.IO.File.ReadAllText(optArt).Contains("L:Keys on screen\t") ||   // v0.8.0 rows
                     !System.IO.File.ReadAllText(optArt, System.Text.Encoding.UTF8).Contains("D:58\u00b0 (PS2)\t") ||   // v0.10.4: the field of view in degrees
                     !System.IO.File.ReadAllText(optArt).Contains("L:Pictures a second\t") ||
-                    !System.IO.File.ReadAllText(optArt).Contains(":FOLLOW\t"))   // v0.10.11: frame generation's follow   // v0.10.7: the Pictures a second row ; also v0.9.7 rows (and v0.9.5's Wet look, v0.9.4's Head follows camera, v0.9.2's Fixed cameras)
+                    !System.IO.File.ReadAllText(optArt).Contains(":FOLLOW\t") ||
+                    !System.IO.File.ReadAllText(optArt).Contains(":SUPERSAMPLING\t"))   // v0.10.13: anti-aliasing by supersampling   // v0.10.11: frame generation's follow   // v0.10.7: the Pictures a second row ; also v0.9.7 rows (and v0.9.5's Wet look, v0.9.4's Head follows camera, v0.9.2's Fixed cameras)
                 {
                     string python = Path.Combine(Path.Combine(Path.Combine(Path.Combine(s.PnrDir, "tools"), "portable"), "python"), "python.exe");
                     if (!System.IO.File.Exists(python)) python = "python";
@@ -506,6 +512,23 @@ namespace RawDangerLauncher
                 // the texture overrides of this start: the font, and while the Japanese faces are on (Enhanced Edition) the Japanese
                 // pictures inside the maps and models (tools\rd_jp_overrides.py, made with the disc)
                 string fontIndex = Path.Combine(dir, "font_index.tsv"), jpIndex = Path.Combine(dir, "jp_index.tsv");
+                // v0.10.13: a Japanese list made before held the menus' and other screens' pictures too (the in-game menu's tabs in
+                // Japanese, overlapping, and its letters as boxes): pruned once from the disc (tools\rd_jp_overrides.py prune)
+                if (System.IO.File.Exists(jpIndex) && !System.IO.File.Exists(Path.Combine(dir, "jp_index.v2")) && !System.IO.File.Exists(Path.Combine(dir, "jp_index.v3")))
+                {
+                    string python = Path.Combine(Path.Combine(Path.Combine(Path.Combine(s.PnrDir, "tools"), "portable"), "python"), "python.exe");
+                    if (!System.IO.File.Exists(python)) python = "python";
+                    string tool = Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_jp_overrides.py");
+                    ProcessStartInfo p = new ProcessStartInfo(python, "-I \"" + tool + "\" prune --iso \"" + iso + "\" --index \"" + jpIndex + "\"");
+                    p.UseShellExecute = false; p.CreateNoWindow = true;
+                    p.RedirectStandardOutput = true; p.RedirectStandardError = true;
+                    using (Process run = Process.Start(p))
+                    {
+                        string output = run.StandardOutput.ReadToEnd() + run.StandardError.ReadToEnd();
+                        run.WaitForExit();
+                        Program.Trace("japanese pictures: " + output.Trim() + " (exit " + run.ExitCode + ")");
+                    }
+                }
                 if (System.IO.File.Exists(fontIndex))
                 {
                     // the Japanese pictures are always listed: the engine uses them only while the in-game switch is on, so the look

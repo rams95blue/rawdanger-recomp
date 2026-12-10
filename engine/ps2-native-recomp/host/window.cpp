@@ -403,9 +403,24 @@ int g_last_dx = 0, g_last_dy = -1;  // the last direction the walk keys gave, fo
 int g_look = keymap::kDefaultLook;
 bool g_blank_picture = false;   // rawdanger-recomp: a skipped scene (PS2_SKIP_SCENE): the picture is black
 std::uint32_t video_bits() {
-    return (g_blank_picture ? 128u : 0u) | static_cast<std::uint32_t>(g_look) | (g_keys.integer_scale ? 8u : 0u) | (g_keys.smaa ? 16u : 0u) | (static_cast<std::uint32_t>(std::clamp(g_keys.sharpen, 0, 3)) << 5);
+    return (g_blank_picture ? 128u : 0u) | static_cast<std::uint32_t>(g_look) | (g_keys.integer_scale ? 8u : 0u) | (g_keys.smaa >= 1 && g_keys.smaa <= 5 ? 16u : 0u) | (static_cast<std::uint32_t>(std::clamp(g_keys.sharpen, 0, 3)) << 5);
 }
 bool g_look_forced = false;
+
+// v0.10.13: the inner resolution of a scale choice (auto: at least as tall as the screen), and supersampling's: twice the screen's
+// height, at most what the graphics hold (8x; Direct3D 12 less, gpu.cpp says so and holds it)
+int resolved_scale(int scale) {
+    if (scale >= 1 && scale <= 8) return scale;
+    SDL_DisplayMode mode;
+    return SDL_GetDesktopDisplayMode(0, &mode) == 0 && mode.h > 0 ? std::clamp((mode.h + 447) / 448, 1, 6) : 2;
+}
+int ssaa_scale() {
+    SDL_DisplayMode mode;
+    const int h = SDL_GetDesktopDisplayMode(0, &mode) == 0 && mode.h > 0 ? mode.h : 1080;
+    int use = std::clamp((2 * h + 447) / 448, 2, 8);
+    if (const unsigned most = ps2::max_internal_scale(); most >= 1 && use > static_cast<int>(most)) use = static_cast<int>(most);
+    return use;
+}
 
 // The title shows the speed; for a few seconds after F5, F8 or F9 a message is put in front of it.
 std::string g_speed_title = "ps2-native-recomp";
@@ -896,7 +911,7 @@ void load_keys() {
         quickmenu::set_skin(skin);
         g_skin_chosen = skin;
         ps2::set_reverb(g_keys.reverb != 0);
-        if (g_keys.smaa) ps2::set_smaa_quality(g_keys.smaa == 5 ? 8u : static_cast<unsigned>(g_keys.smaa));
+        if (g_keys.smaa >= 1 && g_keys.smaa <= 5) ps2::set_smaa_quality(g_keys.smaa == 5 ? 8u : static_cast<unsigned>(g_keys.smaa));
         send_key_prompts();
     }
     ps2::set_bar_opacity(static_cast<unsigned>(std::clamp(g_keys.black_bars, 0, 100)));
@@ -2409,8 +2424,8 @@ void native_option_rows() {
             return g_keys.field_of_view <= 0 ? std::to_string(game) + "\xC2\xB0 (PS2)" : std::to_string(g_keys.field_of_view) + "\xC2\xB0";
         }, command(Command::field_of_view));
     spin("Anti-aliasing", "Smooth edges", [] {
-            static const char *const kAa[] = {"OFF", "EDGES", "SMAA LOW", "SMAA MEDIUM", "SMAA HIGH", "SMAA ULTRA", "FXAA"};
-            return std::string(kAa[std::clamp(g_keys.smaa ? 1 + g_keys.smaa : (g_look & 1) ? 1 : 0, 0, 6)]);
+            static const char *const kAa[] = {"OFF", "EDGES", "SMAA LOW", "SMAA MEDIUM", "SMAA HIGH", "SMAA ULTRA", "FXAA", "SUPERSAMPLING"};
+            return std::string(kAa[std::clamp(g_keys.smaa ? 1 + g_keys.smaa : (g_look & 1) ? 1 : 0, 0, 7)]);
         }, command(Command::antialias));
     spin("Sharpen", "Contrast-adaptive sharpening", [] {
             static const char *const kLevels[] = {"OFF", "LOW", "MEDIUM", "HIGH"};
@@ -2530,18 +2545,29 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     }
     case Command::antialias: {
-        // off -> smooth edges (the edge blend of the looks) -> SMAA low, medium, high, ultra -> FXAA (on the picture) -> off; at once
+        // off -> smooth edges (the edge blend of the looks) -> SMAA low, medium, high, ultra -> FXAA (on the picture) -> supersampling
+        // -> off; at once
         int aa = g_keys.smaa ? 1 + g_keys.smaa : (g_look & 1) ? 1 : 0;
-        aa = (aa + step + 7) % 7;
+        const bool was_ssaa = g_keys.smaa == 6;
+        aa = (aa + step + 8) % 8;
         g_look = (g_look & ~1) | (aa == 1 ? 1 : 0);
         g_keys.look = g_look;
         g_keys.smaa = aa >= 2 ? aa - 1 : 0;
-        if (g_keys.smaa) ps2::set_smaa_quality(g_keys.smaa == 5 ? 8u : static_cast<unsigned>(g_keys.smaa));
+        if (g_keys.smaa >= 1 && g_keys.smaa <= 5) ps2::set_smaa_quality(g_keys.smaa == 5 ? 8u : static_cast<unsigned>(g_keys.smaa));
         ps2::set_video_options(video_bits());
         if (!g_look_forced) rewrite_keys_file([](const std::string &t) { return keymap::with_look(t, g_look); }, "look");
         rewrite_keys_file([](const std::string &t) { return keymap::with_smaa(t, g_keys.smaa); }, "smaa");
-        static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA"};
-        set_notice(std::string("Anti-aliasing: ") + kAa[aa]);
+        static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA", "supersampling"};
+        std::string extra;
+        if ((g_keys.smaa == 6) != was_ssaa && !g_scale_locked) {
+            // v0.10.13: supersampling draws the game at twice the screen's height (or the most the graphics hold) and the window
+            // reduces it, every screen pixel the average of the ones it covers: the edges smooth on every picture, dark ones too
+            const int use = g_keys.smaa == 6 ? ssaa_scale() : resolved_scale(g_keys.scale);
+            ps2::set_internal_scale(static_cast<unsigned>(use));
+            extra = "  (inner resolution " + std::to_string(640 * use) + " x " + std::to_string(448 * use) + ")";
+            std::fprintf(stderr, "[menu] anti-aliasing %s: resolution %dx\n", kAa[aa], use);
+        }
+        set_notice(std::string("Anti-aliasing: ") + kAa[aa] + extra);
         break;
     }
     case Command::window_size: {
@@ -4112,7 +4138,12 @@ bool open_window(bool fullscreen) {
     // The inner resolution: PS2_SCALE when it is set, else the 'scale' line of keys.ini (the quick menu writes it), else 1. It is read
     // when the graphics start (run_window, after this), so setting it here is in time.
     g_scale_locked = !ps2::os::env("PS2_SCALE").empty();
-    if (!g_scale_locked && g_keys.scale == keymap::kScaleAuto) {
+    if (!g_scale_locked && g_keys.smaa == 6) {
+        // v0.10.13: supersampling (keys.ini smaa = ssaa): the inner resolution twice the screen's height, reduced by the window
+        const int use = ssaa_scale();
+        ps2::os::set_env("PS2_SCALE", std::to_string(use));
+        std::fprintf(stderr, "[video] resolution %dx for supersampling (smaa = ssaa)\n", use);
+    } else if (!g_scale_locked && g_keys.scale == keymap::kScaleAuto) {
         // auto: the inner resolution whose picture is at least as tall as the screen (so the window shows it reduced, never
         // enlarged: no filter is needed), at most 4x
         SDL_DisplayMode mode;

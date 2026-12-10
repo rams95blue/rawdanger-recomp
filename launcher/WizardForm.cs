@@ -458,25 +458,31 @@ namespace RawDangerLauncher
         // game runs). The PS2 game moves and draws its world 20 times a second; the European release's program and overlays, compiled
         // for 30, give every constant that holds the frame rate (docs/FRAMERATE.md), so 30 or 60 frames a second keep the game's pace.
         // Built in: a change makes the disc and the program again.
+        // v0.10.13: 60 is the frame rate (the game's world moves 60 times a second at its own speed); 20 and 30 sit behind Advanced
         void StepsPicker(Panel parent, int x, int y)
         {
             parent.Controls.Add(MakeLabel(Lang.L("Frame rate", "フレームレート"), x, y + 6, 110, 22, new Font(Lang.UiFont, 9.5f, FontStyle.Bold), Text1));
-            string[] value = { "20", "30", "60" };
-            string[] names = { Lang.L("20 FPS (PS2)", "20 FPS（PS2）"), Lang.L("30 FPS", "30 FPS"), Lang.L("60 FPS", "60 FPS") };
+            string[] value = { "60", "30", "20" };
+            string[] names = { Lang.L("60 FPS", "60 FPS"), Lang.L("30 FPS", "30 FPS"), Lang.L("20 FPS (PS2)", "20 FPS（PS2）") };
             Button[] b = new Button[3];
+            Button advanced = null;
             Label note = MakeLabel("", x + 494, y - 2, 346, 40, new Font(Lang.UiFont, 8.5f), Dim);
             parent.Controls.Add(note);
             Action view = delegate
             {
-                for (int i = 0; i < 3; i++) Pick(b[i], settings.Steps == value[i]);
+                bool adv = settings.StepsAdvanced == "1";
+                for (int i = 0; i < 3; i++) { Pick(b[i], settings.Steps == value[i]); b[i].Visible = i == 0 || adv; }
+                advanced.Left = x + 120 + (adv ? 3 : 1) * 124;
+                advanced.Text = adv ? Lang.L("Simple", "標準に戻す") : Lang.L("Advanced...", "詳細...");
+                note.Left = x + (adv ? 618 : 370); note.Width = adv ? 222 : 470; note.Height = 44;
                 note.Text = settings.Steps == "20"
-                    ? Lang.L("The game as on the PS2: its world moves and is drawn 20 times a second. 30 and 60 are smoother at the same speed (experimental).",
-                             "PS2と同じ：毎秒20回動いて描かれます。30と60は同じ速さでより滑らか（試験的）。")
+                    ? Lang.L("The game as on the PS2: its world moves and is drawn 20 times a second. A change builds again.",
+                             "PS2と同じ：毎秒20回動いて描かれます。変更すると再ビルドします。")
                     : settings.Steps == "30"
-                    ? Lang.L("30 times a second, at the game's own speed (the European release's timings). Experimental; a change builds again.",
-                             "毎秒30回、ゲーム本来の速さで（欧州版のタイミング）。試験的。変更すると再ビルドします。")
-                    : Lang.L("60 times a second, needs a fast PC. Experimental: some scenes still run fast (v0.10.3). A change builds again.",
-                             "毎秒60回、高速なPCが必要。試験的：一部の場面がまだ速く進みます。変更すると再ビルドします。");
+                    ? Lang.L("30 times a second, at the game's own speed (the European release's timings). A change builds again.",
+                             "毎秒30回、ゲーム本来の速さで（欧州版のタイミング）。変更すると再ビルドします。")
+                    : Lang.L("60 times a second at the game's own speed: animations, camera and menus. Frame generation goes above 60.",
+                             "ゲーム本来の速さで毎秒60回：アニメ、カメラ、メニュー。60以上はフレーム生成で。");
             };
             for (int i = 0; i < 3; i++)
             {
@@ -488,6 +494,15 @@ namespace RawDangerLauncher
                     if (modernPane != null && modernPane.Visible) FillModern();
                 });
             }
+            advanced = MakeButton(parent, "", x + 120 + 124, y, 118, 30, false, delegate
+            {
+                bool adv = settings.StepsAdvanced == "1";
+                settings.StepsAdvanced = adv ? "0" : "1";
+                if (adv) settings.Steps = "60";   // back to the simple choice: 60
+                settings.Save();
+                view();
+                if (modernPane != null && modernPane.Visible) FillModern();
+            });
             view();
         }
 
@@ -680,6 +695,39 @@ namespace RawDangerLauncher
             DiscInfo plus = Enhanced.Make(discs, settings);
             if (plus != null) discs.Add(plus);
             FillDiscList();
+            RemakeJapanesePictures();
+        }
+
+        // v0.10.13: the Japanese pictures inside the maps (the Enhanced Edition's Japanese faces) made before this version held
+        // 220 pictures the Japanese release keeps in the GS's 32-bit layout, shown as noise (clothes, faces, signs), and the
+        // menus' pictures (Japanese tabs over each other, letters as boxes): made again from the two discs in the background,
+        // a few seconds, no new build (the list also covers the disc's own textures of an older build)
+        void RemakeJapanesePictures()
+        {
+            DiscInfo us = null, jp = Enhanced.Japanese(discs);
+            foreach (DiscInfo d in discs) if (d.Error == "" && !d.Modified && d.GameName.StartsWith("RawDanger-US", StringComparison.OrdinalIgnoreCase)) { us = d; break; }
+            string dir = Path.Combine(Games.Folder(settings, Enhanced.Name), "prompts");
+            if (us == null || jp == null || !File.Exists(Path.Combine(dir, "jp_index.tsv")) || File.Exists(Path.Combine(dir, "jp_index.v3"))) return;
+            string python = Path.Combine(Path.Combine(Path.Combine(Path.Combine(settings.PnrDir, "tools"), "portable"), "python"), "python.exe");
+            if (!File.Exists(python)) python = "python";
+            string tool = Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_jp_overrides.py");
+            string args = "-I \"" + tool + "\" make --us \"" + us.ImagePath + "\" --jp \"" + jp.ImagePath + "\" --out \"" + dir + "\"";
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    ProcessStartInfo p = new ProcessStartInfo(python, args);
+                    p.UseShellExecute = false; p.CreateNoWindow = true;
+                    p.RedirectStandardOutput = true; p.RedirectStandardError = true;
+                    using (Process run = Process.Start(p))
+                    {
+                        string output = run.StandardOutput.ReadToEnd() + run.StandardError.ReadToEnd();
+                        run.WaitForExit();
+                        Program.Trace("japanese pictures made again: " + output.Trim() + " (exit " + run.ExitCode + ")");
+                    }
+                }
+                catch (Exception e) { Program.Trace("japanese pictures: not made again: " + e.Message); }
+            });
         }
 
         // Disc images under a folder (not in the engine's own folders, which hold the built games and their disc copies)
