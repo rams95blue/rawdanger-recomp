@@ -139,6 +139,14 @@ void set_free_camera(bool on);
 // rawdanger-recomp: the hero's head turns toward where the camera looks (PS2_HEAD_FOLLOW, system.cpp; keys.ini head_follow, on)
 bool head_follow_available();
 void set_head_follow(bool on);
+// rawdanger-recomp v0.10.15: Japanese subtitles (PS2_SUBTITLES_CALL, system.cpp; the window draws them, host/subtitles_jp.cpp).
+// True when the game has the call; has_line says whether a Japanese text exists for a line's name; subtitle_now is the line
+// to draw now ("" none)
+bool subtitles_available();
+void set_subtitles_japanese(bool on, bool (*has_line)(const std::string &));
+std::string subtitle_now();
+void set_subtitle_log(bool on);   // Settings > Debug: each line handed to a text box in the log ([subtitles]; PS2_SUBTITLES_LOG=1)
+bool subtitle_log();
 void set_head_test(float radians);   // debug: a fixed turn of the head (0: follows the camera)
 // rawdanger-recomp (v0.9.7): the hero's animation livelier: smoothing of snaps, breathing, a hunch when wet, shivering, a lean
 // into turns (system.cpp; keys.ini anim_layers, on; needs [Head follows camera]'s call)

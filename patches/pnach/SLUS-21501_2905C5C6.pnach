@@ -94,6 +94,11 @@ description=The hero's head turns toward where the camera looks (rawdanger-recom
 // 0x00323EA4: jal 0x00323FB0 (build a bone's world matrix; a0 = the bone, set in the delay slot) -> jal 0x0FF00328 (the engine's host call 202, which calls 0x323FB0 itself)
 patch=1,EE,00323EA4,word,0FFC00CA
 
+[Japanese subtitles]
+description=The voiced lines' subtitles in Japanese (rawdanger-recomp v0.10.15). A message window hands its line to the text box with one call (0x1D2A0C, in the window's typing step 0x1D2740). This word makes that call a call to the engine, which calls the text box itself: with Japanese chosen (Settings > Sound > Subtitles, keys.ini subtitles; English by default) and a Japanese text known for the line (subtitles_jp.bin, made by rd_subtitles.py from the US and the Japanese discs), the box gets the English line as spaces, so its size and the timing stay the game's, and the engine draws the Japanese line, in the Japanese disc's own font, over the same place. Built in (code; RawDangerPC.exe sets PS2_SUBTITLES_CALL, and PS2_SUBTITLES_JP when the Japanese disc was given).
+// 0x001D2A0C: jal 0x00197C30 (hand the line to the text box; a0 = the box, set in the delay slot) -> jal 0x0FF00330 (the engine's host call 204, which calls 0x197C30 itself)
+patch=1,EE,001D2A0C,word,0FFC00CC
+
 [Free camera tilt]
 description=The camera can look much further up and down (rawdanger-recomp v0.8.6). The game aims its follow camera at the player plus a height offset (camera +0x3B8, which the mouse and the right stick change) and stops that aim from going higher than 0.4 above the player, so the camera could hardly look up. This moves that stop to 12, in the four camera modes that have it; the mouse's up / down range is widened with it (RawDangerPC.exe). Switch it in the game (F1 -> Game options) or in RawDangerPC.exe.
 // recomp: live switch 00007F08

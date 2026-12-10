@@ -23,6 +23,7 @@ L	Wet look
 L	Lens rain
 L	Master volume
 L	Reverb
+L	Subtitles
 L	Mouse look
 L	Camera up/down
 L	Fixed cameras
@@ -67,7 +68,7 @@ V	2880 x 2160
 V	FULL SCREEN
 V	CUSTOM
 V	HAZARD
-V	JAPANESE
+B	JAPANESE
 V	GAME
 V	RAW
 V	SOFT
@@ -128,6 +129,8 @@ V	80 %
 V	90 %
 B	ORBIT
 B	PS2
+# v0.10.15: Subtitles (Sound)
+B	ENGLISH
 # v0.10.4: the field of view in degrees across (was per cent of the game's)
 V	45°
 V	50°

@@ -136,6 +136,7 @@ ROOT.FAT); if it does, they are candidates for the Enhanced Edition.
 | v0.10.2 changes | ✅ | **Game speed 20 / 30 / 60 for the Enhanced Edition** (experimental, docs/FRAMERATE.md): the code overlays' 218 frame-rate constants from the European ones, written into the disc (rd_hybrid.py --steps), with the program's (patches/framerate); 60 with the EE overclocked. The tutorial's start checked at 30 (same timing as at 20). The head turn and the wet look ease by time (engine patch 0046) |
 | v0.10.3 changes | ✅ | Reported: **AO** after the game's colour filter (it came out two or three times as dark under it: black halos), closer occluders only, gentler, 9x cheaper at 3x resolution; **the Options list's values** (Resolution, Upscale filter...) drawn by the window in the game's font; **cutscene bars** hidden while they slide in and out too; **Frame rate** named in FPS, with the measured steps in Settings > Debug > Stats and the log; **Skip opening movie** (a switch, off by default, F1 -> Recomp options); **Pause in background** off by default; the launcher no longer freezes while PLAY prepares the game; F9 reports copied to logs\reports |
 | **Pending (v0.10.3)** | ⏳ | See the list below |
+| v0.10.15 changes | ✅ | **Japanese subtitles**: Settings > Sound > *Subtitles: English / Japanese* (also a row of the game's own Options list, keys.ini `subtitles`): the voiced lines' subtitles in Japanese, in the Japanese disc's own 24-pixel font, where the game writes its English ones; the game's box and timing stay as they are (the English is handed to it as spaces). 3,646 of the 3,700 voiced lines paired by their voice name (tools/rd_subtitles.py, made with the Enhanced Edition; a plain US build uses it too). Nothing else changes language. Settings > Debug: a test line, each line in the log. The Options list's words packed tighter (it was full: room for the new row) and the field of view's degree sign drawn (it showed as "?"). Engine patch 0058 |
 | v0.10.14 changes | ✅ | **One at a time**: one launcher window and one game window (a second start brings the open one to the front; Play says a game is open). **Hardened**: keys.ini, recomp.ini and the achievements' off list written whole and then put in place, so a crash while saving never leaves half a file. launcher\\art kept whole in the repository and the releases. Engine patch 0057 |
 | v0.10.13 changes | ✅ | **Japanese textures**: 258 of the Japanese pictures (38 in TEX\\, 220 in the maps) are 8-bit pictures the Japanese release keeps in the GS's 32-bit layout; copied under the US headers they showed as noise (the striped NPC face, clothes, food, a hydrant) and, on the disc, stayed after a restart. Both rd_hybrid.py and rd_jp_overrides.py now put them back in rows; an older disc is covered by the override list (made again by the launcher in the background). The Japanese pictures no longer reach the menus and other screens (the in-game menu's tabs over each other, its letters as boxes, a broken backdrop). **Fixed cameras OFF** works where the camera was already fixed (it only switched during a camera blend). **Supersampling** in the anti-aliasing list. **60 FPS by default** in the launcher (30 and 20 under Advanced). README brought up to date; the old pipeline moved to docs/PS2RECOMP_PIPELINE.md. Engine patch 0056 |
 | Still open after v0.7.4 | ✅ | All three done: direct mouse look (v0.7.9), the debug menus' text (v0.7.8), saves without the memory card (v0.7.8) |
@@ -154,13 +155,13 @@ Code patches go into `patches\pnach\SLUS-21501_2905C5C6.pnach` as named sections
 compiled in at build time (the native engine ignores runtime writes to code). Each one is verified on a headless build
 of the same engine: boot or a save state, frames captured every N frames, compared with the unpatched build.
 
-## Pending (as of v0.10.14)
+## Pending (as of v0.10.15)
 
 Bugs reported and still open, first: **a crash at f9147 in scene 21** after the in-game menu, on the 60 steps build (the game
 returned to 0x3DFD3192, a float: a return address written over; v0.10.13 prints the stack when it happens, so the next report
 shows whose); **a crash after loading a map from the debug select** (22a; not seen in v0.10.13: three maps of AREA 01 loaded from it, 1,000 frames each, no stop: an F9 recording of the map that stops would show it); **black spots on the ground in the rain** (22b);
 **slow scene loads** (15); **the hero's voice switching at once** (6); **specks under the Japanese title** (3, likely gone with the Japanese pictures list fixed). Asked for and not
-done yet: **Japanese text** (4: the game's texts and the PC menus), more speed.
+done yet: more speed. **Japanese text** (4): the subtitles are done (v0.10.15); the rest is not wanted for now.
 
 Asked for and not done yet, roughly by size:
 
@@ -170,7 +171,8 @@ Asked for and not done yet, roughly by size:
    held 3 pictures of TITLE\\ (the swapped key of the US title's pictures, some in the 32-bit layout, so noise); v0.10.13 leaves the
    title and the menus out of it, and the title with the Japanese logo and no list shows no speck (30 frames, nothing moves above
    the menu). Before: one or two tiny specks that drift down past the copyright lines, only with the Japanese logo picture and not the lens rain (they are not in the picture itself: something the US program draws picks them from the Japanese one).
-4. **Japanese text** for the menus and subtitles (an option, like the voices). Asked again with v0.10.12, for the game's texts and the
+4. **Japanese text** for the menus and subtitles (an option, like the voices). **Subtitles done in v0.10.15** (asked: "I just want
+   the subtitles to change to Japanese via user input, nothing else"): the rest below stays a survey. Asked again with v0.10.12, for the game's texts and the
    PC menus (F1, launcher). What it takes (v0.10.13 survey): the launcher is in Japanese already (its 日本語 button). The game's
    texts are in four places: the program's own (documents, items, menus: a table of pointers in the US program), the maps'
    scripts (131 map files differ in size between the releases: their text is inside the map data, with the Japanese-only open

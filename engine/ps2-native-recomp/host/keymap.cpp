@@ -165,6 +165,7 @@ std::string with_mouse_look(const std::string &file_text, int on) { return with_
 std::string with_free_camera(const std::string &file_text, int on) { return with_line(file_text, "freecamera", std::string("free_camera = ") + (on ? "on" : "off")); }
 std::string with_anim_layers(const std::string &file_text, int on) { return with_line(file_text, "animlayers", std::string("anim_layers = ") + (on ? "on" : "off")); }
 std::string with_wet_look(const std::string &file_text, int on) { return with_line(file_text, "wetlook", std::string("wet_look = ") + (on ? "on" : "off")); }
+std::string with_subtitles(const std::string &file_text, int japanese) { return with_line(file_text, "subtitles", std::string("subtitles = ") + (japanese ? "japanese" : "english")); }
 std::string with_head_follow(const std::string &file_text, int on) { return with_line(file_text, "headfollow", std::string("head_follow = ") + (on ? "on" : "off")); }
 std::string with_camera_orbit(const std::string &file_text, int on) { return with_line(file_text, "cameraorbit", std::string("camera_orbit = ") + (on ? "on" : "off")); }
 std::string with_mouse_speed(const std::string &file_text, double speed) {
@@ -463,6 +464,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             if (v == "on" || v == "1") config.wet_look = 1;
             else if (v == "off" || v == "0") config.wet_look = 0;
             else bad("wet_look is on or off, ignored");
+            continue;
+        }
+        if (name == "subtitles") {
+            const std::string v = squash(value);
+            if (v == "japanese" || v == "jp" || v == "ja") config.subtitles_jp = 1;
+            else if (v == "english" || v == "en") config.subtitles_jp = 0;
+            else bad("subtitles is english or japanese, ignored");
             continue;
         }
         if (name == "headfollow") {

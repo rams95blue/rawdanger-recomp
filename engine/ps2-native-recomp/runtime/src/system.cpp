@@ -1994,6 +1994,123 @@ bool wet_show() { return g_wet_show.load(); }
 bool head_follow_available() {
     return g_head.set && ld32(g_head.at) == (0x0C000000u | (((kHostCallBase + 4u * g_head.call) >> 2) & 0x03FFFFFFu));
 }
+// rawdanger-recomp v0.10.15: Japanese subtitles (host/subtitles_jp.cpp draws them). A message window of Raw Danger hands its line
+// to the text box with one call (0x1D2A0C: jal 0x197C30, a0 = the box, a1 = the speaker, a2 = the text, a3 = its style; the
+// window is s1). PS2_SUBTITLES_CALL="CALL,AT,ORIGINAL,WINDOWS,BLANKS" (hex; the pnach section [Japanese subtitles] puts the call
+// in) makes it a host call: with Japanese chosen and a Japanese text known for the line's name, the box gets the English text as
+// spaces (the same lines and lengths, so the game's timing and box stay as they are) and the window drawing lays the Japanese
+// line over it. The box keeps the text's address (a list of 16, 0x194DB0), so the blanks go in 16 places of 256 bytes in memory
+// the game leaves alone (BLANKS, below its program; the longest line is 93 letters). The windows: a list from WINDOWS, +4 the
+// next; +0x6C the line shown (0-31; moved on when it ends, 0x1D21AC), +0x74 how many are waiting, +0x78 the lines (0x58 bytes
+// each: +4 the message record: +4 its text, +8 its voice's name).
+namespace {
+struct SubtitleSetup { bool set = false; std::uint32_t call = 0, at = 0, original = 0, windows = 0, blanks = 0; };
+constexpr std::uint32_t kBlankSlots = 16, kBlankSize = 256;
+std::uint32_t g_sub_next = 0;
+SubtitleSetup g_sub;
+std::atomic<bool> g_sub_on{false};
+std::mutex g_sub_mutex;
+std::string g_sub_name;            // the line now in a box with its English blanked ("" none)
+std::uint32_t g_sub_window = 0, g_sub_record = 0;
+bool (*g_sub_has)(const std::string &) = nullptr;
+std::atomic<std::uint64_t> g_sub_changes{0};
+std::atomic<bool> g_sub_log{std::getenv("PS2_SUBTITLES_LOG") != nullptr};   // Settings > Debug: each line in the log
+
+std::string guest_string(std::uint32_t a, std::size_t most) {
+    std::string out;
+    for (std::size_t i = 0; i < most; ++i) {
+        const char ch = static_cast<char>(ld8(a + static_cast<std::uint32_t>(i)));
+        if (!ch) break;
+        out.push_back(ch);
+    }
+    return out;
+}
+
+void subtitle_call(Cpu &c) {
+    const std::uint32_t back = c.r[31].w[0];
+    const std::uint32_t window = c.r[17].w[0], text = c.r[6].w[0];
+    std::string name;
+    std::uint32_t record = 0;
+    if (window >= 0x100000u && window < 0x2000000u) {
+        const std::uint32_t line = ld32(window + 0x6C);
+        if (line < 32) {
+            record = ld32(window + 0x78 + line * 0x58 + 4);
+            if (record >= 0x100000u && record < 0x2000000u && ld32(record + 4) == text) {
+                const std::uint32_t n = ld32(record + 8);
+                if (n >= 0x100000u && n < 0x2000000u) name = guest_string(n, 40);
+            }
+        }
+    }
+    const std::string english = name.empty() ? std::string() : guest_string(text, kBlankSize);
+    const bool japanese = g_sub_on.load(std::memory_order_relaxed) && !name.empty() && english.size() < kBlankSize && g_sub_has && g_sub_has(name);
+    {
+        std::lock_guard<std::mutex> lock(g_sub_mutex);
+        g_sub_name = japanese ? name : std::string();
+        g_sub_window = window;
+        g_sub_record = record;
+    }
+    g_sub_changes.fetch_add(1, std::memory_order_relaxed);
+    if (g_sub_log.load(std::memory_order_relaxed)) {
+        // once per line (the call comes each step while the line is typed)
+        static std::uint32_t last_record = 0, last_window = 0;
+        if (record != last_record || window != last_window)
+            std::fprintf(stderr, "[subtitles] window %08X line %s (%zu letters): %s\n", window, name.empty() ? "(no name)" : name.c_str(), english.size(),
+                         japanese ? "Japanese" : (name.empty() ? "English (no voice name)" : g_sub_on.load() ? "English (no Japanese text for it)" : "English"));
+        last_record = record, last_window = window;
+    }
+    if (!japanese) {
+        call(c, g_sub.original, 1);
+        c.r[31].sd[0] = static_cast<std::int32_t>(back);
+        return;
+    }
+    // the English text as spaces, its line breaks kept (the next of the 16 places: the box's list holds no more)
+    const std::uint32_t blank = g_sub.blanks + (g_sub_next++ % kBlankSlots) * kBlankSize;
+    for (std::size_t i = 0; i < english.size(); ++i) st8(blank + static_cast<std::uint32_t>(i), english[i] == '\n' ? '\n' : ' ');
+    st8(blank + static_cast<std::uint32_t>(english.size()), 0);
+    c.r[6].sd[0] = static_cast<std::int32_t>(blank);
+    call(c, g_sub.original, 1);
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+}
+struct SubtitleCallSetup {
+    SubtitleCallSetup() {
+        const char *v = std::getenv("PS2_SUBTITLES_CALL");
+        if (!v || !*v) return;
+        unsigned long n = 0, at = 0, original = 0, windows = 0, blanks = 0;
+        if (std::sscanf(v, "%lx,%lx,%lx,%lx,%lx", &n, &at, &original, &windows, &blanks) != 5 || n >= kHostCalls || !blanks ||
+            blanks + kBlankSlots * kBlankSize > 0x2000000u)
+            return;
+        g_sub = {true, static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(original), static_cast<std::uint32_t>(windows),
+                 static_cast<std::uint32_t>(blanks)};
+        register_host_call(g_sub.call, &subtitle_call);
+    }
+};
+SubtitleCallSetup g_sub_setup;
+}  // namespace
+
+void set_subtitle_log(bool on) { g_sub_log = on; }
+bool subtitle_log() { return g_sub_log.load(); }
+bool subtitles_available() {
+    return g_sub.set && ld32(g_sub.at) == (0x0C000000u | (((kHostCallBase + 4u * g_sub.call) >> 2) & 0x03FFFFFFu));
+}
+void set_subtitles_japanese(bool on, bool (*has_line)(const std::string &)) {
+    g_sub_has = has_line;
+    g_sub_on = on;
+}
+// the line whose Japanese text is to be drawn now ("" none): it stays while its window still shows that record
+std::string subtitle_now() {
+    std::lock_guard<std::mutex> lock(g_sub_mutex);
+    if (g_sub_name.empty() || !g_sub_on.load(std::memory_order_relaxed)) return {};
+    const std::uint32_t w = g_sub_window;
+    if (w < 0x100000u || w >= 0x2000000u || static_cast<std::int32_t>(ld32(w + 0x74)) <= 0) return {};
+    const std::uint32_t line = ld32(w + 0x6C);
+    if (line >= 32 || ld32(w + 0x78 + line * 0x58 + 4) != g_sub_record) return {};
+    // the window must still be in the game's list (a closed one is taken out)
+    bool listed = false;
+    for (std::uint32_t at = ld32(g_sub.windows), guard = 0; at >= 0x100000u && at < 0x2000000u && guard < 64; at = ld32(at + 4), ++guard)
+        if (at == w) { listed = true; break; }
+    return listed ? g_sub_name : std::string();
+}
+
 namespace {
 bool head_call_in_place() { return head_follow_available(); }
 }  // namespace

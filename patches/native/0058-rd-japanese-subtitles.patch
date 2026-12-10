@@ -1,0 +1,722 @@
+From: rams95blue <113950769+rams95blue@users.noreply.github.com>
+Subject: [PATCH] rd: Japanese subtitles over the English game (v0.10.15)
+
+---
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 880146b..54faabc 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -561,7 +561,7 @@ if(PS2_GENERATED)
+     endif()
+     find_package(SDL2 QUIET)
+     if(SDL2_FOUND AND NOT EMSCRIPTEN)
+-        target_sources(ps2run PRIVATE host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp host/recomp_options.cpp host/achievements.cpp host/perf_log.cpp host/lens_rain.cpp)
++        target_sources(ps2run PRIVATE host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp host/recomp_options.cpp host/achievements.cpp host/perf_log.cpp host/lens_rain.cpp host/subtitles_jp.cpp)
+         target_compile_definitions(ps2run PRIVATE PS2_WINDOW)
+         if(WIN32 AND PS2_WIN_STATIC AND TARGET SDL2::SDL2-static)
+             target_link_libraries(ps2run PRIVATE SDL2::SDL2-static)
+@@ -585,7 +585,7 @@ if(PS2_GENERATED)
+             set_target_properties(ps2run PROPERTIES WIN32_EXECUTABLE ON)
+         endif()
+         # the game controller path tested with SDL's virtual controllers, no game needed: ninja -C build/native-<game> ps2padtest
+-        add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp host/recomp_options.cpp host/achievements.cpp host/perf_log.cpp host/lens_rain.cpp)
++        add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp host/recomp_options.cpp host/achievements.cpp host/perf_log.cpp host/lens_rain.cpp host/subtitles_jp.cpp)
+         target_include_directories(ps2padtest PRIVATE runtime/src)
+         target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)
+     endif()
+diff --git a/host/keymap.cpp b/host/keymap.cpp
+index 9a53805..4aad123 100644
+--- a/host/keymap.cpp
++++ b/host/keymap.cpp
+@@ -165,6 +165,7 @@ std::string with_mouse_look(const std::string &file_text, int on) { return with_
+ std::string with_free_camera(const std::string &file_text, int on) { return with_line(file_text, "freecamera", std::string("free_camera = ") + (on ? "on" : "off")); }
+ std::string with_anim_layers(const std::string &file_text, int on) { return with_line(file_text, "animlayers", std::string("anim_layers = ") + (on ? "on" : "off")); }
+ std::string with_wet_look(const std::string &file_text, int on) { return with_line(file_text, "wetlook", std::string("wet_look = ") + (on ? "on" : "off")); }
++std::string with_subtitles(const std::string &file_text, int japanese) { return with_line(file_text, "subtitles", std::string("subtitles = ") + (japanese ? "japanese" : "english")); }
+ std::string with_head_follow(const std::string &file_text, int on) { return with_line(file_text, "headfollow", std::string("head_follow = ") + (on ? "on" : "off")); }
+ std::string with_camera_orbit(const std::string &file_text, int on) { return with_line(file_text, "cameraorbit", std::string("camera_orbit = ") + (on ? "on" : "off")); }
+ std::string with_mouse_speed(const std::string &file_text, double speed) {
+@@ -465,6 +466,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+             else bad("wet_look is on or off, ignored");
+             continue;
+         }
++        if (name == "subtitles") {
++            const std::string v = squash(value);
++            if (v == "japanese" || v == "jp" || v == "ja") config.subtitles_jp = 1;
++            else if (v == "english" || v == "en") config.subtitles_jp = 0;
++            else bad("subtitles is english or japanese, ignored");
++            continue;
++        }
+         if (name == "headfollow") {
+             const std::string v = squash(value);
+             if (v == "on" || v == "1") config.head_follow = 1;
+diff --git a/host/keymap.hpp b/host/keymap.hpp
+index a5bfa59..c35a3b9 100644
+--- a/host/keymap.hpp
++++ b/host/keymap.hpp
+@@ -58,6 +58,7 @@ struct Config {
+     int free_camera = 0;       // rawdanger-recomp: the follow camera also where the game has a fixed one (PS2_FREE_CAMERA); off by default
+     int anim_layers = 1;       // rawdanger-recomp: the hero breathes, hunches when wet, shivers, leans into turns; snaps smoothed
+     int wet_look = 1;          // rawdanger-recomp: the hero looks wet when the clothes are (PS2_HERO_WET, the GPU); 0 off
++    int subtitles_jp = 0;      // rawdanger-recomp v0.10.15: the voiced lines' subtitles in Japanese (PS2_SUBTITLES_JP; keys.ini subtitles)
+     int head_follow = 1;       // rawdanger-recomp: the hero's head turns toward where the camera looks (PS2_HEAD_FOLLOW); 0: as on the PS2
+     int camera_orbit = 1;      // rawdanger-recomp: up / down on the camera (stick or mouse) circles the hero (PS2_CAMERA_ORBIT); 0: the game's own
+     double look_speed = 1.0;   // rawdanger-recomp: how far the mouse look turns (0.2 to 4; 1.0 by default since v0.8.3)
+@@ -107,7 +108,8 @@ std::string with_mouse_look(const std::string &file_text, int on);
+ std::string with_camera_orbit(const std::string &file_text, int on);
+ std::string with_anim_layers(const std::string &file_text, int on);    // the 'anim_layers' line
+ std::string with_wet_look(const std::string &file_text, int on);    // the 'wet_look' line
+-std::string with_head_follow(const std::string &file_text, int on);    // the 'head_follow' line
++std::string with_head_follow(const std::string &file_text, int on);
++std::string with_subtitles(const std::string &file_text, int japanese);   // the 'subtitles' line (english / japanese)    // the 'head_follow' line
+ std::string with_free_camera(const std::string &file_text, int on);    // the 'free_camera' line  // the 'camera_orbit' line
+ std::string with_mouse_speed(const std::string &file_text, double speed);
+ std::string with_mouse_invert(const std::string &file_text, int invert);
+diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
+index 664c9d1..b22db92 100644
+--- a/host/quickmenu.cpp
++++ b/host/quickmenu.cpp
+@@ -122,8 +122,8 @@ constexpr Command kDisplay[] = {Command::scale, Command::frame_generation, Comma
+ constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "F11", "", "", "", "", "", "", "Esc"};
+ constexpr Command kPicture[] = {Command::field_of_view, Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::wet_look, Command::black_bars, Command::lens_rain, Command::back};
+ constexpr const char *kPictureKeys[] = {"", "F2", "", "", "", "", "", "", "", "", "", "Esc"};
+-constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::back};
+-constexpr const char *kSoundKeys[] = {"", "", "Esc"};
++constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::subtitles, Command::back};
++constexpr const char *kSoundKeys[] = {"", "", "", "Esc"};
+ constexpr Command kControls[] = {Command::change_keys, Command::keys_on_screen, Command::mouse_look, Command::camera_orbit, Command::free_camera, Command::head_follow, Command::anim_layers, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::key_prompts, Command::back};
+ constexpr const char *kControlsKeys[] = {"", "F10", "", "", "", "", "", "", "", "", "", "Esc"};
+ struct TabList { const Command *commands; const char *const *keys; int n; };
+@@ -421,6 +421,9 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
+     }
+     case Command::black_bars: return "Cutscene black bars:  < " + (v.black_bars <= 0 ? std::string("removed") : std::to_string(v.black_bars) + " % opaque") + " >";
+     case Command::reverb: return std::string("Reverb (rooms, tunnels):  < ") + (v.reverb ? "on" : "off") + " >";
++    case Command::subtitles:
++        if (v.subtitles < 0) return "Subtitles: English (the Japanese ones are made with the Enhanced Edition)";
++        return std::string("Subtitles:  < ") + (v.subtitles ? "Japanese" : "English") + " >";
+     case Command::widescreen: return v.widescreen < 0 ? "Widescreen: not in this game" : std::string("Widescreen 16:9:  < ") + (v.widescreen ? "on" : "off") + " >";
+     case Command::field_of_view:
+         return std::string("Field of view:  < ") + (v.field_of_view <= 0 ? std::string("as on the PS2") : std::to_string(v.field_of_view) + " deg across") + " >";
+@@ -671,7 +674,7 @@ Command Menu::side() const {
+     const Command c = kTabLists[tab_].commands[selected_];
+     return c == Command::look || c == Command::scale || c == Command::graphics_api || c == Command::frame_generation || c == Command::fps_limit || c == Command::sharp_2d || c == Command::fullscreen || c == Command::widescreen || c == Command::pause_unfocused || c == Command::menu_game_runs ||
+                    c == Command::master_volume || c == Command::integer_scale || c == Command::lens_rain || c == Command::antialias || c == Command::menu_skin ||
+-                   c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
++                   c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
+                    c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view
+                ? c : Command::none;
+ }
+@@ -1030,7 +1033,7 @@ void Menu::draw_list(int window_width, int window_height, const Values &values,
+         const bool unusable = (commands[i] == Command::widescreen && values.widescreen < 0) || (commands[i] == Command::language && values.language_other.empty()) ||
+                               (commands[i] == Command::game_blur && values.game_blur < 0) || (commands[i] == Command::key_prompts && values.key_prompts < 0) ||
+                               (commands[i] == Command::mouse_look && values.mouse_look < 0) || (commands[i] == Command::camera_orbit && values.camera_orbit < 0) ||
+-                              (commands[i] == Command::free_camera && values.free_camera < 0) || (commands[i] == Command::head_follow && values.head_follow < 0) || (commands[i] == Command::anim_layers && values.anim_layers < 0);
++                              (commands[i] == Command::free_camera && values.free_camera < 0) || (commands[i] == Command::subtitles && values.subtitles < 0) || (commands[i] == Command::head_follow && values.head_follow < 0) || (commands[i] == Command::anim_layers && values.anim_layers < 0);
+         c.text((pad + bar_pad) * s, y + 3 * s, s, lines[i], lit ? (quit ? kText : kBarText) : unusable ? kDim : kText);
+         const std::string key = keys[i];
+         c.text(out.width - (pad + bar_pad) * s - static_cast<int>(key.size()) * 6 * s + s, y + 3 * s, s, key, lit ? (quit ? kText : kBarDim) : kDim);
+diff --git a/host/quickmenu.hpp b/host/quickmenu.hpp
+index d25fec0..da55dfc 100644
+--- a/host/quickmenu.hpp
++++ b/host/quickmenu.hpp
+@@ -54,6 +54,7 @@ enum class Command {
+     window_size,   // Settings > Display: the window's size (presets; windowed only)
+     game_blur,     // Settings > Picture: Original PS2 Post Processing Filter (the game's own glow, tint and haze)
+     reverb,        // Settings > Sound: the sound chip's reverb (echo of rooms and tunnels)
++    subtitles,     // Settings > Sound: the voiced lines' subtitles in English or Japanese (v0.10.15)
+     sharpen,       // Settings > Picture: contrast-adaptive sharpening (off / low / medium / high)
+     black_bars,    // Settings > Picture: the cutscenes' black bars shown or left out
+     key_prompts,   // Settings > Controls: the game's texts show the keys (key caps) or the PlayStation symbols
+@@ -106,6 +107,7 @@ struct Values {
+     std::string window_size;       // "1600 x 900", or "full screen"
+     int game_blur = -1;            // the game's post processing: -1 this build has no switch for it, 0 off, 1 on (as on the console)
+     bool reverb = true;
++    int subtitles = -1;            // -1: not in this game or no Japanese subtitles file, 0 English, 1 Japanese
+     int key_prompts = -1;
+     int black_bars = 100;
+     int sharpen = 0;
+diff --git a/host/subtitles_jp.cpp b/host/subtitles_jp.cpp
+new file mode 100644
+index 0000000..555961c
+--- /dev/null
++++ b/host/subtitles_jp.cpp
+@@ -0,0 +1,182 @@
++#include "subtitles_jp.hpp"
++
++#include "ps2/os.hpp"
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <unordered_map>
++
++namespace subtitles_jp {
++namespace {
++
++constexpr int kCell = 24;
++
++struct Glyph {
++    int advance = kCell;
++    std::array<std::uint8_t, kCell * kCell> alpha{};
++};
++
++std::unordered_map<std::uint32_t, Glyph> g_glyphs;
++std::unordered_map<std::string, std::string> g_lines;
++std::vector<std::string> g_names;   // the lines' names in order (Settings > Debug's test line)
++bool g_loaded = false;
++
++std::uint32_t u32(const std::vector<std::uint8_t> &d, std::size_t at) {
++    return d[at] | (d[at + 1] << 8) | (d[at + 2] << 16) | (static_cast<std::uint32_t>(d[at + 3]) << 24);
++}
++std::uint32_t u16(const std::vector<std::uint8_t> &d, std::size_t at) { return d[at] | (d[at + 1] << 8); }
++
++// the next code point of a UTF-8 string (a broken byte is taken as itself)
++std::uint32_t next_cp(const std::string &s, std::size_t &i) {
++    const auto b = [&](std::size_t k) { return static_cast<std::uint8_t>(s[k]); };
++    const std::uint8_t c = b(i);
++    if (c < 0x80) return ++i, c;
++    int n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
++    if (n == 0 || i + n >= s.size() + 0) {
++        ++i;
++        return c;
++    }
++    std::uint32_t cp = c & (0x3F >> n);
++    for (int k = 1; k <= n; ++k) cp = (cp << 6) | (b(i + k) & 0x3F);
++    i += n + 1;
++    return cp;
++}
++
++}  // namespace
++
++bool load(const std::string &path) {
++    g_loaded = false;
++    g_glyphs.clear();
++    g_lines.clear();
++    g_names.clear();
++    std::vector<std::uint8_t> d;
++    if (std::FILE *f = ps2::os::open(path, "rb")) {
++        std::uint8_t buf[65536];
++        std::size_t n;
++        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) d.insert(d.end(), buf, buf + n);
++        std::fclose(f);
++    }
++    if (d.size() < 16 || std::memcmp(d.data(), "RDSUBJP1", 8) != 0) {
++        if (!path.empty()) std::fprintf(stderr, "[subtitles] %s: not a Japanese subtitles file, the English ones stay\n", path.c_str());
++        return false;
++    }
++    std::size_t at = 8;
++    const std::uint32_t glyphs = u32(d, at);
++    at += 4;
++    for (std::uint32_t i = 0; i < glyphs && at + 5 + kCell * kCell <= d.size(); ++i) {
++        Glyph g;
++        const std::uint32_t cp = u32(d, at);
++        g.advance = d[at + 4];
++        std::memcpy(g.alpha.data(), &d[at + 5], g.alpha.size());
++        g_glyphs[cp] = g;
++        at += 5 + kCell * kCell;
++    }
++    if (at + 4 > d.size()) return false;
++    const std::uint32_t lines = u32(d, at);
++    at += 4;
++    for (std::uint32_t i = 0; i < lines && at + 2 <= d.size(); ++i) {
++        const std::uint32_t ln = u16(d, at);
++        if (at + 2 + ln + 2 > d.size()) break;
++        std::string name(reinterpret_cast<const char *>(&d[at + 2]), ln);
++        at += 2 + ln;
++        const std::uint32_t lt = u16(d, at);
++        if (at + 2 + lt > d.size()) break;
++        g_lines[name] = std::string(reinterpret_cast<const char *>(&d[at + 2]), lt);
++        at += 2 + lt;
++    }
++    for (const auto &kv : g_lines) g_names.push_back(kv.first);
++    std::sort(g_names.begin(), g_names.end());
++    g_loaded = !g_lines.empty();
++    std::fprintf(stderr, "[subtitles] Japanese subtitles: %zu lines, %zu letters (%s)\n", g_lines.size(), g_glyphs.size(), path.c_str());
++    return g_loaded;
++}
++
++bool loaded() { return g_loaded; }
++
++const std::string *line(const std::string &name) {
++    const auto it = g_lines.find(name);
++    return it == g_lines.end() ? nullptr : &it->second;
++}
++
++void render(const std::string &text, float s, std::vector<std::uint32_t> &rgba, int &width, int &height) {
++    s = std::max(0.5f, s);
++    // the rows and their widths in font pixels
++    std::vector<std::vector<std::uint32_t>> rows(1);
++    for (std::size_t i = 0; i < text.size();) {
++        const std::uint32_t cp = next_cp(text, i);
++        if (cp == '\n') rows.emplace_back();
++        else if (cp != '\r') rows.back().push_back(cp);
++    }
++    const auto adv = [](std::uint32_t cp) {
++        const auto it = g_glyphs.find(cp);
++        return it == g_glyphs.end() ? (cp < 0x80 ? 10 : kCell) : it->second.advance;
++    };
++    int wmax = 0;
++    for (const auto &r : rows) {
++        int w = 0;
++        for (std::uint32_t cp : r) w += adv(cp);
++        wmax = std::max(wmax, w);
++    }
++    const int line_h = kCell + 2, rim = 2;   // the rows 26 pixels apart, as the game's English ones; room for the rim around the letters
++    const int fw = wmax + 2 * rim, fh = static_cast<int>(rows.size()) * line_h + 2 * rim;
++    // the letters' coverage at the font's size, then a rim of the coverage spread by two pixels
++    std::vector<std::uint8_t> cover(static_cast<std::size_t>(fw) * fh, 0), edge(cover.size(), 0);
++    for (std::size_t r = 0; r < rows.size(); ++r) {
++        int x = rim;   // the rows start at the left, as the game's
++        const int y0 = rim + static_cast<int>(r) * line_h;
++        for (std::uint32_t cp : rows[r]) {
++            const auto it = g_glyphs.find(cp);
++            if (it != g_glyphs.end())
++                for (int gy = 0; gy < kCell; ++gy)
++                    for (int gx = 0; gx < kCell; ++gx) {
++                        const std::uint8_t a = it->second.alpha[gy * kCell + gx];
++                        if (!a || x + gx >= fw) continue;
++                        std::uint8_t &c = cover[static_cast<std::size_t>(y0 + gy) * fw + x + gx];
++                        c = std::max(c, a);
++                    }
++            x += adv(cp);
++        }
++    }
++    for (int y = 0; y < fh; ++y)
++        for (int x = 0; x < fw; ++x) {
++            std::uint8_t m = 0;
++            for (int dy = -rim; dy <= rim; ++dy)
++                for (int dx = -rim; dx <= rim; ++dx) {
++                    const int xx = x + dx, yy = y + dy;
++                    if (xx >= 0 && yy >= 0 && xx < fw && yy < fh) m = std::max(m, cover[static_cast<std::size_t>(yy) * fw + xx]);
++                }
++            edge[static_cast<std::size_t>(y) * fw + x] = m;
++        }
++    // enlarged to the picture's size (bilinear: the font's 2-bit edges stay soft)
++    width = std::max(1, static_cast<int>(std::lround(fw * s)));
++    height = std::max(1, static_cast<int>(std::lround(fh * s)));
++    rgba.assign(static_cast<std::size_t>(width) * height, 0u);
++    const auto at = [&](const std::vector<std::uint8_t> &m, float fx, float fy) {
++        const int x0 = static_cast<int>(std::floor(fx)), y0 = static_cast<int>(std::floor(fy));
++        const float tx = fx - x0, ty = fy - y0;
++        const auto px = [&](int x, int y) { return x < 0 || y < 0 || x >= fw || y >= fh ? 0.0f : static_cast<float>(m[static_cast<std::size_t>(y) * fw + x]); };
++        return (px(x0, y0) * (1 - tx) + px(x0 + 1, y0) * tx) * (1 - ty) + (px(x0, y0 + 1) * (1 - tx) + px(x0 + 1, y0 + 1) * tx) * ty;
++    };
++    for (int y = 0; y < height; ++y)
++        for (int x = 0; x < width; ++x) {
++            const float fx = (x + 0.5f) / s - 0.5f, fy = (y + 0.5f) / s - 0.5f;
++            const float c = at(cover, fx, fy), e = at(edge, fx, fy);
++            if (c < 1.0f && e < 1.0f) continue;
++            // white over a dark rim (the rim's alpha a little lower, as the game's soft shade)
++            const float a = std::max(c, e * 0.75f);
++            const unsigned A = static_cast<unsigned>(std::clamp(a, 0.0f, 255.0f));
++            const unsigned v = a > 0.0f ? static_cast<unsigned>(std::clamp(c * 255.0f / a, 0.0f, 255.0f)) : 0;
++            rgba[static_cast<std::size_t>(y) * width + x] = (A << 24) | (v << 16) | (v << 8) | v;
++        }
++}
++
++const std::string &name_at(std::size_t i) {
++    static const std::string none;
++    return i < g_names.size() ? g_names[i] : none;
++}
++std::size_t count() { return g_names.size(); }
++
++}  // namespace subtitles_jp
+diff --git a/host/subtitles_jp.hpp b/host/subtitles_jp.hpp
+new file mode 100644
+index 0000000..47bb31a
+--- /dev/null
++++ b/host/subtitles_jp.hpp
+@@ -0,0 +1,30 @@
++#pragma once
++// rawdanger-recomp v0.10.15: Japanese subtitles over the English game (F1 -> Settings -> Sound, "Subtitles").
++//
++// tools/rd_subtitles.py pairs every voiced line's English and Japanese text by the line's name (MES_aa_bb_cc_nnn_EVE ...) and
++// writes subtitles_jp.bin with the Japanese text and the glyphs it needs, taken from the Japanese disc's own font. The game's
++// message windows are left to the game; while Japanese is chosen, the window's English text is drawn as spaces (the game reads
++// it through a host call, see system.cpp subtitle_call) and the Japanese line is drawn over the same place by the window.
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace subtitles_jp {
++
++// subtitles_jp.bin (PS2_SUBTITLES_JP); false when it is missing or not one
++bool load(const std::string &path);
++bool loaded();
++
++// the Japanese text of a line, or nullptr
++const std::string *line(const std::string &name);
++
++// draws one line (UTF-8, '\n' breaks it, its rows from the left) at s times the font's 24 pixels (rows 26 apart, as the game's
++// English ones in its 448-line picture): white letters with a dark rim.
++// rgba is width x height, row by row (0xAABBGGRR)
++// the lines' names in order (Settings > Debug: a test line)
++const std::string &name_at(std::size_t i);
++std::size_t count();
++
++void render(const std::string &text, float s, std::vector<std::uint32_t> &rgba, int &width, int &height);
++
++}  // namespace subtitles_jp
+diff --git a/host/window.cpp b/host/window.cpp
+index bf1da7e..243f1c3 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -56,6 +56,7 @@
+ 
+ #include "keymap.hpp"
+ #include "quickmenu.hpp"
++#include "subtitles_jp.hpp"
+ #include "ps2/crash.hpp"
+ #include "ps2/cpu.hpp"
+ #include "ps2/generated.hpp"
+@@ -255,7 +256,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
+                       kFrameViewRow = static_cast<std::size_t>(-16), kFrameLogRow = static_cast<std::size_t>(-17), kSavePicturesRow = static_cast<std::size_t>(-18),
+                       kFrameObjectsRow = static_cast<std::size_t>(-19), kFrameObjectsListRow = static_cast<std::size_t>(-20),
+                       kFrameHudRow = static_cast<std::size_t>(-21),
+-                      kFrameFillRow = static_cast<std::size_t>(-22);
++                      kFrameFillRow = static_cast<std::size_t>(-22),
++                      // v0.10.15: the Japanese subtitles: a test line on screen, each line in the log
++                      kSubTestRow = static_cast<std::size_t>(-23), kSubLogRow = static_cast<std::size_t>(-24);
+ // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
+ // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
+ // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
+@@ -536,6 +539,50 @@ bool g_toast = false;
+ std::string g_toast_title;
+ Uint32 g_note_until = 0;
+ bool g_overlay_on = false;  // g_menu_picture is laid over the game's picture (the menu, or the note)
++// v0.10.15: the voiced line whose Japanese subtitle is laid over the game's picture now ("" none; ps2::subtitle_now)
++std::string g_sub_shown;
++std::size_t g_sub_test = 0;                                   // Settings > Debug: the test line shown (its number + 1; 0 none)
++std::chrono::steady_clock::time_point g_sub_test_until;
++bool sub_has_line(const std::string &name) { return subtitles_jp::line(name) != nullptr; }
++void apply_subtitles() { ps2::set_subtitles_japanese(g_keys.subtitles_jp != 0 && subtitles_jp::loaded(), &sub_has_line); }
++
++// the Japanese subtitle drawn where the game puts its subtitles (the game's picture in the window: its shape fitted), on top of
++// whatever else the overlay shows (the two pictures joined into one)
++void add_subtitle_picture(int w, int h, quickmenu::Picture &out) {
++    const std::string *text = g_sub_shown.empty() ? nullptr : subtitles_jp::line(g_sub_shown);
++    if (!text) return;
++    const float aspect = ps2::g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
++    const float vw = std::min(static_cast<float>(w), h * aspect), vh = vw / aspect;
++    const float ox = (w - vw) * 0.5f, oy = (h - vh) * 0.5f, ky = vh / 448.0f, kx = vw / 640.0f;
++    quickmenu::Picture sub;
++    subtitles_jp::render(*text, ky, sub.rgba, sub.width, sub.height);
++    if (sub.width <= 0 || sub.height <= 0) return;
++    // where the game writes its English ones in its 640 x 448 picture: rows from x 98 (the box 444 wide, in the middle), the
++    // first row's letters from y 378 (measured on the opening's two-row lines); a Japanese line wider than the box is centred
++    const float box_left = ox + 98.0f * kx, box_w = 444.0f * kx;
++    sub.x = static_cast<int>(sub.width <= box_w ? box_left - 2.0f * ky : ox + (vw - sub.width) * 0.5f);
++    sub.y = static_cast<int>(oy + 378.0f * ky - 2.0f * ky);
++    sub.y = std::min(sub.y, static_cast<int>(oy + vh) - sub.height);
++    if (out.width <= 0 || out.height <= 0 || out.rgba.empty()) {
++        out = std::move(sub);
++        return;
++    }
++    const int x0 = std::min(out.x, sub.x), y0 = std::min(out.y, sub.y);
++    const int x1 = std::max(out.x + out.width, sub.x + sub.width), y1 = std::max(out.y + out.height, sub.y + sub.height);
++    quickmenu::Picture both;
++    both.x = x0, both.y = y0, both.width = x1 - x0, both.height = y1 - y0;
++    both.rgba.assign(static_cast<std::size_t>(both.width) * both.height, 0u);
++    const auto put = [&](const quickmenu::Picture &p) {
++        for (int y = 0; y < p.height; ++y)
++            for (int x = 0; x < p.width; ++x) {
++                const std::uint32_t v = p.rgba[static_cast<std::size_t>(y) * p.width + x];
++                if (v >> 24) both.rgba[static_cast<std::size_t>(p.y - y0 + y) * both.width + (p.x - x0 + x)] = v;
++            }
++    };
++    put(sub);
++    put(out);   // the menu or the note over the subtitle where they meet
++    out = std::move(both);
++}
+ std::uint64_t g_script_extra = 0;  // the pad script's clock goes on while the menu is open (the game's frames stand still)
+ 
+ void refresh_title() {
+@@ -1312,6 +1359,7 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
+     ps2::set_camera_orbit(g_keys.camera_orbit != 0);
+     ps2::set_free_camera(g_keys.free_camera != 0);
+     ps2::set_head_follow(g_keys.head_follow != 0);
++    apply_subtitles();
+     ps2::set_wet_look_on(g_keys.wet_look != 0);
+     ps2::set_anim_layers(g_keys.anim_layers != 0);
+     if (g_force_vblanks > 0 && debug_steps().set) {
+@@ -1529,8 +1577,9 @@ extern std::vector<ValueText> g_value_text;
+ 
+ void menu_paint(bool show_again) {
+     if (show_again) g_menu_redraw = true;
+-    g_overlay_on = g_menu.is_open() || !g_note_text.empty() || g_native_hint || keys_on_screen_now() || g_stats_on || g_debug_menu_on.load(std::memory_order_relaxed) ||
+-                   !nopt::g_value_text.empty();
++    const bool base_on = g_menu.is_open() || !g_note_text.empty() || g_native_hint || keys_on_screen_now() || g_stats_on ||
++                         g_debug_menu_on.load(std::memory_order_relaxed) || !nopt::g_value_text.empty();
++    g_overlay_on = base_on || !g_sub_shown.empty();
+     if (!g_overlay_on) {
+ #ifdef PS2_GPU
+         if (g_gpu_present) ps2::gs::gpu::set_overlay(nullptr, 0, 0, 0, 0);
+@@ -1539,7 +1588,9 @@ void menu_paint(bool show_again) {
+     }
+     int w = 0, h = 0;
+     window_pixels(w, h);
+-    if (g_menu.is_open()) {
++    if (!base_on) {
++        g_menu_picture = {};
++    } else if (g_menu.is_open()) {
+         quickmenu::Values v;
+         v.look = keymap::look_name(g_look);
+         v.scale_now = g_scale_now;
+@@ -1592,6 +1643,7 @@ void menu_paint(bool show_again) {
+         }
+         if (const int blur = blur_section(); blur >= 0) v.game_blur = post_filter_on() ? 1 : 0;
+         v.reverb = ps2::reverb();
++        v.subtitles = ps2::subtitles_available() && subtitles_jp::loaded() ? g_keys.subtitles_jp : -1;
+         v.key_prompts = std::getenv("PS2_PROMPT_FONT_KEY") ? g_keys.key_prompts : -1;
+         v.black_bars = g_keys.black_bars;
+         v.sharpen = g_keys.sharpen;
+@@ -1685,6 +1737,11 @@ void menu_paint(bool show_again) {
+                     debug_row(kAnimGainRow, "Livelier hero: the layers' size", ps2::anim_gain() > 1.5f ? "<  x4 (to see them)  >" : "<  as made  >");
+                     debug_row(kHeadTestRow, "Head follows camera: a fixed turn", t == 0.0f ? "<  off  >" : "<  " + std::to_string(static_cast<int>(std::lround(t * 57.29578f))) + " deg  >");
+                 }
++                if (subtitles_jp::loaded()) {
++                    debug_row(kSubTestRow, "Subtitles: show a Japanese line for 6 s (each press the next)",
++                              g_sub_test ? subtitles_jp::name_at(g_sub_test - 1) : std::string("show"));
++                    debug_row(kSubLogRow, "Subtitles: each voiced line in the log", ps2::subtitle_log() ? "<  on  >" : "<  off >");
++                }
+                 if (debug_steps().set)
+                     debug_row(kStepsRow, "Game steps a second (a test: forces the pace, the game's timings stay)", g_force_vblanks == 0 ? "<  the build's  >" : "<  " + std::to_string(60 / g_force_vblanks) + "  >");
+                 if (debug_scenes().set) {
+@@ -1731,6 +1788,7 @@ void menu_paint(bool show_again) {
+     } else {
+         quickmenu::Menu::draw_note(w, h, g_note_text, g_menu_picture);
+     }
++    add_subtitle_picture(w, h, g_menu_picture);
+     const quickmenu::Picture &p = g_menu_picture;
+ #ifdef PS2_GPU
+     if (g_gpu_present) {
+@@ -2457,6 +2515,10 @@ void native_option_rows() {
+         const auto get = [] { return ps2::reverb() ? 0 : 1; };
+         pick("Reverb", "Echo of rooms and tunnels", {"ON", "OFF"}, get, toggle_to(Command::reverb, get));
+     }
++    if (ps2::subtitles_available() && subtitles_jp::loaded()) {
++        const auto get = [] { return g_keys.subtitles_jp ? 1 : 0; };
++        pick("Subtitles", "The voiced lines' text", {"ENGLISH", "JAPANESE"}, get, toggle_to(Command::subtitles, get));
++    }
+     // Controls
+     parse_mouse_look();
+     if (g_look_yaw.set) {
+@@ -2688,6 +2750,13 @@ void menu_command(quickmenu::Command c, int step) {
+         rewrite_keys_file([](const std::string &t) { return keymap::with_key_prompts(t, g_keys.key_prompts); }, "key pictures");
+         set_notice(g_keys.key_prompts ? "The game's texts show your keys" : "The game's texts show the PlayStation symbols");
+         break;
++    case Command::subtitles:
++        if (!ps2::subtitles_available() || !subtitles_jp::loaded()) break;
++        g_keys.subtitles_jp = g_keys.subtitles_jp ? 0 : 1;
++        apply_subtitles();
++        rewrite_keys_file([](const std::string &t) { return keymap::with_subtitles(t, g_keys.subtitles_jp); }, "subtitles");
++        set_notice(g_keys.subtitles_jp ? "Subtitles: Japanese (from the next line)" : "Subtitles: English");
++        break;
+     case Command::reverb:
+         g_keys.reverb = ps2::reverb() ? 0 : 1;
+         ps2::set_reverb(g_keys.reverb != 0);
+@@ -2890,6 +2959,22 @@ void menu_command(quickmenu::Command c, int step) {
+             g_recomp_note = k == 0 ? "Wet look: the game's wetness" : "Wet look: shown as " + std::to_string((k - 1) * 25) + " % wet (a test; the game's own wetness is unchanged)";
+             break;
+         }
++        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSubTestRow) {
++            const std::size_t n = subtitles_jp::count();
++            if (n) {
++                g_sub_test = (g_sub_test + (step < 0 ? n - 1 : 1) - (g_sub_test ? 1 : 0)) % n + 1;
++                g_sub_test_until = std::chrono::steady_clock::now() + std::chrono::seconds(6);
++                g_recomp_note = "Test line " + std::to_string(g_sub_test) + " of " + std::to_string(n) + ": " + subtitles_jp::name_at(g_sub_test - 1) +
++                                " (drawn where the game's subtitles go, for 6 s)";
++                std::fprintf(stderr, "[subtitles] test line %s\n", subtitles_jp::name_at(g_sub_test - 1).c_str());
++            }
++            break;
++        }
++        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSubLogRow) {
++            ps2::set_subtitle_log(!ps2::subtitle_log());
++            g_recomp_note = ps2::subtitle_log() ? "Each voiced line handed to a text box goes in the log ([subtitles])" : "Subtitles: no lines in the log";
++            break;
++        }
+         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kWetShowRow) {
+             ps2::set_wet_show(!ps2::wet_show());
+             g_recomp_note = ps2::wet_show() ? "The wet look's capsules are drawn in blue round the hero" : "The wet look's capsules are hidden";
+@@ -3546,8 +3631,20 @@ void poll() {
+             }
+         }
+     }
++    // v0.10.15: the Japanese subtitle of the line the game's window shows now (it comes and goes with the game's own)
++    {
++        std::string now = g_keys.subtitles_jp && subtitles_jp::loaded() ? ps2::subtitle_now() : std::string();
++        if (g_sub_test) {   // Settings > Debug's test line, over everything for 6 s
++            if (std::chrono::steady_clock::now() < g_sub_test_until) now = subtitles_jp::name_at(g_sub_test - 1);
++            else g_sub_test_until = {};
++        }
++        if (now != g_sub_shown) {
++            g_sub_shown = std::move(now);
++            menu_paint();
++        }
++    }
+     // rawdanger-recomp: the keys on screen come and go with the setting (at the start, and when keys.ini is read again)
+-    if (!g_menu.is_open() && g_note_text.empty() && !g_native_hint && keys_on_screen_now() != g_overlay_on) menu_paint();
++    if (!g_menu.is_open() && g_note_text.empty() && !g_native_hint && (keys_on_screen_now() || !g_sub_shown.empty()) != g_overlay_on) menu_paint();
+     if (g_menu_redraw) menu_show_again();
+     if (ps2::hitch::on() && ps2::hitch::ms_since(after_events) > ps2::hitch::threshold_ms() / 3)
+         std::fprintf(stderr, "[hitch] reading the controllers and the notice took %.1f ms%s", ps2::hitch::ms_since(after_events), "\n");
+@@ -4371,6 +4468,10 @@ int run_window(const std::function<int()> &emulate) {
+         const char *u = std::getenv("PS2_ACHIEVEMENTS_UNLOCKS");
+         achievements::load(set, u && *u ? std::string(u) : std::string(set) + ".unlocked");
+     }
++    // v0.10.15: the Japanese subtitles (PS2_SUBTITLES_JP=<subtitles_jp.bin>, made by rd_subtitles.py from the US and the JP discs)
++    if (const char *f = std::getenv("PS2_SUBTITLES_JP"); f && *f) {
++        subtitles_jp::load(f);   // (it says what it read, or why not)
++    }
+     ps2::init_graphics();
+     g_gpu_present = attach_gpu();
+     std::fprintf(stderr, "[window] %s\n", g_gpu_present ? "presenting through WebGPU" : "presenting through SDL");
+diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
+index 4e8dadb..631dca6 100644
+--- a/runtime/include/ps2/system.hpp
++++ b/runtime/include/ps2/system.hpp
+@@ -139,6 +139,14 @@ void set_free_camera(bool on);
+ // rawdanger-recomp: the hero's head turns toward where the camera looks (PS2_HEAD_FOLLOW, system.cpp; keys.ini head_follow, on)
+ bool head_follow_available();
+ void set_head_follow(bool on);
++// rawdanger-recomp v0.10.15: Japanese subtitles (PS2_SUBTITLES_CALL, system.cpp; the window draws them, host/subtitles_jp.cpp).
++// True when the game has the call; has_line says whether a Japanese text exists for a line's name; subtitle_now is the line
++// to draw now ("" none)
++bool subtitles_available();
++void set_subtitles_japanese(bool on, bool (*has_line)(const std::string &));
++std::string subtitle_now();
++void set_subtitle_log(bool on);   // Settings > Debug: each line handed to a text box in the log ([subtitles]; PS2_SUBTITLES_LOG=1)
++bool subtitle_log();
+ void set_head_test(float radians);   // debug: a fixed turn of the head (0: follows the camera)
+ // rawdanger-recomp (v0.9.7): the hero's animation livelier: smoothing of snaps, breathing, a hunch when wet, shivering, a lean
+ // into turns (system.cpp; keys.ini anim_layers, on; needs [Head follows camera]'s call)
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index 2b870b8..c21f3a4 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -1994,6 +1994,123 @@ bool wet_show() { return g_wet_show.load(); }
+ bool head_follow_available() {
+     return g_head.set && ld32(g_head.at) == (0x0C000000u | (((kHostCallBase + 4u * g_head.call) >> 2) & 0x03FFFFFFu));
+ }
++// rawdanger-recomp v0.10.15: Japanese subtitles (host/subtitles_jp.cpp draws them). A message window of Raw Danger hands its line
++// to the text box with one call (0x1D2A0C: jal 0x197C30, a0 = the box, a1 = the speaker, a2 = the text, a3 = its style; the
++// window is s1). PS2_SUBTITLES_CALL="CALL,AT,ORIGINAL,WINDOWS,BLANKS" (hex; the pnach section [Japanese subtitles] puts the call
++// in) makes it a host call: with Japanese chosen and a Japanese text known for the line's name, the box gets the English text as
++// spaces (the same lines and lengths, so the game's timing and box stay as they are) and the window drawing lays the Japanese
++// line over it. The box keeps the text's address (a list of 16, 0x194DB0), so the blanks go in 16 places of 256 bytes in memory
++// the game leaves alone (BLANKS, below its program; the longest line is 93 letters). The windows: a list from WINDOWS, +4 the
++// next; +0x6C the line shown (0-31; moved on when it ends, 0x1D21AC), +0x74 how many are waiting, +0x78 the lines (0x58 bytes
++// each: +4 the message record: +4 its text, +8 its voice's name).
++namespace {
++struct SubtitleSetup { bool set = false; std::uint32_t call = 0, at = 0, original = 0, windows = 0, blanks = 0; };
++constexpr std::uint32_t kBlankSlots = 16, kBlankSize = 256;
++std::uint32_t g_sub_next = 0;
++SubtitleSetup g_sub;
++std::atomic<bool> g_sub_on{false};
++std::mutex g_sub_mutex;
++std::string g_sub_name;            // the line now in a box with its English blanked ("" none)
++std::uint32_t g_sub_window = 0, g_sub_record = 0;
++bool (*g_sub_has)(const std::string &) = nullptr;
++std::atomic<std::uint64_t> g_sub_changes{0};
++std::atomic<bool> g_sub_log{std::getenv("PS2_SUBTITLES_LOG") != nullptr};   // Settings > Debug: each line in the log
++
++std::string guest_string(std::uint32_t a, std::size_t most) {
++    std::string out;
++    for (std::size_t i = 0; i < most; ++i) {
++        const char ch = static_cast<char>(ld8(a + static_cast<std::uint32_t>(i)));
++        if (!ch) break;
++        out.push_back(ch);
++    }
++    return out;
++}
++
++void subtitle_call(Cpu &c) {
++    const std::uint32_t back = c.r[31].w[0];
++    const std::uint32_t window = c.r[17].w[0], text = c.r[6].w[0];
++    std::string name;
++    std::uint32_t record = 0;
++    if (window >= 0x100000u && window < 0x2000000u) {
++        const std::uint32_t line = ld32(window + 0x6C);
++        if (line < 32) {
++            record = ld32(window + 0x78 + line * 0x58 + 4);
++            if (record >= 0x100000u && record < 0x2000000u && ld32(record + 4) == text) {
++                const std::uint32_t n = ld32(record + 8);
++                if (n >= 0x100000u && n < 0x2000000u) name = guest_string(n, 40);
++            }
++        }
++    }
++    const std::string english = name.empty() ? std::string() : guest_string(text, kBlankSize);
++    const bool japanese = g_sub_on.load(std::memory_order_relaxed) && !name.empty() && english.size() < kBlankSize && g_sub_has && g_sub_has(name);
++    {
++        std::lock_guard<std::mutex> lock(g_sub_mutex);
++        g_sub_name = japanese ? name : std::string();
++        g_sub_window = window;
++        g_sub_record = record;
++    }
++    g_sub_changes.fetch_add(1, std::memory_order_relaxed);
++    if (g_sub_log.load(std::memory_order_relaxed)) {
++        // once per line (the call comes each step while the line is typed)
++        static std::uint32_t last_record = 0, last_window = 0;
++        if (record != last_record || window != last_window)
++            std::fprintf(stderr, "[subtitles] window %08X line %s (%zu letters): %s\n", window, name.empty() ? "(no name)" : name.c_str(), english.size(),
++                         japanese ? "Japanese" : (name.empty() ? "English (no voice name)" : g_sub_on.load() ? "English (no Japanese text for it)" : "English"));
++        last_record = record, last_window = window;
++    }
++    if (!japanese) {
++        call(c, g_sub.original, 1);
++        c.r[31].sd[0] = static_cast<std::int32_t>(back);
++        return;
++    }
++    // the English text as spaces, its line breaks kept (the next of the 16 places: the box's list holds no more)
++    const std::uint32_t blank = g_sub.blanks + (g_sub_next++ % kBlankSlots) * kBlankSize;
++    for (std::size_t i = 0; i < english.size(); ++i) st8(blank + static_cast<std::uint32_t>(i), english[i] == '\n' ? '\n' : ' ');
++    st8(blank + static_cast<std::uint32_t>(english.size()), 0);
++    c.r[6].sd[0] = static_cast<std::int32_t>(blank);
++    call(c, g_sub.original, 1);
++    c.r[31].sd[0] = static_cast<std::int32_t>(back);
++}
++struct SubtitleCallSetup {
++    SubtitleCallSetup() {
++        const char *v = std::getenv("PS2_SUBTITLES_CALL");
++        if (!v || !*v) return;
++        unsigned long n = 0, at = 0, original = 0, windows = 0, blanks = 0;
++        if (std::sscanf(v, "%lx,%lx,%lx,%lx,%lx", &n, &at, &original, &windows, &blanks) != 5 || n >= kHostCalls || !blanks ||
++            blanks + kBlankSlots * kBlankSize > 0x2000000u)
++            return;
++        g_sub = {true, static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(original), static_cast<std::uint32_t>(windows),
++                 static_cast<std::uint32_t>(blanks)};
++        register_host_call(g_sub.call, &subtitle_call);
++    }
++};
++SubtitleCallSetup g_sub_setup;
++}  // namespace
++
++void set_subtitle_log(bool on) { g_sub_log = on; }
++bool subtitle_log() { return g_sub_log.load(); }
++bool subtitles_available() {
++    return g_sub.set && ld32(g_sub.at) == (0x0C000000u | (((kHostCallBase + 4u * g_sub.call) >> 2) & 0x03FFFFFFu));
++}
++void set_subtitles_japanese(bool on, bool (*has_line)(const std::string &)) {
++    g_sub_has = has_line;
++    g_sub_on = on;
++}
++// the line whose Japanese text is to be drawn now ("" none): it stays while its window still shows that record
++std::string subtitle_now() {
++    std::lock_guard<std::mutex> lock(g_sub_mutex);
++    if (g_sub_name.empty() || !g_sub_on.load(std::memory_order_relaxed)) return {};
++    const std::uint32_t w = g_sub_window;
++    if (w < 0x100000u || w >= 0x2000000u || static_cast<std::int32_t>(ld32(w + 0x74)) <= 0) return {};
++    const std::uint32_t line = ld32(w + 0x6C);
++    if (line >= 32 || ld32(w + 0x78 + line * 0x58 + 4) != g_sub_record) return {};
++    // the window must still be in the game's list (a closed one is taken out)
++    bool listed = false;
++    for (std::uint32_t at = ld32(g_sub.windows), guard = 0; at >= 0x100000u && at < 0x2000000u && guard < 64; at = ld32(at + 4), ++guard)
++        if (at == w) { listed = true; break; }
++    return listed ? g_sub_name : std::string();
++}
++
+ namespace {
+ bool head_call_in_place() { return head_follow_available(); }
+ }  // namespace

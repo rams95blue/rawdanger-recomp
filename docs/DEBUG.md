@@ -125,6 +125,23 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.15: Japanese subtitles
+
+Settings > Sound > *Subtitles* (and the game's own Options list, keys.ini `subtitles = english / japanese`) switches the voiced
+lines' subtitles; the next line shown follows. Two lines on Settings > Debug check it without reaching a dialogue:
+
+| Line | What it does |
+|---|---|
+| Subtitles: show a Japanese line for 6 s | Draws one Japanese line where the game's subtitles go, each press the next (left: the one before), whatever the setting; the line's name is shown on the row and in the log |
+| Subtitles: each voiced line in the log | One `[subtitles] window W line NAME (N letters): Japanese / English (...)` line each time a window starts a line; says why a line stays English (no voice name, no Japanese text for it) |
+
+The log also says at the start `[subtitles] Japanese subtitles: N lines, M letters (path)`, or why the file was not taken. Without
+the menu: `PS2_SUBTITLES_LOG=1`. The file: `games\Raw-Danger-Enhanced-Edition\prompts\subtitles_jp.bin` (the launcher makes it
+with the Enhanced Edition; a plain US build uses it too). To look at one line outside the game:
+`rd.py subtitles show subtitles_jp.bin MES_01_00_00_001_EVE` (prints it and writes MES_01_00_00_001_EVE.png).
+If the row says the subtitles are made with the Enhanced Edition, the file is missing; if the line is in the log as English while
+Japanese is chosen, the game's call is missing (the build is older than v0.10.15: rebuild).
+
 ## v0.10.14: one game at a time
 
 A second game (or the same one again) does not open while one is: the open window comes to the front and the log of the second

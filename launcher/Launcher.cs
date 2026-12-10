@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.14";
+        public const string Version = "0.10.15";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 
@@ -494,7 +494,8 @@ namespace RawDangerLauncher
                     !System.IO.File.ReadAllText(optArt, System.Text.Encoding.UTF8).Contains("D:58\u00b0 (PS2)\t") ||   // v0.10.4: the field of view in degrees
                     !System.IO.File.ReadAllText(optArt).Contains("L:Pictures a second\t") ||
                     !System.IO.File.ReadAllText(optArt).Contains(":FOLLOW\t") ||
-                    !System.IO.File.ReadAllText(optArt).Contains(":SUPERSAMPLING\t"))   // v0.10.13: anti-aliasing by supersampling   // v0.10.11: frame generation's follow   // v0.10.7: the Pictures a second row ; also v0.9.7 rows (and v0.9.5's Wet look, v0.9.4's Head follows camera, v0.9.2's Fixed cameras)
+                    !System.IO.File.ReadAllText(optArt).Contains(":SUPERSAMPLING\t") ||
+                    !System.IO.File.ReadAllText(optArt).Contains("L:Subtitles\t"))   // v0.10.15: the Subtitles row (and the degree sign)   // v0.10.13: anti-aliasing by supersampling   // v0.10.11: frame generation's follow   // v0.10.7: the Pictures a second row ; also v0.9.7 rows (and v0.9.5's Wet look, v0.9.4's Head follows camera, v0.9.2's Fixed cameras)
                 {
                     string python = Path.Combine(Path.Combine(Path.Combine(Path.Combine(s.PnrDir, "tools"), "portable"), "python"), "python.exe");
                     if (!System.IO.File.Exists(python)) python = "python";
@@ -618,6 +619,15 @@ namespace RawDangerLauncher
                     psi.EnvironmentVariables["PS2_CAMERA_ORBIT"] = "48F4E0,35C,3B8,354,C8,177270";   // v0.9.0: the orbit camera (pnach [Orbit camera]): the camera block's pointer, its height (the two distances after it), look-at offset and base height, host call 200, called at 0x177270
                     psi.EnvironmentVariables["PS2_CAMERA_FRAME"] = "CB,17DC88,17D210,48F4E0,3EC";   // v0.10.4: looking up past the ground (pnach [Orbit camera], host call 203 at 0x17DC88 runs the camera's step 0x17D210 and tilts the direction it looks in, +0x1B0 of the camera block, up)
                     psi.EnvironmentVariables["PS2_HEAD_FOLLOW"] = "CA,323EA4,323FB0,5EAC80,48F3E4,F0,7,48F4E0,3EC,160,310,48F488=15";   // v0.9.4: the hero's head looks where the camera looks (pnach [Head follows camera]; keys.ini head_follow, on): host call 202 at 0x323EA4 builds each bone's world matrix (0x323FB0) and turns the player's head (bone 7 of the model at character +0xF0) toward the active camera's heading (+0x160 to +0x310) while the follow camera (mode 0 at +0x3EC) runs in play (scene 21)
+                    // v0.10.15: the voiced lines' subtitles in Japanese (pnach [Japanese subtitles]; keys.ini subtitles, English): host call 204 at 0x1D2A0C hands the
+                    // text box the English line as spaces (16 places of 256 bytes at 0xFF000, memory the game leaves alone) and the engine draws the Japanese line;
+                    // the windows' list at 0x629720. The text: subtitles_jp.bin, made with the Enhanced Edition from the US and the Japanese discs (tools\rd_subtitles.py)
+                    psi.EnvironmentVariables["PS2_SUBTITLES_CALL"] = "CC,1D2A0C,197C30,629720,FF000";
+                    foreach (string subsGame in new string[] { name, Enhanced.Name })
+                    {
+                        string subs = Path.Combine(Path.Combine(Folder(s, subsGame), "prompts"), "subtitles_jp.bin");
+                        if (System.IO.File.Exists(subs)) { psi.EnvironmentVariables["PS2_SUBTITLES_JP"] = subs; break; }
+                    }
                     psi.EnvironmentVariables["PS2_HERO_WET"] = "48F730,5C38,24,14,8,1C,30,48F3E4,64,5FD690,48F4E0,160";   // v0.9.5: the wet look and the Debug tab's dry / soak: the thing pool (gp-0x4740), the player's worn things' wetness (+0x30, 0-100), the world-to-screen matrix 0x5FD690 and the camera's place
                     if (name == Enhanced.Name && Enhanced.BuiltSteps(s) == "60")
                         psi.EnvironmentVariables["PS2_EE_OVERCLOCK"] = "2";   // v0.10.2: at 60 steps a second a step's work does not fit one vblank of the emulated EE at its own clock (docs/FRAMERATE.md)

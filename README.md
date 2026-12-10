@@ -29,7 +29,7 @@
 
 | | |
 |---|---|
-| **Enhanced Edition** | Built from your five discs: the US game with the European release's corrections (the "Survived" stamp, a missing newspaper document, dialogue typos) and the Japanese voices, faces, signs, logo and opening film, each switchable while you play. Runs at **60 FPS at the game's own speed** (its world, animations and camera step 60 times a second; 30 and the PS2's 20 under Advanced in the launcher), and **frame generation** draws pictures in between for 120 FPS and up. Its title reads ENHANCED EDITION with the build number. |
+| **Enhanced Edition** | Built from your five discs: the US game with the European release's corrections (the "Survived" stamp, a missing newspaper document, dialogue typos) and the Japanese voices, faces, signs, logo and opening film, each switchable while you play, and **Japanese subtitles** for the voiced lines (F1 -> Settings -> Sound -> Subtitles, in the Japanese disc's own font). Runs at **60 FPS at the game's own speed** (its world, animations and camera step 60 times a second; 30 and the PS2's 20 under Advanced in the launcher), and **frame generation** draws pictures in between for 120 FPS and up. Its title reads ENHANCED EDITION with the build number. |
 | **Any resolution, any screen** | Internal resolution 1x to 8x, widescreen, full screen, Vulkan or Direct3D 12, FSR 1, anti-aliasing (SMAA, FXAA or supersampling), sharpening, field of view 80 to 150 %. |
 | **The PS2 look, kept or cleaned** | The game's own glow, tint and haze in one cheap GPU pass; ambient occlusion; a hero who looks wet when soaked; rain on the lens that follows the weather; cutscene bars from 100 % to none. |
 | **A modern camera** | Mouse look in the follow and first-person views, an orbit camera that circles the hero, free tilt, a hero who turns the head where you look and breathes, shivers and leans, and an option to keep your camera where the game has a fixed one. |
@@ -154,6 +154,7 @@ Run from the project folder (`rd.bat` or `python rd.py <command>`):
 |---|---|
 | `rd.py rec FOLDER [video\|png A-B\|FOLDER_B]` | an F9 recording: a summary, a video, PNGs of a range, or two recordings compared by time |
 | `rd.py sym X` | what is known of an address (`0x2CBD10`) or where a named thing is (`camera`): `tools/rd_symbols.txt` and the docs |
+| `rd.py subtitles make FOLDER --us-iso US.iso --jp-iso JP.iso` / `rd.py subtitles show FILE NAME` | the Japanese subtitles file (the launcher makes it with the Enhanced Edition), or one line of it printed and drawn |
 | `rd.py framerate` / `rd.py eu` | the 30 / 60 steps tables made from the European program (docs/FRAMERATE.md) |
 | `rd.py ra-port` / `rd.py ra-logic` | the achievements set moved to the US program / written out in words |
 | `rd.py demos` | the two Japanese demo discs compared with retail |

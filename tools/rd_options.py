@@ -36,6 +36,18 @@ def read_faces():
         for _ in range(count):
             c, adv, w = struct.unpack_from("<BHB", d, p); p += 4
             glyphs[c] = (adv / 16.0, w, d[p:p + w * 24]); p += w * 24
+        if 0xB0 not in glyphs and ord("o") in glyphs:   # v0.10.15: the letters have no degree sign (the field of view's): an 'o' made small and raised
+            adv, w, m = glyphs[ord("o")]
+            rows = [y for y in range(24) if any(m[y * w:(y + 1) * w])]
+            if rows:
+                top, bottom = rows[0], rows[-1]
+                h = bottom - top + 1
+                sw, sh = max(3, (w + 1) // 2), max(3, (h + 1) // 2)
+                small = bytearray(sw * 24)
+                for y in range(sh):
+                    for x in range(sw):
+                        small[(y + 2) * sw + x] = max(m[(top + min(h - 1, y * 2 + dy)) * w + min(w - 1, x * 2 + dx)] for dy in (0, 1) for dx in (0, 1))
+                glyphs[0xB0] = (sw + 1.5, sw, bytes(small))
         faces[name] = glyphs
     return faces
 
@@ -109,26 +121,23 @@ def art(recomp):
         elif kind == "B":
             items.append(("W:" + text, *render(faces["V"], text, WHITE)))
             items.append(("D:" + text, *render(faces["V"], text, DARK)))
-    # the free parts of the two pictures, filled row by row
+    # the free parts of the two pictures, cut in rows of 25 pixels; the widest words placed first, each in the first row with room
+    # for it (v0.10.15: fills the rows' ends the plain order left empty)
     regions = [("S", 0, 276, 512, 512), ("B", 640, 0, 1024, 512), ("B", 0, 448, 640, 512)]
-    layout, r, x, y = [], 0, regions[0][1], regions[0][2]
-    for name, w, img in items:
-        while True:
-            tex, x0, y0, x1, y1 = regions[r]
-            if x + w > x1:
-                x, y = x0, y + 25
-            if y + 24 <= y1:
-                break
-            r += 1
-            if r == len(regions):
-                break
-            x, y = regions[r][1], regions[r][2]
-        if r == len(regions):   # full: the words left over are not painted (those rows show no name) and the rest still works
-            left = [n for n, _, _ in items[items.index((name, w, img)):]]
-            print("rd_options.py: no room left for " + str(len(left)) + " words: " + ", ".join(left), file=sys.stderr)
-            break
-        layout.append((name, tex, x, y, w, img))
-        x += w + 1
+    rows = []   # [picture, row's left, y, row's right, the next free x]
+    for tex, x0, y0, x1, y1 in regions:
+        for y in range(y0, y1 - 24 + 1, 25):
+            rows.append([tex, x0, y, x1, x0])
+    layout, left = [], []
+    for name, w, img in sorted(items, key=lambda t: -t[1]):
+        row = next((r for r in rows if r[4] + w <= r[3]), None)
+        if row is None:   # full: the words left over are not painted (those rows show no name) and the rest still works
+            left.append(name)
+            continue
+        layout.append((name, row[0], row[4], row[2], w, img))
+        row[4] += w + 1
+    if left:
+        print("rd_options.py: no room left for " + str(len(left)) + " words: " + ", ".join(left), file=sys.stderr)
     return layout
 
 

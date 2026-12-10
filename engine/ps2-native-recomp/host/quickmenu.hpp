@@ -54,6 +54,7 @@ enum class Command {
     window_size,   // Settings > Display: the window's size (presets; windowed only)
     game_blur,     // Settings > Picture: Original PS2 Post Processing Filter (the game's own glow, tint and haze)
     reverb,        // Settings > Sound: the sound chip's reverb (echo of rooms and tunnels)
+    subtitles,     // Settings > Sound: the voiced lines' subtitles in English or Japanese (v0.10.15)
     sharpen,       // Settings > Picture: contrast-adaptive sharpening (off / low / medium / high)
     black_bars,    // Settings > Picture: the cutscenes' black bars shown or left out
     key_prompts,   // Settings > Controls: the game's texts show the keys (key caps) or the PlayStation symbols
@@ -106,6 +107,7 @@ struct Values {
     std::string window_size;       // "1600 x 900", or "full screen"
     int game_blur = -1;            // the game's post processing: -1 this build has no switch for it, 0 off, 1 on (as on the console)
     bool reverb = true;
+    int subtitles = -1;            // -1: not in this game or no Japanese subtitles file, 0 English, 1 Japanese
     int key_prompts = -1;
     int black_bars = 100;
     int sharpen = 0;

@@ -707,26 +707,35 @@ namespace RawDangerLauncher
             DiscInfo us = null, jp = Enhanced.Japanese(discs);
             foreach (DiscInfo d in discs) if (d.Error == "" && !d.Modified && d.GameName.StartsWith("RawDanger-US", StringComparison.OrdinalIgnoreCase)) { us = d; break; }
             string dir = Path.Combine(Games.Folder(settings, Enhanced.Name), "prompts");
-            if (us == null || jp == null || !File.Exists(Path.Combine(dir, "jp_index.tsv")) || File.Exists(Path.Combine(dir, "jp_index.v3"))) return;
+            if (us == null || jp == null || !File.Exists(Path.Combine(dir, "jp_index.tsv"))) return;
             string python = Path.Combine(Path.Combine(Path.Combine(Path.Combine(settings.PnrDir, "tools"), "portable"), "python"), "python.exe");
             if (!File.Exists(python)) python = "python";
-            string tool = Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_jp_overrides.py");
-            string args = "-I \"" + tool + "\" make --us \"" + us.ImagePath + "\" --jp \"" + jp.ImagePath + "\" --out \"" + dir + "\"";
+            List<string> jobs = new List<string>();
+            string discs2 = " make --us \"" + us.ImagePath + "\" --jp \"" + jp.ImagePath + "\" --out \"" + dir + "\"";
+            if (!File.Exists(Path.Combine(dir, "jp_index.v3")))
+                jobs.Add("-I \"" + Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_jp_overrides.py") + "\"" + discs2);
+            // v0.10.15: the Japanese subtitles of an Enhanced Edition built before them (the game's call needs a rebuild; the text is ready for it)
+            if (!File.Exists(Path.Combine(dir, "subtitles_jp.bin")))
+                jobs.Add("-I \"" + Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_subtitles.py") + "\"" + discs2);
+            if (jobs.Count == 0) return;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
-                try
+                foreach (string args in jobs)
                 {
-                    ProcessStartInfo p = new ProcessStartInfo(python, args);
-                    p.UseShellExecute = false; p.CreateNoWindow = true;
-                    p.RedirectStandardOutput = true; p.RedirectStandardError = true;
-                    using (Process run = Process.Start(p))
+                    try
                     {
-                        string output = run.StandardOutput.ReadToEnd() + run.StandardError.ReadToEnd();
-                        run.WaitForExit();
-                        Program.Trace("japanese pictures made again: " + output.Trim() + " (exit " + run.ExitCode + ")");
+                        ProcessStartInfo p = new ProcessStartInfo(python, args);
+                        p.UseShellExecute = false; p.CreateNoWindow = true;
+                        p.RedirectStandardOutput = true; p.RedirectStandardError = true;
+                        using (Process run = Process.Start(p))
+                        {
+                            string output = run.StandardOutput.ReadToEnd() + run.StandardError.ReadToEnd();
+                            run.WaitForExit();
+                            Program.Trace("japanese pictures / subtitles made: " + output.Trim() + " (exit " + run.ExitCode + ")");
+                        }
                     }
+                    catch (Exception e) { Program.Trace("japanese pictures / subtitles: not made: " + e.Message); }
                 }
-                catch (Exception e) { Program.Trace("japanese pictures: not made again: " + e.Message); }
             });
         }
 
@@ -1087,6 +1096,7 @@ namespace RawDangerLauncher
                 else if (s.StartsWith("Orbit camera", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: up / down circles the hero, a setting in the game (v0.9.0)
                 else if (s.StartsWith("Free camera everywhere", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: a setting in the game, off by default (v0.9.0)
                 else if (s.StartsWith("Head follows camera", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: a setting in the game, on by default (v0.9.4)
+                else if (s.StartsWith("Japanese subtitles", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: a setting in the game, English by default (v0.10.15)
                 else if (s.StartsWith("Debug menu", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: the developers' menu answers Cross (v0.8.6)
                 else if (s.StartsWith("Widescreen", StringComparison.OrdinalIgnoreCase) && (wideBox.Checked || Enhanced.Is(d))) list.Add(s);
                 else if (s.IndexOf("post", StringComparison.OrdinalIgnoreCase) >= 0) list.Add(s);   // always built in: a switch (Original PS2 Post Processing Filter, on by default)
@@ -1206,6 +1216,10 @@ namespace RawDangerLauncher
                 // the Japanese pictures inside maps and models, as texture overrides (used while the Japanese faces are on)
                 s.AppendLine("Write-Output '== launcher: the Japanese pictures inside the maps and models'");
                 s.AppendLine("& python -I " + Ps(Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_jp_overrides.py")) + " make --us " + Ps(d.ImagePath) + " --jp " + Ps(jp.ImagePath)
+                             + " --out " + Ps(Path.Combine(Games.Folder(settings, d.GameName), "prompts")) + " 2>&1 | ForEach-Object { \"$_\" }");
+                // v0.10.15: the voiced lines' Japanese text, for Settings > Sound > Subtitles (tools\rd_subtitles.py)
+                s.AppendLine("Write-Output '== launcher: the Japanese subtitles'");
+                s.AppendLine("& python -I " + Ps(Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_subtitles.py")) + " make --us " + Ps(d.ImagePath) + " --jp " + Ps(jp.ImagePath)
                              + " --out " + Ps(Path.Combine(Games.Folder(settings, d.GameName), "prompts")) + " 2>&1 | ForEach-Object { \"$_\" }");
             }
             s.AppendLine("Write-Output ('command: ' + " + Ps(port.ToString()) + ")");

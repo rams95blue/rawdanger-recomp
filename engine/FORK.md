@@ -184,6 +184,14 @@
   `Local\ps2-native-recomp.game.pid`; a second game brings the open one to the front and ends with exit code 6
   (`PS2_ALLOW_SECOND=1` lets it open, for tests). keys.ini, recomp.ini and the achievements' off list are written whole and then
   put in place (os::replace_file): a crash or a power cut while writing keeps the old file, never half of one.
+- **0058-rd-japanese-subtitles** (rawdanger-recomp v0.10.15): **Japanese subtitles over the English game**. Host call 204
+  (`PS2_SUBTITLES_CALL=CALL,AT,ORIGINAL,WINDOWS,BLANKS`, pnach [Japanese subtitles] at 0x1D2A0C) takes the call that hands a
+  message window's line to its text box: with Japanese chosen and a Japanese text for the line's voice name, the box gets the
+  English line as spaces (same breaks and length: the box and the timing stay the game's; 16 places of 256 bytes at 0xFF000,
+  as the box keeps the address in a list of 16) and the window draws the Japanese line over the same place
+  (host/subtitles_jp.cpp: `PS2_SUBTITLES_JP=subtitles_jp.bin`, made by tools/rd_subtitles.py from the two discs, the Japanese
+  disc's own 24-pixel font). Settings > Sound > Subtitles, keys.ini `subtitles`; Settings > Debug: a test line, each line in the
+  log. The overlay now joins the subtitle and the menu / note into one picture.
 - **0056-rd-fixed-cameras-ssaa-crash-stack** (rawdanger-recomp v0.10.13): **Fixed cameras: OFF** checked from the camera's step
   every step (host call 203 at 0x17DC88) as well as from the blend (0x17C9B0 runs only while +0x400 is 1, so a place already on a
   fixed camera never switched); "[camera]" lines say when a fixed camera is left or kept (bars seen). **Supersampling** in the
