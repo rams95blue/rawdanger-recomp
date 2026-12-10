@@ -154,7 +154,7 @@ Code patches go into `patches\pnach\SLUS-21501_2905C5C6.pnach` as named sections
 compiled in at build time (the native engine ignores runtime writes to code). Each one is verified on a headless build
 of the same engine: boot or a save state, frames captured every N frames, compared with the unpatched build.
 
-## Pending (as of v0.10.13)
+## Pending (as of v0.10.14)
 
 Bugs reported and still open, first: **a crash at f9147 in scene 21** after the in-game menu, on the 60 steps build (the game
 returned to 0x3DFD3192, a float: a return address written over; v0.10.13 prints the stack when it happens, so the next report
@@ -184,7 +184,7 @@ Asked for and not done yet, roughly by size:
 6. **The hero's voice switching at once** (his lines are in sound banks loaded per area; the other characters' switch at once).
 7. **Detail distance**: the pop-in (the crowd's flat cut-outs, map pieces loaded by zone); the setting has not been found yet (the disc has no lower-detail models). v0.9.4: eleven global words that look like distances (0x48C0B8, 0x48C0F0, 0x48D714, 0x48FA44, 0x48C9BC/C0, 0x48BFB8, 0x48C1FC, 0x48DCD8, 0x48DC78, 0x48E9CC, 0x48C254/0x48C1B0) raised two to three times changed no pixel in a street, a raised view of the city and a captioned scene. Next: a place where things visibly pop in (an F9 report there), then the culling code itself.
 8. **Minimap** from the game's own map (R3).
-9. **Uncapped frame rate**: now worked on next to the animation (21). See 21b.
+9. ~~Uncapped frame rate~~: 60 steps a second at the game's own speed (the default since v0.10.13) and frame generation above it. See 21b for what is left.
 10. **Water**: movement and reflections.
 11. **Lights**: smoother light sources, dynamic shadows.
 12. **A PC port's engine, not an emulated PS2** (docs/NATIVE_RENDERER.md): phase 1 (what the game draws) in progress.
@@ -242,4 +242,4 @@ Worth improving, by what it would bring:
 2. ~~**A missing host call stops the game**~~ (v0.9.2: the engine carries Raw Danger's own settings for its two calls) ("missing code at 0x0FF00320") when the program has the call but the engine was started without its setting (an older launcher): the engine could carry, for each host call, the instructions it stands in for, and do just those.
 3. **Hand-written functions**: replacing a whole game function with C++ (the camera, the head's look-at, the debug menu) instead of a few patched words; host calls are the first step.
 4. ~~**A symbol map**~~ (v0.10.10): tools/rd_symbols.txt (65 functions and words) and `rd.py sym`: an address gives its symbol (or the nearest before it) and every line of the docs that names it; a word gives the symbols and the docs' lines with an address and that word; `rd.py sym unnamed` lists the 170-odd addresses the docs name and the map does not have yet.
-5. **Uncapped frame rate** needs the native renderer's in-between frames (pending 9, 12).
+5. ~~**Uncapped frame rate**~~: done another way (60 steps from the European timings, frame generation for the pictures between; pending 21b).
