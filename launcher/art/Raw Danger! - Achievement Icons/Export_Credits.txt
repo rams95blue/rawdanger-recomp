@@ -1,0 +1,21 @@
+RetroAchievements Badge + Logic Exporter v3.1.0 (rawdanger-recomp, from the Badge Exporter v2.2.0)
+
+This archive was created by the RetroAchievements Badge Exporter userscript.
+The script downloaded original color and locked (grayscale) achievement badges,
+renamed them using achievement titles, and collected descriptions, creators, IDs and points.
+Official and unofficial achievement icons are stored in separate folders.
+Achievements.txt lists the precise color and grayscale filenames for each entry.
+Achievements_Logic.txt: each achievement's unlock logic (RetroAchievements syntax) and the same in words;
+RA_Set_<game>.json: the logic as an offline set for rawdanger-recomp (only when logic was found).
+Gallery.html displays both variants beside the description and achievement author.
+
+IMPORTANT: The author field identifies the creator of the achievement.
+It does not necessarily credit the person who drew the badge artwork.
+Unknown authors are labeled as such; no authors are invented.
+
+Bundled userscript: RetroAchievements_Badge_Logic_Exporter_v3.user.js
+Install it through Tampermonkey to run another export.
+If images are missing, see Failed_Downloads.txt and Achievements.txt.
+
+Original game page: https://retroachievements.org/game/5616
+Generated: 2026-11-18T23:05:09.910Z

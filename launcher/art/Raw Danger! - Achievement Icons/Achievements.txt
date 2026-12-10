@@ -1,0 +1,1016 @@
+﻿GAME: Raw Danger!
+SOURCE: https://retroachievements.org/game/5616
+EXPORTED: 2026-11-18T23:05:09.910Z
+EXPORT CREATED BY: RetroAchievements Badge + Logic Exporter userscript v3.1.0 (rawdanger-recomp)
+EXPORT NOTE: The userscript downloaded, renamed, indexed, and packaged all included images.
+USERSCRIPT FILE: RetroAchievements_Badge_Logic_Exporter_v3.user.js
+OFFICIAL ACHIEVEMENTS: 83
+UNOFFICIAL ACHIEVEMENTS: 0
+ICONS DOWNLOADED: 166 / 166
+
+COLOR IMAGE and GRAYSCALE IMAGE are the exact file paths inside this ZIP.
+AUTHOR is the RetroAchievements achievement creator, not necessarily the badge artist.
+A missing author is shown as "Not provided by page" rather than guessed.
+Identical achievement titles receive an ID suffix to prevent overwrites.
+
+==================== OFFICIAL ACHIEVEMENTS (83) ====================
+
+1. Hi, I'm Geo!
+TITLE: Hi, I'm Geo!
+AUTHOR: Souzooka
+DESCRIPTION: In the underground convention center, find a costume of Geo and try it on as Joshua.
+COLOR IMAGE: Official/Color/Hi, I'm Geo!.png
+GRAYSCALE IMAGE: Official/Grayscale/Hi, I'm Geo!.png
+ACHIEVEMENT ID: 392823
+POINTS: 1
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+2. I Have Special Eyes
+TITLE: I Have Special Eyes
+AUTHOR: Souzooka
+DESCRIPTION: In the underground convention center, find and return a woman's lost contact lenses as Joshua.
+COLOR IMAGE: Official/Color/I Have Special Eyes.png
+GRAYSCALE IMAGE: Official/Grayscale/I Have Special Eyes.png
+ACHIEVEMENT ID: 392824
+POINTS: 1
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+3. Occupational Hazard
+TITLE: Occupational Hazard
+AUTHOR: Souzooka
+DESCRIPTION: In the underground convention center, return the Italian Recipe to the chef as Joshua.
+COLOR IMAGE: Official/Color/Occupational Hazard.png
+GRAYSCALE IMAGE: Official/Grayscale/Occupational Hazard.png
+ACHIEVEMENT ID: 392825
+POINTS: 1
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+4. Maybe They'll Have Free Drinks There
+TITLE: Maybe They'll Have Free Drinks There
+AUTHOR: Souzooka
+DESCRIPTION: In the underground convention center, serve a drunk guest a few more bottles of wine as Joshua.
+COLOR IMAGE: Official/Color/Maybe They'll Have Free Drinks There.png
+GRAYSCALE IMAGE: Official/Grayscale/Maybe They'll Have Free Drinks There.png
+ACHIEVEMENT ID: 392826
+POINTS: 1
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+5. Good Guy Josh
+TITLE: Good Guy Josh
+AUTHOR: Souzooka
+DESCRIPTION: In the underground convention center, help Stephanie find the mother of the lost child as Joshua.
+COLOR IMAGE: Official/Color/Good Guy Josh.png
+GRAYSCALE IMAGE: Official/Grayscale/Good Guy Josh.png
+ACHIEVEMENT ID: 392827
+POINTS: 1
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+6. Peeping Josh
+TITLE: Peeping Josh
+AUTHOR: Souzooka
+DESCRIPTION: In the underground convention center, find a (small) hole in the wall as Joshua.
+COLOR IMAGE: Official/Color/Peeping Josh.png
+GRAYSCALE IMAGE: Official/Grayscale/Peeping Josh.png
+ACHIEVEMENT ID: 392828
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+7. Behind the Scenes
+TITLE: Behind the Scenes
+AUTHOR: Souzooka
+DESCRIPTION: In the underground convention center, find and give an investigative reporter a Waitress Uniform as Joshua.
+COLOR IMAGE: Official/Color/Behind the Scenes.png
+GRAYSCALE IMAGE: Official/Grayscale/Behind the Scenes.png
+ACHIEVEMENT ID: 392829
+POINTS: 2
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+8. I Only Drink Cascade Mineral Water
+TITLE: I Only Drink Cascade Mineral Water
+AUTHOR: Souzooka
+DESCRIPTION: In the underground convention center, refill the water pitcher with water from the leaking water pipe and deliver it to the mayor without spilling too much as Joshua.
+COLOR IMAGE: Official/Color/I Only Drink Cascade Mineral Water.png
+GRAYSCALE IMAGE: Official/Grayscale/I Only Drink Cascade Mineral Water.png
+ACHIEVEMENT ID: 392830
+POINTS: 2
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+9. Candid Caper
+TITLE: Candid Caper
+AUTHOR: Souzooka
+DESCRIPTION: In the underground convention center, find and pick up a picture of Stephanie as Joshua.
+COLOR IMAGE: Official/Color/Candid Caper.png
+GRAYSCALE IMAGE: Official/Grayscale/Candid Caper.png
+ACHIEVEMENT ID: 392831
+POINTS: 2
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+10. Out of the Frying Pan
+TITLE: Out of the Frying Pan
+AUTHOR: Souzooka
+DESCRIPTION: Escape the underground convention center as Joshua.
+COLOR IMAGE: Official/Color/Out of the Frying Pan.png
+GRAYSCALE IMAGE: Official/Grayscale/Out of the Frying Pan.png
+ACHIEVEMENT ID: 392832
+POINTS: 5
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+11. Cold as Ice
+TITLE: Cold as Ice
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Cheap Pearl.
+COLOR IMAGE: Official/Color/Cold as Ice.png
+GRAYSCALE IMAGE: Official/Grayscale/Cold as Ice.png
+ACHIEVEMENT ID: 392833
+POINTS: 4
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+12. Hot Like Fire
+TITLE: Hot Like Fire
+AUTHOR: Souzooka
+DESCRIPTION: In the Downtown Station Area, light a band of wreathes on fire as Joshua.
+COLOR IMAGE: Official/Color/Hot Like Fire.png
+GRAYSCALE IMAGE: Official/Grayscale/Hot Like Fire.png
+ACHIEVEMENT ID: 392834
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+13. We Just Gotta Wait
+TITLE: We Just Gotta Wait
+AUTHOR: Souzooka
+DESCRIPTION: Arrive at the evacuation point in West Junction as Joshua.
+COLOR IMAGE: Official/Color/We Just Gotta Wait.png
+GRAYSCALE IMAGE: Official/Grayscale/We Just Gotta Wait.png
+ACHIEVEMENT ID: 392835
+POINTS: 5
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+14. Popup Chef
+TITLE: Popup Chef
+AUTHOR: Souzooka
+DESCRIPTION: At the West Junction evacuation point, cook a meal with the chef as Joshua.
+COLOR IMAGE: Official/Color/Popup Chef.png
+GRAYSCALE IMAGE: Official/Grayscale/Popup Chef.png
+ACHIEVEMENT ID: 392836
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+15. I Need a Hero
+TITLE: I Need a Hero
+AUTHOR: Souzooka
+DESCRIPTION: At the East Junction, rescue a trapped woman and girl as Joshua.
+COLOR IMAGE: Official/Color/I Need a Hero.png
+GRAYSCALE IMAGE: Official/Grayscale/I Need a Hero.png
+ACHIEVEMENT ID: 392837
+POINTS: 5
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+16. Future Regret
+TITLE: Future Regret
+AUTHOR: Souzooka
+DESCRIPTION: Obtain either Ending 1-B or 1-C.
+COLOR IMAGE: Official/Color/Future Regret.png
+GRAYSCALE IMAGE: Official/Grayscale/Future Regret.png
+ACHIEVEMENT ID: 392838
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+17. Social Link Rank Up
+TITLE: Social Link Rank Up
+AUTHOR: Souzooka
+DESCRIPTION: Adopt a new name for Stephanie as Joshua.
+COLOR IMAGE: Official/Color/Social Link Rank Up.png
+GRAYSCALE IMAGE: Official/Grayscale/Social Link Rank Up.png
+ACHIEVEMENT ID: 392839
+POINTS: 1
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+18. Kitchen Nightmare
+TITLE: Kitchen Nightmare
+AUTHOR: Souzooka
+DESCRIPTION: Using the large pot, cook a meal for yourself and/or Stephanie inside the Angelina restaurant as Joshua.
+COLOR IMAGE: Official/Color/Kitchen Nightmare.png
+GRAYSCALE IMAGE: Official/Grayscale/Kitchen Nightmare.png
+ACHIEVEMENT ID: 392840
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+19. We May Be Too Late...
+TITLE: We May Be Too Late...
+AUTHOR: Souzooka
+DESCRIPTION: Arrive at the Mission Care Center with Stephanie as Joshua.
+COLOR IMAGE: Official/Color/We May Be Too Late.png
+GRAYSCALE IMAGE: Official/Grayscale/We May Be Too Late.png
+ACHIEVEMENT ID: 392841
+POINTS: 5
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+20. Waiting is the Hardest Part
+TITLE: Waiting is the Hardest Part
+AUTHOR: Souzooka
+DESCRIPTION: Assist in rescuing a collapsed person in Del Ray Inner Park as Joshua, then bring them food without spilling too much.
+COLOR IMAGE: Official/Color/Waiting is the Hardest Part.png
+GRAYSCALE IMAGE: Official/Grayscale/Waiting is the Hardest Part.png
+ACHIEVEMENT ID: 392842
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+21. Flotsam's Circus Troupe
+TITLE: Flotsam's Circus Troupe
+AUTHOR: Souzooka
+DESCRIPTION: Convince the ringmaster in Del Ray Inner Park to keep pursuing his passion as Joshua.
+COLOR IMAGE: Official/Color/Flotsam's Circus Troupe.png
+GRAYSCALE IMAGE: Official/Grayscale/Flotsam's Circus Troupe.png
+ACHIEVEMENT ID: 392843
+POINTS: 2
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+22. Conflict Resolution
+TITLE: Conflict Resolution
+AUTHOR: Souzooka
+DESCRIPTION: Reunite Stephanie with her mother as Joshua.
+COLOR IMAGE: Official/Color/Conflict Resolution.png
+GRAYSCALE IMAGE: Official/Grayscale/Conflict Resolution.png
+ACHIEVEMENT ID: 392844
+POINTS: 5
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+23. Let's Go Home, Princess
+TITLE: Let's Go Home, Princess
+AUTHOR: Souzooka
+DESCRIPTION: Obtain Ending 1-A.
+COLOR IMAGE: Official/Color/Let's Go Home, Princess.png
+GRAYSCALE IMAGE: Official/Grayscale/Let's Go Home, Princess.png
+ACHIEVEMENT ID: 392845
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+24. Master of Disguise
+TITLE: Master of Disguise
+AUTHOR: Souzooka
+DESCRIPTION: Escape out of the gate of the Police Station parking lot as Amber.
+COLOR IMAGE: Official/Color/Master of Disguise.png
+GRAYSCALE IMAGE: Official/Grayscale/Master of Disguise.png
+ACHIEVEMENT ID: 392846
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+25. Just Another Day in Paradise
+TITLE: Just Another Day in Paradise
+AUTHOR: Souzooka
+DESCRIPTION: Escape the police detective in the Downtown Geo Area as Amber.
+COLOR IMAGE: Official/Color/Just Another Day in Paradise.png
+GRAYSCALE IMAGE: Official/Grayscale/Just Another Day in Paradise.png
+ACHIEVEMENT ID: 392847
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+26. Aidan Today, Saiban Tomorrow
+TITLE: Aidan Today, Saiban Tomorrow
+AUTHOR: Souzooka
+DESCRIPTION: Obtain Ending 2-B. Free Mode is disallowed.
+COLOR IMAGE: Official/Color/Aidan Today, Saiban Tomorrow.png
+GRAYSCALE IMAGE: Official/Grayscale/Aidan Today, Saiban Tomorrow.png
+ACHIEVEMENT ID: 392848
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+27. Hot Pursuit
+TITLE: Hot Pursuit
+AUTHOR: Souzooka
+DESCRIPTION: Escape the police detective again in the Hudson Tunnel Area as Amber.
+COLOR IMAGE: Official/Color/Hot Pursuit.png
+GRAYSCALE IMAGE: Official/Grayscale/Hot Pursuit.png
+ACHIEVEMENT ID: 392849
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+28. Leave a 5-Star Review
+TITLE: Leave a 5-Star Review
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Flawed Sapphire.
+COLOR IMAGE: Official/Color/Leave a 5-Star Review.png
+GRAYSCALE IMAGE: Official/Grayscale/Leave a 5-Star Review.png
+ACHIEVEMENT ID: 392850
+POINTS: 4
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+29. Too Much Eggnog
+TITLE: Too Much Eggnog
+AUTHOR: Souzooka
+DESCRIPTION: Rescue the unconscious man in the Hudson Tunnel Area as Amber.
+COLOR IMAGE: Official/Color/Too Much Eggnog.png
+GRAYSCALE IMAGE: Official/Grayscale/Too Much Eggnog.png
+ACHIEVEMENT ID: 392851
+POINTS: 2
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+30. I'm a Friend of Amber Brazil
+TITLE: I'm a Friend of Amber Brazil
+AUTHOR: Souzooka
+DESCRIPTION: Escape the police detective (again) in the Landmark Apartments Area as Amber.
+COLOR IMAGE: Official/Color/I'm a Friend of Amber Brazil.png
+GRAYSCALE IMAGE: Official/Grayscale/I'm a Friend of Amber Brazil.png
+ACHIEVEMENT ID: 392852
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+31. FYI I am a Spy
+TITLE: FYI I am a Spy
+AUTHOR: Souzooka
+DESCRIPTION: Obtain Ending 2-A.
+COLOR IMAGE: Official/Color/FYI I am a Spy.png
+GRAYSCALE IMAGE: Official/Grayscale/FYI I am a Spy.png
+ACHIEVEMENT ID: 392853
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+32. When's This Rain Gonna Stop?
+TITLE: When's This Rain Gonna Stop?
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Small Opal.
+COLOR IMAGE: Official/Color/When's This Rain Gonna Stop_.png
+GRAYSCALE IMAGE: Official/Grayscale/When's This Rain Gonna Stop_.png
+ACHIEVEMENT ID: 392854
+POINTS: 4
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+33. Disaster-Prepared
+TITLE: Disaster-Prepared
+AUTHOR: Souzooka
+DESCRIPTION: In the Tutorial, complete the training program and receive a performance evaluation.
+COLOR IMAGE: Official/Color/Disaster-Prepared.png
+GRAYSCALE IMAGE: Official/Grayscale/Disaster-Prepared.png
+ACHIEVEMENT ID: 392855
+POINTS: 1
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+34. She Didn't Have Any Money
+TITLE: She Didn't Have Any Money
+AUTHOR: Souzooka
+DESCRIPTION: Obtain ending 3-B. Free Mode is disallowed.
+COLOR IMAGE: Official/Color/She Didn't Have Any Money.png
+GRAYSCALE IMAGE: Official/Grayscale/She Didn't Have Any Money.png
+ACHIEVEMENT ID: 393429
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+35. Wheelman
+TITLE: Wheelman
+AUTHOR: Souzooka
+DESCRIPTION: Replace a tire on your taxi as Isaac.
+COLOR IMAGE: Official/Color/Wheelman.png
+GRAYSCALE IMAGE: Official/Grayscale/Wheelman.png
+ACHIEVEMENT ID: 393430
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+36. Great Parking and Ease of Access
+TITLE: Great Parking and Ease of Access
+AUTHOR: Souzooka
+DESCRIPTION: Find a taxi repair shop as Isaac.
+COLOR IMAGE: Official/Color/Great Parking and Ease of Access.png
+GRAYSCALE IMAGE: Official/Grayscale/Great Parking and Ease of Access.png
+ACHIEVEMENT ID: 393431
+POINTS: 5
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+37. 25 Hour Lifeguard
+TITLE: 25 Hour Lifeguard
+AUTHOR: Souzooka
+DESCRIPTION: Rescue Sophia from a flooded room in the NorCal R&D Department as Isaac.
+COLOR IMAGE: Official/Color/25 Hour Lifeguard.png
+GRAYSCALE IMAGE: Official/Grayscale/25 Hour Lifeguard.png
+ACHIEVEMENT ID: 393432
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+38. I Picked Up an Attractive Female in Downtown Geo
+TITLE: I Picked Up an Attractive Female in Downtown Geo
+AUTHOR: Souzooka
+DESCRIPTION: Obtain Ending 3-A.
+COLOR IMAGE: Official/Color/I Picked Up an Attractive Female in Downtown Geo.png
+GRAYSCALE IMAGE: Official/Grayscale/I Picked Up an Attractive Female in Downtown Geo.png
+ACHIEVEMENT ID: 393433
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+39. Up & Running
+TITLE: Up & Running
+AUTHOR: Souzooka
+DESCRIPTION: Deliver the maintenance worker to Downtown Geo and receive the best assessment as Isaac.
+COLOR IMAGE: Official/Color/Up & Running.png
+GRAYSCALE IMAGE: Official/Grayscale/Up & Running.png
+ACHIEVEMENT ID: 393434
+POINTS: 1
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+40. Frozen Memories
+TITLE: Frozen Memories
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Hot Dog Compass and relive a bad memory as Paige.
+COLOR IMAGE: Official/Color/Frozen Memories.png
+GRAYSCALE IMAGE: Official/Grayscale/Frozen Memories.png
+ACHIEVEMENT ID: 393620
+POINTS: 1
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+41. Tight Squeeze
+TITLE: Tight Squeeze
+AUTHOR: Souzooka
+DESCRIPTION: Consider using Vegetable Oil to free the trapped teacher as Paige.
+COLOR IMAGE: Official/Color/Tight Squeeze.png
+GRAYSCALE IMAGE: Official/Grayscale/Tight Squeeze.png
+ACHIEVEMENT ID: 393621
+POINTS: 2
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+42. Evacuate to the Gym
+TITLE: Evacuate to the Gym
+AUTHOR: Souzooka
+DESCRIPTION: Reach the gymnasium as Paige.
+COLOR IMAGE: Official/Color/Evacuate to the Gym.png
+GRAYSCALE IMAGE: Official/Grayscale/Evacuate to the Gym.png
+ACHIEVEMENT ID: 393622
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+43. You're a Lot Like Me
+TITLE: You're a Lot Like Me
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Crimson Ruby.
+COLOR IMAGE: Official/Color/You're a Lot Like Me.png
+GRAYSCALE IMAGE: Official/Grayscale/You're a Lot Like Me.png
+ACHIEVEMENT ID: 393623
+POINTS: 4
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+44. Forgive or Forget
+TITLE: Forgive or Forget
+AUTHOR: Souzooka
+DESCRIPTION: Obtain Ending 4-A.
+COLOR IMAGE: Official/Color/Forgive or Forget.png
+GRAYSCALE IMAGE: Official/Grayscale/Forgive or Forget.png
+ACHIEVEMENT ID: 393624
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+45. My Life as a Teenage Onryou
+TITLE: My Life as a Teenage Onryou
+AUTHOR: Souzooka
+DESCRIPTION: Obtain Ending 4-B.
+COLOR IMAGE: Official/Color/My Life as a Teenage Onryou.png
+GRAYSCALE IMAGE: Official/Grayscale/My Life as a Teenage Onryou.png
+ACHIEVEMENT ID: 393625
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+46. Your Name is MacGyver
+TITLE: Your Name is MacGyver
+AUTHOR: Souzooka
+DESCRIPTION: Assemble Assembled Oars.
+COLOR IMAGE: Official/Color/Your Name is MacGyver.png
+GRAYSCALE IMAGE: Official/Grayscale/Your Name is MacGyver.png
+ACHIEVEMENT ID: 393626
+POINTS: 5
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+47. Memory Fragment - Brave
+TITLE: Memory Fragment - Brave
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Brave memory fragment as Ivan.
+COLOR IMAGE: Official/Color/Memory Fragment - Brave.png
+GRAYSCALE IMAGE: Official/Grayscale/Memory Fragment - Brave.png
+ACHIEVEMENT ID: 393627
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+48. Memory Fragment - Curious
+TITLE: Memory Fragment - Curious
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Curious memory fragment as Ivan.
+COLOR IMAGE: Official/Color/Memory Fragment - Curious.png
+GRAYSCALE IMAGE: Official/Grayscale/Memory Fragment - Curious.png
+ACHIEVEMENT ID: 393628
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+49. Memory Fragment - Devoted
+TITLE: Memory Fragment - Devoted
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Devoted memory fragment as Ivan.
+COLOR IMAGE: Official/Color/Memory Fragment - Devoted.png
+GRAYSCALE IMAGE: Official/Grayscale/Memory Fragment - Devoted.png
+ACHIEVEMENT ID: 393629
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+50. Memory Fragment - Evil
+TITLE: Memory Fragment - Evil
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Evil memory fragment as Ivan.
+COLOR IMAGE: Official/Color/Memory Fragment - Evil.png
+GRAYSCALE IMAGE: Official/Grayscale/Memory Fragment - Evil.png
+ACHIEVEMENT ID: 393630
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+51. Memory Fragment - Friendship
+TITLE: Memory Fragment - Friendship
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Friendship memory fragment as Ivan.
+COLOR IMAGE: Official/Color/Memory Fragment - Friendship.png
+GRAYSCALE IMAGE: Official/Grayscale/Memory Fragment - Friendship.png
+ACHIEVEMENT ID: 393631
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+52. Memory Fragment - Honorable
+TITLE: Memory Fragment - Honorable
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Honorable memory fragment as Ivan.
+COLOR IMAGE: Official/Color/Memory Fragment - Honorable.png
+GRAYSCALE IMAGE: Official/Grayscale/Memory Fragment - Honorable.png
+ACHIEVEMENT ID: 393632
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+53. Memory Fragment - In Love
+TITLE: Memory Fragment - In Love
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the In Love memory fragment as Ivan.
+COLOR IMAGE: Official/Color/Memory Fragment - In Love.png
+GRAYSCALE IMAGE: Official/Grayscale/Memory Fragment - In Love.png
+ACHIEVEMENT ID: 393633
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+54. Memory Fragment - Loyal
+TITLE: Memory Fragment - Loyal
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Loyal memory fragment as Ivan.
+COLOR IMAGE: Official/Color/Memory Fragment - Loyal.png
+GRAYSCALE IMAGE: Official/Grayscale/Memory Fragment - Loyal.png
+ACHIEVEMENT ID: 393634
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+55. Memory Fragment - Narcissist
+TITLE: Memory Fragment - Narcissist
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Narcissist memory fragment as Ivan.
+COLOR IMAGE: Official/Color/Memory Fragment - Narcissist.png
+GRAYSCALE IMAGE: Official/Grayscale/Memory Fragment - Narcissist.png
+ACHIEVEMENT ID: 393635
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+56. Memory Fragment - Pervert
+TITLE: Memory Fragment - Pervert
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Pervert memory fragment as Ivan.
+COLOR IMAGE: Official/Color/Memory Fragment - Pervert.png
+GRAYSCALE IMAGE: Official/Grayscale/Memory Fragment - Pervert.png
+ACHIEVEMENT ID: 393636
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+57. Do You Think Love Can Bloom, Even in a Disaster?
+TITLE: Do You Think Love Can Bloom, Even in a Disaster?
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Large Diamond.
+COLOR IMAGE: Official/Color/Do You Think Love Can Bloom, Even in a Disaster_.png
+GRAYSCALE IMAGE: Official/Grayscale/Do You Think Love Can Bloom, Even in a Disaster_.png
+ACHIEVEMENT ID: 393637
+POINTS: 4
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+58. No Central Heating
+TITLE: No Central Heating
+AUTHOR: Souzooka
+DESCRIPTION: Reach Ivan's apartment as Ivan.
+COLOR IMAGE: Official/Color/No Central Heating.png
+GRAYSCALE IMAGE: Official/Grayscale/No Central Heating.png
+ACHIEVEMENT ID: 393638
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+59. Prosperity Built From Sacrifice
+TITLE: Prosperity Built From Sacrifice
+AUTHOR: Souzooka
+DESCRIPTION: Obtain Ending 5-A.
+COLOR IMAGE: Official/Color/Prosperity Built From Sacrifice.png
+GRAYSCALE IMAGE: Official/Grayscale/Prosperity Built From Sacrifice.png
+ACHIEVEMENT ID: 393639
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+60. I'm Just Warming Up
+TITLE: I'm Just Warming Up
+AUTHOR: Souzooka
+DESCRIPTION: Beat the game and witness the credits on the Easy difficulty or higher.
+COLOR IMAGE: Official/Color/I'm Just Warming Up.png
+GRAYSCALE IMAGE: Official/Grayscale/I'm Just Warming Up.png
+ACHIEVEMENT ID: 393640
+POINTS: 5
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+61. I Saw the Sun Shining Through the Clouds
+TITLE: I Saw the Sun Shining Through the Clouds
+AUTHOR: Souzooka
+DESCRIPTION: Obtain Ending 6-A.
+COLOR IMAGE: Official/Color/I Saw the Sun Shining Through the Clouds.png
+GRAYSCALE IMAGE: Official/Grayscale/I Saw the Sun Shining Through the Clouds.png
+ACHIEVEMENT ID: 393641
+POINTS: 25
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+62. This'll Make a Good Story
+TITLE: This'll Make a Good Story
+AUTHOR: Souzooka
+DESCRIPTION: Obtain Ending 7-A.
+COLOR IMAGE: Official/Color/This'll Make a Good Story.png
+GRAYSCALE IMAGE: Official/Grayscale/This'll Make a Good Story.png
+ACHIEVEMENT ID: 393642
+POINTS: 25
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+63. Memory Fragment - Selfish
+TITLE: Memory Fragment - Selfish
+AUTHOR: Souzooka
+DESCRIPTION: Obtain the Selfish memory fragment as Ivan.
+COLOR IMAGE: Official/Color/Memory Fragment - Selfish.png
+GRAYSCALE IMAGE: Official/Grayscale/Memory Fragment - Selfish.png
+ACHIEVEMENT ID: 393643
+POINTS: 3
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+64. A Worldwide Pandemic (& Knuckles)
+TITLE: A Worldwide Pandemic (& Knuckles)
+AUTHOR: Souzooka
+DESCRIPTION: Obtain Ending 5-C. Free Mode is disallowed.
+COLOR IMAGE: Official/Color/A Worldwide Pandemic (& Knuckles).png
+GRAYSCALE IMAGE: Official/Grayscale/A Worldwide Pandemic (& Knuckles).png
+ACHIEVEMENT ID: 393644
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+65. Grab an Umbrella
+TITLE: Grab an Umbrella
+AUTHOR: Souzooka
+DESCRIPTION: Obtain Ending 5-B.
+COLOR IMAGE: Official/Color/Grab an Umbrella.png
+GRAYSCALE IMAGE: Official/Grayscale/Grab an Umbrella.png
+ACHIEVEMENT ID: 393645
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+66. I'm on Fire!
+TITLE: I'm on Fire!
+AUTHOR: Souzooka
+DESCRIPTION: Beat the game and witness the credits on the Hard difficulty.
+COLOR IMAGE: Official/Color/I'm on Fire!.png
+GRAYSCALE IMAGE: Official/Grayscale/I'm on Fire!.png
+ACHIEVEMENT ID: 393646
+POINTS: 25
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+67. This Would Have Made a Good Story
+TITLE: This Would Have Made a Good Story
+AUTHOR: Souzooka
+DESCRIPTION: Obtain Ending 7-B. Free Mode is disallowed.
+COLOR IMAGE: Official/Color/This Would Have Made a Good Story.png
+GRAYSCALE IMAGE: Official/Grayscale/This Would Have Made a Good Story.png
+ACHIEVEMENT ID: 393647
+POINTS: 25
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+68. Rush Hour
+TITLE: Rush Hour
+AUTHOR: Souzooka
+DESCRIPTION: Without dying and on Hard difficulty, complete Isaac's chapter in 4 minutes and 15 seconds or less in Free Mode and obtain any ending.
+COLOR IMAGE: Official/Color/Rush Hour.png
+GRAYSCALE IMAGE: Official/Grayscale/Rush Hour.png
+ACHIEVEMENT ID: 393759
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+69. Survivor - Joshua
+TITLE: Survivor - Joshua
+AUTHOR: Souzooka
+DESCRIPTION: Without dying and on Hard difficulty, complete Joshua's chapter in 32 minutes or less in Free Mode and obtain Ending 1-B or 1-C.
+COLOR IMAGE: Official/Color/Survivor - Joshua.png
+GRAYSCALE IMAGE: Official/Grayscale/Survivor - Joshua.png
+ACHIEVEMENT ID: 394216
+POINTS: 25
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+70. Survivor - Amber
+TITLE: Survivor - Amber
+AUTHOR: Souzooka
+DESCRIPTION: Without dying and on Hard difficulty, complete Amber's chapter in 29 minutes or less in Free Mode and obtain Ending 2-A.
+COLOR IMAGE: Official/Color/Survivor - Amber.png
+GRAYSCALE IMAGE: Official/Grayscale/Survivor - Amber.png
+ACHIEVEMENT ID: 394217
+POINTS: 25
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+71. Survivor - Isaac
+TITLE: Survivor - Isaac
+AUTHOR: Souzooka
+DESCRIPTION: Without dying and on Hard difficulty, complete Isaac's chapter in 23 minutes or less in Free Mode and obtain Ending 3-A.
+COLOR IMAGE: Official/Color/Survivor - Isaac.png
+GRAYSCALE IMAGE: Official/Grayscale/Survivor - Isaac.png
+ACHIEVEMENT ID: 394218
+POINTS: 25
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+72. Survivor - Paige
+TITLE: Survivor - Paige
+AUTHOR: Souzooka
+DESCRIPTION: Without dying and on Hard difficulty, complete Paige's chapter in 12 minutes and 15 seconds or less in Free Mode and obtain Ending 4-A.
+COLOR IMAGE: Official/Color/Survivor - Paige.png
+GRAYSCALE IMAGE: Official/Grayscale/Survivor - Paige.png
+ACHIEVEMENT ID: 394219
+POINTS: 25
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+73. Survivor - Ivan
+TITLE: Survivor - Ivan
+AUTHOR: Souzooka
+DESCRIPTION: Without dying and on Hard difficulty, complete Ivan's chapter in 20 minutes and 15 seconds or less in Free Mode and obtain Ending 5-B.
+COLOR IMAGE: Official/Color/Survivor - Ivan.png
+GRAYSCALE IMAGE: Official/Grayscale/Survivor - Ivan.png
+ACHIEVEMENT ID: 394220
+POINTS: 25
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+74. Collection - Coat
+TITLE: Collection - Coat
+AUTHOR: Souzooka
+DESCRIPTION: Obtain all items in the Coat category of the Collection.
+COLOR IMAGE: Official/Color/Collection - Coat.png
+GRAYSCALE IMAGE: Official/Grayscale/Collection - Coat.png
+ACHIEVEMENT ID: 394415
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+75. Collection - Inner Wear
+TITLE: Collection - Inner Wear
+AUTHOR: Souzooka
+DESCRIPTION: Obtain all items in the Inner Wear category of the Collection.
+COLOR IMAGE: Official/Color/Collection - Inner Wear.png
+GRAYSCALE IMAGE: Official/Grayscale/Collection - Inner Wear.png
+ACHIEVEMENT ID: 394416
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+76. Collection - Pants/Skirts
+TITLE: Collection - Pants/Skirts
+AUTHOR: Souzooka
+DESCRIPTION: Obtain all items in the Pants/Skirts category of the Collection.
+COLOR IMAGE: Official/Color/Collection - Pants_Skirts.png
+GRAYSCALE IMAGE: Official/Grayscale/Collection - Pants_Skirts.png
+ACHIEVEMENT ID: 394417
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+77. Collection - Head
+TITLE: Collection - Head
+AUTHOR: Souzooka
+DESCRIPTION: Obtain all items in the Head category of the Collection.
+COLOR IMAGE: Official/Color/Collection - Head.png
+GRAYSCALE IMAGE: Official/Grayscale/Collection - Head.png
+ACHIEVEMENT ID: 394418
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+78. Collection - Hands
+TITLE: Collection - Hands
+AUTHOR: Souzooka
+DESCRIPTION: Obtain all items in the Hands category of the Collection.
+COLOR IMAGE: Official/Color/Collection - Hands.png
+GRAYSCALE IMAGE: Official/Grayscale/Collection - Hands.png
+ACHIEVEMENT ID: 394419
+POINTS: 5
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+79. Collection - Shoes
+TITLE: Collection - Shoes
+AUTHOR: Souzooka
+DESCRIPTION: Obtain all items in the Shoes category of the Collection.
+COLOR IMAGE: Official/Color/Collection - Shoes.png
+GRAYSCALE IMAGE: Official/Grayscale/Collection - Shoes.png
+ACHIEVEMENT ID: 394420
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+80. Collection - Other
+TITLE: Collection - Other
+AUTHOR: Souzooka
+DESCRIPTION: Obtain all items in the Other category of the Collection.
+COLOR IMAGE: Official/Color/Collection - Other.png
+GRAYSCALE IMAGE: Official/Grayscale/Collection - Other.png
+ACHIEVEMENT ID: 394421
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+81. Compass Novice
+TITLE: Compass Novice
+AUTHOR: Souzooka
+DESCRIPTION: Obtain 20 compasses.
+COLOR IMAGE: Official/Color/Compass Novice.png
+GRAYSCALE IMAGE: Official/Grayscale/Compass Novice.png
+ACHIEVEMENT ID: 394422
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+82. Compass Enthusiast
+TITLE: Compass Enthusiast
+AUTHOR: Souzooka
+DESCRIPTION: Obtain 40 compasses.
+COLOR IMAGE: Official/Color/Compass Enthusiast.png
+GRAYSCALE IMAGE: Official/Grayscale/Compass Enthusiast.png
+ACHIEVEMENT ID: 394423
+POINTS: 10
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+83. Compass Master
+TITLE: Compass Master
+AUTHOR: Souzooka
+DESCRIPTION: Obtain all 65 compasses.
+COLOR IMAGE: Official/Color/Compass Master.png
+GRAYSCALE IMAGE: Official/Grayscale/Compass Master.png
+ACHIEVEMENT ID: 394424
+POINTS: 25
+LOGIC: (not found)
+COLOR STATUS: Downloaded
+GRAYSCALE STATUS: Downloaded
+
+==================== UNOFFICIAL ACHIEVEMENTS (0) ====================
+
+(None found)

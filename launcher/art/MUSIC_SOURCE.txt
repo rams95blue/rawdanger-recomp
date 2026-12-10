@@ -8,4 +8,4 @@ launcher switches it on and off.
 "SHINOHARA NAME L.flac" (the character-select / name entry music) is from the Raw Danger! (PS2) game rip:
 https://downloads.khinsider.com/game-soundtracks/album/raw-danger-ps2-gamerip-2006
 
-The music belongs to Irem. It is not part of rawdanger-recomp and is not included in its download; put your own copy here.
+The music belongs to Irem. It ships in this folder with the launcher; replace it with any file of your own to change the music.

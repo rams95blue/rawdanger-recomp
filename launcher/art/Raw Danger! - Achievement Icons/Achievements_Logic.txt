@@ -1,0 +1,344 @@
+﻿GAME: Raw Danger!
+SOURCE: https://retroachievements.org/game/5616
+EXPORTED: 2026-11-18T23:05:09.910Z
+LOGIC FOUND: 0 / 83  (from none)
+CODE NOTES: 0 addresses
+NOTE: client set (r=patch): JSON.parse: unexpected character at line 1 column 1 of the JSON data
+NOTE: client set (r=achievementsets): JSON.parse: unexpected character at line 1 column 1 of the JSON data
+NOTE: client set: the page data carries no sign-in token for this browser (signed out, or the site keeps it elsewhere)
+
+Each achievement: its unlock logic in RetroAchievements' own syntax (LOGIC), then the same in words. Addresses are
+the PS2's main memory; the text in brackets is the set authors' code note for that address.
+rawdanger-recomp: put this whole folder in launcher\art; RawDangerPC.exe finds RA_Set_*.json and the game checks the set offline.
+
+==== Hi, I'm Geo!  (Official, 1 points, ID 392823)
+In the underground convention center, find a costume of Geo and try it on as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== I Have Special Eyes  (Official, 1 points, ID 392824)
+In the underground convention center, find and return a woman's lost contact lenses as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Occupational Hazard  (Official, 1 points, ID 392825)
+In the underground convention center, return the Italian Recipe to the chef as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Maybe They'll Have Free Drinks There  (Official, 1 points, ID 392826)
+In the underground convention center, serve a drunk guest a few more bottles of wine as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Good Guy Josh  (Official, 1 points, ID 392827)
+In the underground convention center, help Stephanie find the mother of the lost child as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Peeping Josh  (Official, 3 points, ID 392828)
+In the underground convention center, find a (small) hole in the wall as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Behind the Scenes  (Official, 2 points, ID 392829)
+In the underground convention center, find and give an investigative reporter a Waitress Uniform as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== I Only Drink Cascade Mineral Water  (Official, 2 points, ID 392830)
+In the underground convention center, refill the water pitcher with water from the leaking water pipe and deliver it to the mayor without spilling too much as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Candid Caper  (Official, 2 points, ID 392831)
+In the underground convention center, find and pick up a picture of Stephanie as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Out of the Frying Pan  (Official, 5 points, ID 392832)
+Escape the underground convention center as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Cold as Ice  (Official, 4 points, ID 392833)
+Obtain the Cheap Pearl.
+LOGIC: (not found on the website for this achievement)
+
+==== Hot Like Fire  (Official, 3 points, ID 392834)
+In the Downtown Station Area, light a band of wreathes on fire as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== We Just Gotta Wait  (Official, 5 points, ID 392835)
+Arrive at the evacuation point in West Junction as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Popup Chef  (Official, 3 points, ID 392836)
+At the West Junction evacuation point, cook a meal with the chef as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== I Need a Hero  (Official, 5 points, ID 392837)
+At the East Junction, rescue a trapped woman and girl as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Future Regret  (Official, 10 points, ID 392838)
+Obtain either Ending 1-B or 1-C.
+LOGIC: (not found on the website for this achievement)
+
+==== Social Link Rank Up  (Official, 1 points, ID 392839)
+Adopt a new name for Stephanie as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Kitchen Nightmare  (Official, 3 points, ID 392840)
+Using the large pot, cook a meal for yourself and/or Stephanie inside the Angelina restaurant as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== We May Be Too Late...  (Official, 5 points, ID 392841)
+Arrive at the Mission Care Center with Stephanie as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Waiting is the Hardest Part  (Official, 3 points, ID 392842)
+Assist in rescuing a collapsed person in Del Ray Inner Park as Joshua, then bring them food without spilling too much.
+LOGIC: (not found on the website for this achievement)
+
+==== Flotsam's Circus Troupe  (Official, 2 points, ID 392843)
+Convince the ringmaster in Del Ray Inner Park to keep pursuing his passion as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Conflict Resolution  (Official, 5 points, ID 392844)
+Reunite Stephanie with her mother as Joshua.
+LOGIC: (not found on the website for this achievement)
+
+==== Let's Go Home, Princess  (Official, 10 points, ID 392845)
+Obtain Ending 1-A.
+LOGIC: (not found on the website for this achievement)
+
+==== Master of Disguise  (Official, 3 points, ID 392846)
+Escape out of the gate of the Police Station parking lot as Amber.
+LOGIC: (not found on the website for this achievement)
+
+==== Just Another Day in Paradise  (Official, 3 points, ID 392847)
+Escape the police detective in the Downtown Geo Area as Amber.
+LOGIC: (not found on the website for this achievement)
+
+==== Aidan Today, Saiban Tomorrow  (Official, 10 points, ID 392848)
+Obtain Ending 2-B. Free Mode is disallowed.
+LOGIC: (not found on the website for this achievement)
+
+==== Hot Pursuit  (Official, 3 points, ID 392849)
+Escape the police detective again in the Hudson Tunnel Area as Amber.
+LOGIC: (not found on the website for this achievement)
+
+==== Leave a 5-Star Review  (Official, 4 points, ID 392850)
+Obtain the Flawed Sapphire.
+LOGIC: (not found on the website for this achievement)
+
+==== Too Much Eggnog  (Official, 2 points, ID 392851)
+Rescue the unconscious man in the Hudson Tunnel Area as Amber.
+LOGIC: (not found on the website for this achievement)
+
+==== I'm a Friend of Amber Brazil  (Official, 3 points, ID 392852)
+Escape the police detective (again) in the Landmark Apartments Area as Amber.
+LOGIC: (not found on the website for this achievement)
+
+==== FYI I am a Spy  (Official, 10 points, ID 392853)
+Obtain Ending 2-A.
+LOGIC: (not found on the website for this achievement)
+
+==== When's This Rain Gonna Stop?  (Official, 4 points, ID 392854)
+Obtain the Small Opal.
+LOGIC: (not found on the website for this achievement)
+
+==== Disaster-Prepared  (Official, 1 points, ID 392855)
+In the Tutorial, complete the training program and receive a performance evaluation.
+LOGIC: (not found on the website for this achievement)
+
+==== She Didn't Have Any Money  (Official, 10 points, ID 393429)
+Obtain ending 3-B. Free Mode is disallowed.
+LOGIC: (not found on the website for this achievement)
+
+==== Wheelman  (Official, 3 points, ID 393430)
+Replace a tire on your taxi as Isaac.
+LOGIC: (not found on the website for this achievement)
+
+==== Great Parking and Ease of Access  (Official, 5 points, ID 393431)
+Find a taxi repair shop as Isaac.
+LOGIC: (not found on the website for this achievement)
+
+==== 25 Hour Lifeguard  (Official, 3 points, ID 393432)
+Rescue Sophia from a flooded room in the NorCal R&D Department as Isaac.
+LOGIC: (not found on the website for this achievement)
+
+==== I Picked Up an Attractive Female in Downtown Geo  (Official, 10 points, ID 393433)
+Obtain Ending 3-A.
+LOGIC: (not found on the website for this achievement)
+
+==== Up & Running  (Official, 1 points, ID 393434)
+Deliver the maintenance worker to Downtown Geo and receive the best assessment as Isaac.
+LOGIC: (not found on the website for this achievement)
+
+==== Frozen Memories  (Official, 1 points, ID 393620)
+Obtain the Hot Dog Compass and relive a bad memory as Paige.
+LOGIC: (not found on the website for this achievement)
+
+==== Tight Squeeze  (Official, 2 points, ID 393621)
+Consider using Vegetable Oil to free the trapped teacher as Paige.
+LOGIC: (not found on the website for this achievement)
+
+==== Evacuate to the Gym  (Official, 3 points, ID 393622)
+Reach the gymnasium as Paige.
+LOGIC: (not found on the website for this achievement)
+
+==== You're a Lot Like Me  (Official, 4 points, ID 393623)
+Obtain the Crimson Ruby.
+LOGIC: (not found on the website for this achievement)
+
+==== Forgive or Forget  (Official, 10 points, ID 393624)
+Obtain Ending 4-A.
+LOGIC: (not found on the website for this achievement)
+
+==== My Life as a Teenage Onryou  (Official, 10 points, ID 393625)
+Obtain Ending 4-B.
+LOGIC: (not found on the website for this achievement)
+
+==== Your Name is MacGyver  (Official, 5 points, ID 393626)
+Assemble Assembled Oars.
+LOGIC: (not found on the website for this achievement)
+
+==== Memory Fragment - Brave  (Official, 3 points, ID 393627)
+Obtain the Brave memory fragment as Ivan.
+LOGIC: (not found on the website for this achievement)
+
+==== Memory Fragment - Curious  (Official, 3 points, ID 393628)
+Obtain the Curious memory fragment as Ivan.
+LOGIC: (not found on the website for this achievement)
+
+==== Memory Fragment - Devoted  (Official, 3 points, ID 393629)
+Obtain the Devoted memory fragment as Ivan.
+LOGIC: (not found on the website for this achievement)
+
+==== Memory Fragment - Evil  (Official, 3 points, ID 393630)
+Obtain the Evil memory fragment as Ivan.
+LOGIC: (not found on the website for this achievement)
+
+==== Memory Fragment - Friendship  (Official, 3 points, ID 393631)
+Obtain the Friendship memory fragment as Ivan.
+LOGIC: (not found on the website for this achievement)
+
+==== Memory Fragment - Honorable  (Official, 3 points, ID 393632)
+Obtain the Honorable memory fragment as Ivan.
+LOGIC: (not found on the website for this achievement)
+
+==== Memory Fragment - In Love  (Official, 3 points, ID 393633)
+Obtain the In Love memory fragment as Ivan.
+LOGIC: (not found on the website for this achievement)
+
+==== Memory Fragment - Loyal  (Official, 3 points, ID 393634)
+Obtain the Loyal memory fragment as Ivan.
+LOGIC: (not found on the website for this achievement)
+
+==== Memory Fragment - Narcissist  (Official, 3 points, ID 393635)
+Obtain the Narcissist memory fragment as Ivan.
+LOGIC: (not found on the website for this achievement)
+
+==== Memory Fragment - Pervert  (Official, 3 points, ID 393636)
+Obtain the Pervert memory fragment as Ivan.
+LOGIC: (not found on the website for this achievement)
+
+==== Do You Think Love Can Bloom, Even in a Disaster?  (Official, 4 points, ID 393637)
+Obtain the Large Diamond.
+LOGIC: (not found on the website for this achievement)
+
+==== No Central Heating  (Official, 3 points, ID 393638)
+Reach Ivan's apartment as Ivan.
+LOGIC: (not found on the website for this achievement)
+
+==== Prosperity Built From Sacrifice  (Official, 10 points, ID 393639)
+Obtain Ending 5-A.
+LOGIC: (not found on the website for this achievement)
+
+==== I'm Just Warming Up  (Official, 5 points, ID 393640)
+Beat the game and witness the credits on the Easy difficulty or higher.
+LOGIC: (not found on the website for this achievement)
+
+==== I Saw the Sun Shining Through the Clouds  (Official, 25 points, ID 393641)
+Obtain Ending 6-A.
+LOGIC: (not found on the website for this achievement)
+
+==== This'll Make a Good Story  (Official, 25 points, ID 393642)
+Obtain Ending 7-A.
+LOGIC: (not found on the website for this achievement)
+
+==== Memory Fragment - Selfish  (Official, 3 points, ID 393643)
+Obtain the Selfish memory fragment as Ivan.
+LOGIC: (not found on the website for this achievement)
+
+==== A Worldwide Pandemic (& Knuckles)  (Official, 10 points, ID 393644)
+Obtain Ending 5-C. Free Mode is disallowed.
+LOGIC: (not found on the website for this achievement)
+
+==== Grab an Umbrella  (Official, 10 points, ID 393645)
+Obtain Ending 5-B.
+LOGIC: (not found on the website for this achievement)
+
+==== I'm on Fire!  (Official, 25 points, ID 393646)
+Beat the game and witness the credits on the Hard difficulty.
+LOGIC: (not found on the website for this achievement)
+
+==== This Would Have Made a Good Story  (Official, 25 points, ID 393647)
+Obtain Ending 7-B. Free Mode is disallowed.
+LOGIC: (not found on the website for this achievement)
+
+==== Rush Hour  (Official, 10 points, ID 393759)
+Without dying and on Hard difficulty, complete Isaac's chapter in 4 minutes and 15 seconds or less in Free Mode and obtain any ending.
+LOGIC: (not found on the website for this achievement)
+
+==== Survivor - Joshua  (Official, 25 points, ID 394216)
+Without dying and on Hard difficulty, complete Joshua's chapter in 32 minutes or less in Free Mode and obtain Ending 1-B or 1-C.
+LOGIC: (not found on the website for this achievement)
+
+==== Survivor - Amber  (Official, 25 points, ID 394217)
+Without dying and on Hard difficulty, complete Amber's chapter in 29 minutes or less in Free Mode and obtain Ending 2-A.
+LOGIC: (not found on the website for this achievement)
+
+==== Survivor - Isaac  (Official, 25 points, ID 394218)
+Without dying and on Hard difficulty, complete Isaac's chapter in 23 minutes or less in Free Mode and obtain Ending 3-A.
+LOGIC: (not found on the website for this achievement)
+
+==== Survivor - Paige  (Official, 25 points, ID 394219)
+Without dying and on Hard difficulty, complete Paige's chapter in 12 minutes and 15 seconds or less in Free Mode and obtain Ending 4-A.
+LOGIC: (not found on the website for this achievement)
+
+==== Survivor - Ivan  (Official, 25 points, ID 394220)
+Without dying and on Hard difficulty, complete Ivan's chapter in 20 minutes and 15 seconds or less in Free Mode and obtain Ending 5-B.
+LOGIC: (not found on the website for this achievement)
+
+==== Collection - Coat  (Official, 10 points, ID 394415)
+Obtain all items in the Coat category of the Collection.
+LOGIC: (not found on the website for this achievement)
+
+==== Collection - Inner Wear  (Official, 10 points, ID 394416)
+Obtain all items in the Inner Wear category of the Collection.
+LOGIC: (not found on the website for this achievement)
+
+==== Collection - Pants/Skirts  (Official, 10 points, ID 394417)
+Obtain all items in the Pants/Skirts category of the Collection.
+LOGIC: (not found on the website for this achievement)
+
+==== Collection - Head  (Official, 10 points, ID 394418)
+Obtain all items in the Head category of the Collection.
+LOGIC: (not found on the website for this achievement)
+
+==== Collection - Hands  (Official, 5 points, ID 394419)
+Obtain all items in the Hands category of the Collection.
+LOGIC: (not found on the website for this achievement)
+
+==== Collection - Shoes  (Official, 10 points, ID 394420)
+Obtain all items in the Shoes category of the Collection.
+LOGIC: (not found on the website for this achievement)
+
+==== Collection - Other  (Official, 10 points, ID 394421)
+Obtain all items in the Other category of the Collection.
+LOGIC: (not found on the website for this achievement)
+
+==== Compass Novice  (Official, 10 points, ID 394422)
+Obtain 20 compasses.
+LOGIC: (not found on the website for this achievement)
+
+==== Compass Enthusiast  (Official, 10 points, ID 394423)
+Obtain 40 compasses.
+LOGIC: (not found on the website for this achievement)
+
+==== Compass Master  (Official, 25 points, ID 394424)
+Obtain all 65 compasses.
+LOGIC: (not found on the website for this achievement)

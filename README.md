@@ -158,6 +158,9 @@ ps2recomp pipeline, kept for its research: docs/PS2RECOMP_PIPELINE.md.
 
 ```
 RawDangerPC.exe, launcher/   the launcher (C#, builds with launcher/build_mono.sh or Visual Studio)
+launcher/art/                the launcher's art, all of it kept in the repository and in every release: logos, icon, the cast
+                             portraits (f_*.png, characters.txt), the menu music, the achievement icons (and their zip), and
+                             the layered title words (rawdanger-title-art/*.psd)
 engine/ps2-native-recomp/    our fork of the engine (engine/FORK.md lists the patches, patches/native the same as files)
 patches/pnach/               the game's code patches as named sections (picked by the launcher by name)
 patches/framerate/           the 30 and 60 steps tables (SLUS-21501_30steps.pnach, _60steps.pnach)
