@@ -158,14 +158,17 @@ of the same engine: boot or a save state, frames captured every N frames, compar
 Bugs reported and still open, first: **a crash at f9147 in scene 21** after the in-game menu, on the 60 steps build (the game
 returned to 0x3DFD3192, a float: a return address written over; v0.10.13 prints the stack when it happens, so the next report
 shows whose); **a crash after loading a map from the debug select** (22a; not seen in v0.10.13: three maps of AREA 01 loaded from it, 1,000 frames each, no stop: an F9 recording of the map that stops would show it); **black spots on the ground in the rain** (22b);
-**slow scene loads** (15); **the hero's voice switching at once** (6); **specks under the Japanese title** (3). Asked for and not
+**slow scene loads** (15); **the hero's voice switching at once** (6); **specks under the Japanese title** (3, likely gone with the Japanese pictures list fixed). Asked for and not
 done yet: **Japanese text** (4: the game's texts and the PC menus), more speed.
 
 Asked for and not done yet, roughly by size:
 
 1. ~~Orbit camera~~: done in v0.9.0. ~~Fixed cameras OFF~~: v0.10.13, it only switched during a camera blend (a report in scene 21 stayed on the fixed camera for minutes); now from every step, checked in the tutorial. The livelier hero and the head turn need the follow camera, so they come back with it.
 2. ~~First-person mouse~~: done in v0.9.1 (the view turns with the left stick; checked with the stick, the mouse itself only in a slow test window).
-3. **Japanese title**: the menu over the words is fixed (v0.9.1). Still open: one or two tiny specks that drift down past the copyright lines, only with the Japanese logo picture and not the lens rain (they are not in the picture itself: something the US program draws picks them from the Japanese one).
+3. **Japanese title**: the menu over the words is fixed (v0.9.1). Likely gone with v0.10.13 (to be confirmed): the Japanese pictures list
+   held 3 pictures of TITLE\\ (the swapped key of the US title's pictures, some in the 32-bit layout, so noise); v0.10.13 leaves the
+   title and the menus out of it, and the title with the Japanese logo and no list shows no speck (30 frames, nothing moves above
+   the menu). Before: one or two tiny specks that drift down past the copyright lines, only with the Japanese logo picture and not the lens rain (they are not in the picture itself: something the US program draws picks them from the Japanese one).
 4. **Japanese text** for the menus and subtitles (an option, like the voices). Asked again with v0.10.12, for the game's texts and the
    PC menus (F1, launcher). What it takes (v0.10.13 survey): the launcher is in Japanese already (its 日本語 button). The game's
    texts are in four places: the program's own (documents, items, menus: a table of pointers in the US program), the maps'
