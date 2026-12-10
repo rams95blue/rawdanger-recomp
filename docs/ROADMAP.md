@@ -157,7 +157,7 @@ of the same engine: boot or a save state, frames captured every N frames, compar
 
 Bugs reported and still open, first: **a crash at f9147 in scene 21** after the in-game menu, on the 60 steps build (the game
 returned to 0x3DFD3192, a float: a return address written over; v0.10.13 prints the stack when it happens, so the next report
-shows whose); **a crash after loading a map from the debug select** (22a); **black spots on the ground in the rain** (22b);
+shows whose); **a crash after loading a map from the debug select** (22a; not seen in v0.10.13: three maps of AREA 01 loaded from it, 1,000 frames each, no stop: an F9 recording of the map that stops would show it); **black spots on the ground in the rain** (22b);
 **slow scene loads** (15); **the hero's voice switching at once** (6); **specks under the Japanese title** (3). Asked for and not
 done yet: **Japanese text** (4: the game's texts and the PC menus), more speed.
 
@@ -166,7 +166,16 @@ Asked for and not done yet, roughly by size:
 1. ~~Orbit camera~~: done in v0.9.0. ~~Fixed cameras OFF~~: v0.10.13, it only switched during a camera blend (a report in scene 21 stayed on the fixed camera for minutes); now from every step, checked in the tutorial. The livelier hero and the head turn need the follow camera, so they come back with it.
 2. ~~First-person mouse~~: done in v0.9.1 (the view turns with the left stick; checked with the stick, the mouse itself only in a slow test window).
 3. **Japanese title**: the menu over the words is fixed (v0.9.1). Still open: one or two tiny specks that drift down past the copyright lines, only with the Japanese logo picture and not the lens rain (they are not in the picture itself: something the US program draws picks them from the Japanese one).
-4. **Japanese text** for the menus and subtitles (an option, like the voices).
+4. **Japanese text** for the menus and subtitles (an option, like the voices). Asked again with v0.10.12, for the game's texts and the
+   PC menus (F1, launcher). What it takes (v0.10.13 survey): the launcher is in Japanese already (its 日本語 button). The game's
+   texts are in four places: the program's own (documents, items, menus: a table of pointers in the US program), the maps'
+   scripts (131 map files differ in size between the releases: their text is inside the map data, with the Japanese-only open
+   area and water), the menus' word pictures (IMENU, OPTION, TITLE...: 30 files) and the font (`FONT\FONTALL`, Japan only). The
+   US program draws one byte a letter from a Latin font; Japanese is two bytes a letter (Shift-JIS) from a font with kanji. So it
+   needs the US program's text drawing taught Shift-JIS with the Japanese font (a host call in the letter loop), the program's
+   texts from the Japanese program by the same table, and the scripts' texts lifted out of the Japanese maps into the US ones'
+   places. The F1 menu needs a Japanese font of its own (it draws ASCII in a 5 x 8 font or the game's Latin font). Until then the
+   whole game in Japanese is the Japanese build (F1 -> Language, saves carried over).
 5. ~~Menus' button pictures for keyboard and mouse~~: done in v0.9.3 for the four face buttons. The D-pad, L1 / R1 and SELECT pictures in the same strips stay as they are.
 6. **The hero's voice switching at once** (his lines are in sound banks loaded per area; the other characters' switch at once).
 7. **Detail distance**: the pop-in (the crowd's flat cut-outs, map pieces loaded by zone); the setting has not been found yet (the disc has no lower-detail models). v0.9.4: eleven global words that look like distances (0x48C0B8, 0x48C0F0, 0x48D714, 0x48FA44, 0x48C9BC/C0, 0x48BFB8, 0x48C1FC, 0x48DCD8, 0x48DC78, 0x48E9CC, 0x48C254/0x48C1B0) raised two to three times changed no pixel in a street, a raised view of the city and a captioned scene. Next: a place where things visibly pop in (an F9 report there), then the culling code itself.
@@ -212,7 +221,7 @@ Asked for and not done yet, roughly by size:
     halfway between two steps.
 22a. **Reported with v0.9.9** (F9 reports awaited): ~~the orbit camera cannot look up~~ (v0.10.4: host call 203 tilts the
     direction the view is made from, docs/CAMERA.md), AO odd in some maps and missing in others, anti-aliasing (SMAA) seems not to
-    work, a crash after loading a map from the debug select. v0.10.1: the AO now runs in the tutorial (it had none: patch 0045);
+    work, a crash after loading a map from the debug select (v0.10.13: not seen with MAP01-01-00, 01-01-05 and 01-03-00 at 20 steps). v0.10.1: the AO now runs in the tutorial (it had none: patch 0045);
     "odd in some maps" may be its dark halo behind a character against a far wall (strong AO, radius 80), to be checked with
     the reports.
 22c. **Vulkan** (v0.10.4): Settings > Display > Graphics API. The engine always ran on Vulkan or Direct3D 12 through wgpu (Direct3D 12 first on Windows); now the player picks, and auto takes Vulkan when the resolution needs more than Direct3D 12 holds. Speed: to be measured on the player's PC (Settings > Debug > Stats, both APIs).
