@@ -192,6 +192,16 @@
   (host/subtitles_jp.cpp: `PS2_SUBTITLES_JP=subtitles_jp.bin`, made by tools/rd_subtitles.py from the two discs, the Japanese
   disc's own 24-pixel font). Settings > Sound > Subtitles, keys.ini `subtitles`; Settings > Debug: a test line, each line in the
   log. The overlay now joins the subtitle and the menu / note into one picture.
+- **0059-rd-filter-colour-walk-and-recording** (rawdanger-recomp v0.10.17): **Raw Danger's colour filter without a depth stage
+  in one pass** (gs.cpp rdfilter): some maps (the offices, scene 21) start the walk by copying the 3D picture's page, not the
+  depth's, have no depth palettes and blend the last writes by a fixed amount. The walk was recognised only by its depth copy,
+  so there all ~2,800 draws ran (2,155 GPU commands a frame instead of 347; two thirds of full speed at 3x). Now either copy
+  starts it, what the accumulator holds decides which copy-out is the depth's and which the brightness', and the one pass needs
+  no depth palette when the walk has none (identical to the game's draws, every pixel). **F9 recordings**: data.csv gains
+  `scale`, `aa` and `filter`; pictures taller than 2x are reduced before encoding (`PS2_RECORD_FULL=1` keeps them), compared
+  with the one before on the writer thread, held back by memory (768 MB) rather than count. `ps2::smaa_quality()`.
+  Settings: "smooth edges" says when the picture is bigger than the window (its reduction already smooths; the edge blend is
+  not run then).
 - **0056-rd-fixed-cameras-ssaa-crash-stack** (rawdanger-recomp v0.10.13): **Fixed cameras: OFF** checked from the camera's step
   every step (host call 203 at 0x17DC88) as well as from the blend (0x17C9B0 runs only while +0x400 is 1, so a place already on a
   fixed camera never switched); "[camera]" lines say when a fixed camera is left or kept (bars seen). **Supersampling** in the

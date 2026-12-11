@@ -956,7 +956,8 @@ const char *kWatchRawDanger =
     "health=5EAC80[48F3E4]*+368:f,body_temp=5EAC80[48F3E4]*+370:f,"
     "vblanks_a_step=490000*+24C:w,vblanks_since_picture=490000*+254:w,vblanks=490000*+23C:w,"
     "camera_yaw=5FDBAC:f,camera_height=5FDB88:f,camera_mode=48F4E0*+3EC:w,"
-    "camera_x=48F4E0*+160:f,camera_y=48F4E0*+164:f,camera_z=48F4E0*+168:f,weather=48F310:w,load_done=48F530:b";
+    "camera_x=48F4E0*+160:f,camera_y=48F4E0*+164:f,camera_z=48F4E0*+168:f,weather=48F310:w,load_done=48F530:b,"
+    "filter=7F04:b";   // v0.10.17: the game's post-processing filter switch (recomp.ini, 1 on)
 
 struct Watch {
     std::string name;
@@ -1093,8 +1094,12 @@ struct Session {
     // the pictures: the drawing thread hands them over, the writer encodes and writes them
     std::mutex lock;
     std::condition_variable wake;
-    std::deque<std::pair<std::uint64_t, std::vector<std::uint32_t>>> queue;
-    std::uint32_t qw = 0, qh = 0;
+    // v0.10.17: each picture with its own size (the inner resolution can change while recording); held back by memory, not by
+    // count (90 pictures at 5x were 2.5 GB)
+    struct Picture { std::uint64_t no; std::vector<std::uint32_t> px; std::uint32_t w, h; };
+    std::deque<Picture> queue;
+    std::size_t queued_bytes = 0;
+    std::uint32_t qw = 0, qh = 0, out_w = 0, out_h = 0;
     std::thread writer;
     bool writer_stop = false;
     std::atomic<std::uint64_t> kept{0}, dropped{0}, bytes{0}, again{0};
@@ -1104,21 +1109,53 @@ struct Session {
 };
 Session g_ses;
 
+// v0.10.17: a picture taller than 896 lines (2x) is reduced before it is written (every pixel the average of the ones it covers):
+// at 5x a picture was 28 MB to encode and 2 MB on disk, the writer fell behind (727 of 6,565 pictures left out in 3 minutes) and
+// a recording took 12.6 GB. PS2_RECORD_FULL=1 keeps the inner resolution.
+const bool g_record_full = [] { const std::string v = os::env("PS2_RECORD_FULL"); return !v.empty() && v != "0"; }();
+std::vector<std::uint32_t> reduce_picture(const std::vector<std::uint32_t> &px, std::uint32_t w, std::uint32_t h, std::uint32_t &ow, std::uint32_t &oh) {
+    const std::uint32_t k = (h + 895) / 896;   // the whole factor that brings it to 896 lines or fewer
+    ow = w / k, oh = h / k;
+    std::vector<std::uint32_t> out(static_cast<std::size_t>(ow) * oh);
+    for (std::uint32_t y = 0; y < oh; ++y)
+        for (std::uint32_t x = 0; x < ow; ++x) {
+            std::uint32_t r = 0, g = 0, b = 0;
+            for (std::uint32_t j = 0; j < k; ++j) {
+                const std::uint32_t *row = px.data() + static_cast<std::size_t>(y * k + j) * w + x * k;
+                for (std::uint32_t i = 0; i < k; ++i) r += row[i] & 255u, g += (row[i] >> 8) & 255u, b += (row[i] >> 16) & 255u;
+            }
+            const std::uint32_t n = k * k;
+            out[static_cast<std::size_t>(y) * ow + x] = (r / n) | (g / n) << 8 | (b / n) << 16 | 0xFF000000u;
+        }
+    return out;
+}
+
 void session_writer() {
     for (;;) {
-        std::pair<std::uint64_t, std::vector<std::uint32_t>> job;
-        std::uint32_t w, h;
+        Session::Picture job;
         {
             std::unique_lock<std::mutex> hold(g_ses.lock);
             g_ses.wake.wait(hold, [] { return g_ses.writer_stop || !g_ses.queue.empty(); });
             if (g_ses.queue.empty()) return;
             job = std::move(g_ses.queue.front());
             g_ses.queue.pop_front();
-            w = g_ses.qw, h = g_ses.qh;
+            g_ses.queued_bytes -= job.px.size() * 4;
         }
-        const std::vector<std::uint8_t> q = qoi_encode(job.second.data(), w, h);
+        // the same picture as the one before (the game shows each picture for as many refreshes as a step takes): counted, not written
+        // (v0.10.17: compared here, not on the game's thread, where hashing 7 million pixels a picture at 5x cost it time)
+        const std::uint64_t hash = mix(hash_bytes(job.px.data(), job.px.size() * 4), (static_cast<std::uint64_t>(job.w) << 32) | job.h);
+        if (hash == g_ses.last_hash) {
+            g_ses.again.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+        g_ses.last_hash = hash;
+        std::uint32_t w = job.w, h = job.h;
+        std::vector<std::uint32_t> small;
+        if (!g_record_full && h > 896) small = reduce_picture(job.px, job.w, job.h, w, h);
+        g_ses.out_w = w, g_ses.out_h = h;
+        const std::vector<std::uint8_t> q = qoi_encode(small.empty() ? job.px.data() : small.data(), w, h);
         char name[32];
-        std::snprintf(name, sizeof name, "%06llu.qoi", static_cast<unsigned long long>(job.first));
+        std::snprintf(name, sizeof name, "%06llu.qoi", static_cast<unsigned long long>(job.no));
         if (std::FILE *f = os::open(os::utf8(g_ses.dir / "frames" / name), "wb")) {
             std::fwrite(q.data(), 1, q.size(), f);
             std::fclose(f);
@@ -1139,6 +1176,9 @@ std::string session_info(const char *ended) {
     t += "pictures kept:     " + std::to_string(g_ses.kept.load()) + " (" + megabytes(g_ses.bytes.load()) + ")\n";
     t += "pictures left out: " + std::to_string(g_ses.dropped.load()) + " (the disk did not keep up, or a picture could not be read)\n";
     t += "shown again:       " + std::to_string(g_ses.again.load()) + " (the same picture as the refresh before: not written again)\n";
+    if (g_ses.qh)
+        t += "picture size:      " + std::to_string(g_ses.qw) + " x " + std::to_string(g_ses.qh) + " drawn, " + std::to_string(g_ses.out_w) + " x " +
+             std::to_string(g_ses.out_h) + " kept" + (g_record_full ? " (PS2_RECORD_FULL)" : " (reduced to 2x at most; PS2_RECORD_FULL=1 keeps it whole)") + "\n";
     t += "program:           " + g_options.program_path + "\n";
     t += "command line:      " + g_options.command_line + "\n\nfiles:\n";
     t += "    start.state, start.state.ps2   the machine and the memory card when it began\n";
@@ -1191,7 +1231,9 @@ void session_start() {
     if (!os::env("PS2_RECORD_MINUTES").empty()) minutes = std::max(0.1, std::atof(os::env("PS2_RECORD_MINUTES").c_str()));
     g_ses.limit_frames = static_cast<std::uint64_t>(minutes * 60.0 * (g_options.pal ? 50.0 : 60.0));
     g_ses.data = os::open(os::utf8(dir / "data.csv"), "wb");
-    g_ses.rows = "frame,ms,picture";
+    // v0.10.17: the picture's settings too (the inner resolution, the anti-aliasing: 0 off, 1 smooth edges, 2-5 SMAA low-ultra, 6 FXAA;
+    // supersampling shows as the bigger scale), so a recording tells what was on when the speed changed
+    g_ses.rows = "frame,ms,picture,scale,aa";
     for (const Watch &x : g_ses.watch) g_ses.rows += "," + x.name;
     g_ses.rows += "\n";
     g_ses.pads = g_options.record_path.empty();
@@ -1199,7 +1241,7 @@ void session_start() {
     {
         std::lock_guard<std::mutex> hold(g_ses.lock);
         g_ses.writer_stop = false;
-        g_ses.queue.clear();
+        g_ses.queue.clear(), g_ses.queued_bytes = 0;
     }
     g_ses.writer = std::thread(session_writer);
     g_ses.on = true;
@@ -1250,6 +1292,15 @@ void session_tick() {
     std::snprintf(head, sizeof head, "%llu,%.1f,%llu", static_cast<unsigned long long>(g_frames),
                   std::chrono::duration<double, std::milli>(Clock::now() - g_ses.began).count(), static_cast<unsigned long long>(g_ses.picture_no));
     g_ses.rows += head;
+    {
+        const std::uint32_t v = video_options();
+        unsigned scale = 1, aa = (v & 1u) ? 1u : 0u;
+#ifdef PS2_GPU
+        scale = internal_scale();
+        if (v & 16u) aa = smaa_quality() == 8u ? 6u : 1u + smaa_quality();
+#endif
+        g_ses.rows += "," + std::to_string(scale) + "," + std::to_string(aa);
+    }
     for (const Watch &x : g_ses.watch) g_ses.rows += "," + watch_value(x);
     g_ses.rows += "\n";
     if ((g_ses.rows.size() > (256u << 10) || (g_frames - g_ses.first_frame) % 60 == 59) && g_ses.data) {   // (a second at most kept back:
@@ -1279,20 +1330,16 @@ void session_picture(const gs::DisplayRegs &regs) {
         g_ses.dropped.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    const std::uint64_t hash = mix(hash_bytes(pixels.data(), pixels.size() * 4), (static_cast<std::uint64_t>(w) << 32) | h);
-    if (hash == g_ses.last_hash) {   // the same picture again (the game shows each of its pictures for as many refreshes as a step takes)
-        g_ses.again.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-    g_ses.last_hash = hash;
     {
         std::lock_guard<std::mutex> hold(g_ses.lock);
-        if (g_ses.queue.size() >= 90 || (g_ses.qw && (g_ses.qw != w || g_ses.qh != h) && !g_ses.queue.empty())) {
+        const std::size_t bytes = pixels.size() * 4;
+        if (g_ses.queue.size() >= 90 || g_ses.queued_bytes + bytes > (std::size_t{768} << 20)) {   // the writer is behind: this one is left out
             g_ses.dropped.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         g_ses.qw = w, g_ses.qh = h;
-        g_ses.queue.emplace_back(no, std::move(pixels));
+        g_ses.queued_bytes += bytes;
+        g_ses.queue.push_back(Session::Picture{no, std::move(pixels), w, h});
     }
     g_ses.wake.notify_one();
 }

@@ -1034,7 +1034,10 @@ namespace rdfilter {
 // as the game draws it while its steps are written down; when the second page starts and the steps are ones this knows, the rest of
 // the walk is left out and done in one pass over the frame (the CPU or the GPU, gs.wgsl game_filter) with the same arithmetic. A
 // walk with a step this does not know is drawn the game's way to the end (correct, only slower). The maps differ: three or two
-// palettes for the depth; the last writes from palettes or in one flat colour (AREA 01).
+// palettes for the depth; the last writes from palettes or in one flat colour (AREA 01). v0.10.17: some maps (the offices of
+// scene 21) have no depth stage at all: the page's colour, not its depth, is the first thing copied into the 64-wide buffer, the
+// brightness alone picks the palettes and the writes blend by a fixed amount. That walk was not recognised and drawn the game's way
+// (2,155 GPU commands a frame instead of about 330: the game ran at two thirds of its speed at 3x); it is now done in one pass too.
 std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_GAME_FILTER_PASS"); return v && *v == '1' ? 1 : 0; }()};
 bool g_on = true;   // (the walk is looked for always: g_mode says whether it is replaced)
 constexpr int kMaxDepth = 3, kMaxOps = 8;
@@ -1047,6 +1050,9 @@ struct Op {
 };
 struct Walk {
     bool active = false, decided = false, ok = false, replace = false;
+    bool colour = false;         // v0.10.17: the walk started with the colour page (no depth stage)
+    std::uint32_t page_src = 0;  // the first page the walk copies (the depth's, or the picture's): the next pages follow it
+    int acc_kind = 0;            // what the accumulator holds now: 1 the depth's sum, 2 the brightness sum
     std::uint32_t zbp = 0, zpsm = 0x30, buf = 0, acc = 0, dbuf = 0, lbuf = 0, luma = 0, first_page = 0, pages = 0, copies = 0;
     std::uint32_t weights[3] = {};
     int nweights = 0, ndepth = 0, nops = 0;
@@ -1173,7 +1179,9 @@ void finish_pass() {
 void decide(Walk &w) {
     w.decided = true;
     if (w.unknown) w.ok = false;
-    else if (w.ndepth < 1 || w.nops < 1 || !w.first_page) w.ok = false, w.why = "not all of the steps were seen";
+    else if ((w.ndepth < 1 && !w.colour) || w.nops < 1 || !w.first_page) w.ok = false, w.why = "not all of the steps were seen";
+    else if (w.ndepth < 1 && std::any_of(w.ops, w.ops + w.nops, [](const Op &op) { return op.src == 0; }))
+        w.ok = false, w.why = "a write from the depth without its steps";
     else if (std::any_of(w.ops, w.ops + w.nops, [](const Op &op) { return op.src == 1; }) && (w.nweights != 3 || !w.luma))
         w.ok = false, w.why = "a write from the brightness without its steps";   // (AREA 01's streets: no brightness stage at all)
     else w.ok = true;
@@ -1287,9 +1295,14 @@ bool step(const State &s, std::uint64_t attr) {
         }
         if (sprite && textured) note_picture_read(fbp, tbp);
         const std::uint32_t zbp = static_cast<std::uint32_t>(c.zbuf & 0x1FFu) * 32u;
-        if (!(sprite && textured && fbw == 1 && fpsm == 0x0A && tpsm == 0x0A && tbw == 1 && tbp == zbp)) return true;
-        w = Walk{};   // the walk starts: the first page of the depth copied as 16-bit into a 64-wide buffer
+        // the walk starts: the first page of the depth (or, v0.10.17, of the 3D picture: the maps without a depth stage) copied as
+        // 16-bit into a 64-wide buffer
+        const bool copy16 = sprite && textured && fbw == 1 && fpsm == 0x0A && tpsm == 0x0A && tbw == 1;
+        const bool colour = copy16 && tbp != zbp && g_scene_bp && tbp == g_scene_bp;
+        if (!(copy16 && (tbp == zbp || colour))) return true;
+        w = Walk{};
         w.active = true, w.zbp = zbp, w.zpsm = 0x30u | ((static_cast<std::uint32_t>(c.zbuf >> 24)) & 0xFu), w.buf = fbp, w.pages = 1, w.copies = 1;
+        w.colour = colour, w.page_src = tbp;
         g_nofilter.walk_seen = 60, g_nofilter.zdraws = 0;   // (the AO: when the walk ends, finish())
         return true;
     }
@@ -1298,7 +1311,7 @@ bool step(const State &s, std::uint64_t attr) {
         return step(s, attr);
     }
     // a page starts: its depth copied into the walk's buffer
-    if (sprite && textured && fbp == w.buf && tpsm == 0x0A && tbp == w.zbp + 32u * w.pages && (w.decided || w.nops > 0)) {
+    if (sprite && textured && fbp == w.buf && tpsm == 0x0A && tbp == w.page_src + 32u * w.pages && (w.decided || w.nops > 0)) {
         if (!w.decided) decide(w);
         ++w.pages;
         return !w.replace;
@@ -1308,7 +1321,8 @@ bool step(const State &s, std::uint64_t attr) {
     const auto unknown = [&](const char *why) { if (!w.unknown) w.unknown = true, w.why = why; };
     if (textured && tpsm == 0x13) {   // a byte read through a palette into the accumulator
         w.acc = fbp;
-        if (fix == 0x80 && w.nweights == 0) {   // the depth: the first palette sets, the next ones add
+        if (fix == 0x80 && w.nweights == 0 && !w.colour) {   // the depth: the first palette sets, the next ones add
+            w.acc_kind = 1;
             int k = 0;
             while (k < w.ndepth && w.depth[k] != cbp) ++k;
             if (k == w.ndepth) {
@@ -1316,12 +1330,14 @@ bool step(const State &s, std::uint64_t attr) {
                 else w.depth[w.ndepth] = cbp, w.depth_add[w.ndepth] = dmode == 1, ++w.ndepth;
             }
         } else {
+            w.acc_kind = 2;
             w.luma = cbp;
             if ((w.nweights == 0 || w.weights[w.nweights - 1] != fix) && w.nweights < 3) w.weights[w.nweights++] = fix;
         }
     } else if (textured && tpsm == 0x0A && tbp == w.acc && w.acc) {   // the accumulator copied out: first the depth's result, then the brightness'
-        if (!w.dbuf) w.dbuf = fbp;
-        else if (!w.lbuf && fbp != w.dbuf) w.lbuf = fbp;
+        // (v0.10.17: by what the accumulator holds: a walk without the depth stage copies the brightness out first)
+        if (w.acc_kind == 1 && !w.dbuf) w.dbuf = fbp;
+        else if (w.acc_kind == 2 && !w.lbuf && fbp != w.dbuf) w.lbuf = fbp;
     } else if (fbmsk == 0x00FFFFFFu || fbmsk == 0xFF000000u) {   // a write into the frame's page
         if (fbp != w.buf && fbp != w.acc && fbp != w.dbuf && fbp != w.lbuf) {
             if (!w.first_page) w.first_page = fbp;

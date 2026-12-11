@@ -1,0 +1,298 @@
+From: rams95blue <113950769+rams95blue@users.noreply.github.com>
+Subject: [PATCH] rd: the colour filter without a depth stage in one pass; F9 recordings lighter and with the picture settings (v0.10.17)
+
+---
+diff --git a/host/window.cpp b/host/window.cpp
+index 243f1c3..1c42a6d 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -2630,6 +2630,16 @@ void menu_command(quickmenu::Command c, int step) {
+             extra = "  (inner resolution " + std::to_string(640 * use) + " x " + std::to_string(448 * use) + ")";
+             std::fprintf(stderr, "[menu] anti-aliasing %s: resolution %dx\n", kAa[aa], use);
+         }
++        // v0.10.17: a picture bigger than the window is reduced to it (every screen pixel the average of the area it covers):
++        // that already smooths the edges, and the window's own edge blend ("smooth edges") is not run then; say so instead of
++        // leaving a choice that changes nothing on screen
++        {
++            int ww = 0, wh = 0;
++            window_pixels(ww, wh);
++            const int inner_h = 448 * static_cast<int>(std::max(1u, ps2::internal_scale()));
++            if (aa == 1 && wh > 0 && inner_h > wh + wh / 16)
++                extra += "  (the picture is bigger than the window: its reduction already smooths the edges, this adds nothing; SMAA or FXAA work on top)";
++        }
+         set_notice(std::string("Anti-aliasing: ") + kAa[aa] + extra);
+         break;
+     }
+diff --git a/runtime/include/ps2/video.hpp b/runtime/include/ps2/video.hpp
+index 9946994..13fcac7 100644
+--- a/runtime/include/ps2/video.hpp
++++ b/runtime/include/ps2/video.hpp
+@@ -25,6 +25,7 @@ unsigned max_internal_scale();
+ const char *graphics_api();
+ // rawdanger-recomp: the SMAA preset when SMAA is on: 1 low, 2 medium, 3 high, 4 ultra
+ void set_smaa_quality(unsigned quality);
++unsigned smaa_quality();   // v0.10.17 (the F9 recording's aa column): 1 ... 4, 8 FXAA
+ // rawdanger-recomp: the filter of upscaled 2D art (0 soft, 1 sharp, 2 sharpest), at the next picture
+ void set_sharp_2d(unsigned sharp);
+ // rawdanger-recomp: the Japanese release's pictures (texture overrides under jp/) on or off, at once
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+index 00412f7..db3d6d9 100644
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -6766,6 +6766,7 @@ namespace ps2 {
+ // rawdanger-recomp: the drops on the lens for the next pictures: count drops of (x, y, radius, opacity), x and y from the
+ // picture's top left (0 ... 1), the radius a share of the picture's height. The next 4 floats after the count: unused.
+ void set_smaa_quality(unsigned quality) { ps2::gs::gpu::g_smaa_quality = quality == 8u ? 8u : std::clamp(quality, 1u, 4u); }   // 8: FXAA
++unsigned smaa_quality() { return ps2::gs::gpu::g_smaa_quality.load(); }
+ void set_sharp_2d(unsigned sharp) { ps2::gs::gpu::g_sharp_request = static_cast<int>(std::min(sharp, 2u)); }
+ void set_jp_textures(bool on) { ps2::gs::gpu::g_jp_textures = on; }
+ void set_internal_scale(unsigned scale) { ps2::gs::gpu::g_scale_request = std::clamp(scale, 1u, 8u); }
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+index f6446d8..92d3229 100644
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -1034,7 +1034,10 @@ namespace rdfilter {
+ // as the game draws it while its steps are written down; when the second page starts and the steps are ones this knows, the rest of
+ // the walk is left out and done in one pass over the frame (the CPU or the GPU, gs.wgsl game_filter) with the same arithmetic. A
+ // walk with a step this does not know is drawn the game's way to the end (correct, only slower). The maps differ: three or two
+-// palettes for the depth; the last writes from palettes or in one flat colour (AREA 01).
++// palettes for the depth; the last writes from palettes or in one flat colour (AREA 01). v0.10.17: some maps (the offices of
++// scene 21) have no depth stage at all: the page's colour, not its depth, is the first thing copied into the 64-wide buffer, the
++// brightness alone picks the palettes and the writes blend by a fixed amount. That walk was not recognised and drawn the game's way
++// (2,155 GPU commands a frame instead of about 330: the game ran at two thirds of its speed at 3x); it is now done in one pass too.
+ std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_GAME_FILTER_PASS"); return v && *v == '1' ? 1 : 0; }()};
+ bool g_on = true;   // (the walk is looked for always: g_mode says whether it is replaced)
+ constexpr int kMaxDepth = 3, kMaxOps = 8;
+@@ -1047,6 +1050,9 @@ struct Op {
+ };
+ struct Walk {
+     bool active = false, decided = false, ok = false, replace = false;
++    bool colour = false;         // v0.10.17: the walk started with the colour page (no depth stage)
++    std::uint32_t page_src = 0;  // the first page the walk copies (the depth's, or the picture's): the next pages follow it
++    int acc_kind = 0;            // what the accumulator holds now: 1 the depth's sum, 2 the brightness sum
+     std::uint32_t zbp = 0, zpsm = 0x30, buf = 0, acc = 0, dbuf = 0, lbuf = 0, luma = 0, first_page = 0, pages = 0, copies = 0;
+     std::uint32_t weights[3] = {};
+     int nweights = 0, ndepth = 0, nops = 0;
+@@ -1173,7 +1179,9 @@ void finish_pass() {
+ void decide(Walk &w) {
+     w.decided = true;
+     if (w.unknown) w.ok = false;
+-    else if (w.ndepth < 1 || w.nops < 1 || !w.first_page) w.ok = false, w.why = "not all of the steps were seen";
++    else if ((w.ndepth < 1 && !w.colour) || w.nops < 1 || !w.first_page) w.ok = false, w.why = "not all of the steps were seen";
++    else if (w.ndepth < 1 && std::any_of(w.ops, w.ops + w.nops, [](const Op &op) { return op.src == 0; }))
++        w.ok = false, w.why = "a write from the depth without its steps";
+     else if (std::any_of(w.ops, w.ops + w.nops, [](const Op &op) { return op.src == 1; }) && (w.nweights != 3 || !w.luma))
+         w.ok = false, w.why = "a write from the brightness without its steps";   // (AREA 01's streets: no brightness stage at all)
+     else w.ok = true;
+@@ -1287,9 +1295,14 @@ bool step(const State &s, std::uint64_t attr) {
+         }
+         if (sprite && textured) note_picture_read(fbp, tbp);
+         const std::uint32_t zbp = static_cast<std::uint32_t>(c.zbuf & 0x1FFu) * 32u;
+-        if (!(sprite && textured && fbw == 1 && fpsm == 0x0A && tpsm == 0x0A && tbw == 1 && tbp == zbp)) return true;
+-        w = Walk{};   // the walk starts: the first page of the depth copied as 16-bit into a 64-wide buffer
++        // the walk starts: the first page of the depth (or, v0.10.17, of the 3D picture: the maps without a depth stage) copied as
++        // 16-bit into a 64-wide buffer
++        const bool copy16 = sprite && textured && fbw == 1 && fpsm == 0x0A && tpsm == 0x0A && tbw == 1;
++        const bool colour = copy16 && tbp != zbp && g_scene_bp && tbp == g_scene_bp;
++        if (!(copy16 && (tbp == zbp || colour))) return true;
++        w = Walk{};
+         w.active = true, w.zbp = zbp, w.zpsm = 0x30u | ((static_cast<std::uint32_t>(c.zbuf >> 24)) & 0xFu), w.buf = fbp, w.pages = 1, w.copies = 1;
++        w.colour = colour, w.page_src = tbp;
+         g_nofilter.walk_seen = 60, g_nofilter.zdraws = 0;   // (the AO: when the walk ends, finish())
+         return true;
+     }
+@@ -1298,7 +1311,7 @@ bool step(const State &s, std::uint64_t attr) {
+         return step(s, attr);
+     }
+     // a page starts: its depth copied into the walk's buffer
+-    if (sprite && textured && fbp == w.buf && tpsm == 0x0A && tbp == w.zbp + 32u * w.pages && (w.decided || w.nops > 0)) {
++    if (sprite && textured && fbp == w.buf && tpsm == 0x0A && tbp == w.page_src + 32u * w.pages && (w.decided || w.nops > 0)) {
+         if (!w.decided) decide(w);
+         ++w.pages;
+         return !w.replace;
+@@ -1308,7 +1321,8 @@ bool step(const State &s, std::uint64_t attr) {
+     const auto unknown = [&](const char *why) { if (!w.unknown) w.unknown = true, w.why = why; };
+     if (textured && tpsm == 0x13) {   // a byte read through a palette into the accumulator
+         w.acc = fbp;
+-        if (fix == 0x80 && w.nweights == 0) {   // the depth: the first palette sets, the next ones add
++        if (fix == 0x80 && w.nweights == 0 && !w.colour) {   // the depth: the first palette sets, the next ones add
++            w.acc_kind = 1;
+             int k = 0;
+             while (k < w.ndepth && w.depth[k] != cbp) ++k;
+             if (k == w.ndepth) {
+@@ -1316,12 +1330,14 @@ bool step(const State &s, std::uint64_t attr) {
+                 else w.depth[w.ndepth] = cbp, w.depth_add[w.ndepth] = dmode == 1, ++w.ndepth;
+             }
+         } else {
++            w.acc_kind = 2;
+             w.luma = cbp;
+             if ((w.nweights == 0 || w.weights[w.nweights - 1] != fix) && w.nweights < 3) w.weights[w.nweights++] = fix;
+         }
+     } else if (textured && tpsm == 0x0A && tbp == w.acc && w.acc) {   // the accumulator copied out: first the depth's result, then the brightness'
+-        if (!w.dbuf) w.dbuf = fbp;
+-        else if (!w.lbuf && fbp != w.dbuf) w.lbuf = fbp;
++        // (v0.10.17: by what the accumulator holds: a walk without the depth stage copies the brightness out first)
++        if (w.acc_kind == 1 && !w.dbuf) w.dbuf = fbp;
++        else if (w.acc_kind == 2 && !w.lbuf && fbp != w.dbuf) w.lbuf = fbp;
+     } else if (fbmsk == 0x00FFFFFFu || fbmsk == 0xFF000000u) {   // a write into the frame's page
+         if (fbp != w.buf && fbp != w.acc && fbp != w.dbuf && fbp != w.lbuf) {
+             if (!w.first_page) w.first_page = fbp;
+diff --git a/runtime/src/quick_keys.inc b/runtime/src/quick_keys.inc
+index c6a51a6..de0d4d6 100644
+--- a/runtime/src/quick_keys.inc
++++ b/runtime/src/quick_keys.inc
+@@ -956,7 +956,8 @@ const char *kWatchRawDanger =
+     "health=5EAC80[48F3E4]*+368:f,body_temp=5EAC80[48F3E4]*+370:f,"
+     "vblanks_a_step=490000*+24C:w,vblanks_since_picture=490000*+254:w,vblanks=490000*+23C:w,"
+     "camera_yaw=5FDBAC:f,camera_height=5FDB88:f,camera_mode=48F4E0*+3EC:w,"
+-    "camera_x=48F4E0*+160:f,camera_y=48F4E0*+164:f,camera_z=48F4E0*+168:f,weather=48F310:w,load_done=48F530:b";
++    "camera_x=48F4E0*+160:f,camera_y=48F4E0*+164:f,camera_z=48F4E0*+168:f,weather=48F310:w,load_done=48F530:b,"
++    "filter=7F04:b";   // v0.10.17: the game's post-processing filter switch (recomp.ini, 1 on)
+ 
+ struct Watch {
+     std::string name;
+@@ -1093,8 +1094,12 @@ struct Session {
+     // the pictures: the drawing thread hands them over, the writer encodes and writes them
+     std::mutex lock;
+     std::condition_variable wake;
+-    std::deque<std::pair<std::uint64_t, std::vector<std::uint32_t>>> queue;
+-    std::uint32_t qw = 0, qh = 0;
++    // v0.10.17: each picture with its own size (the inner resolution can change while recording); held back by memory, not by
++    // count (90 pictures at 5x were 2.5 GB)
++    struct Picture { std::uint64_t no; std::vector<std::uint32_t> px; std::uint32_t w, h; };
++    std::deque<Picture> queue;
++    std::size_t queued_bytes = 0;
++    std::uint32_t qw = 0, qh = 0, out_w = 0, out_h = 0;
+     std::thread writer;
+     bool writer_stop = false;
+     std::atomic<std::uint64_t> kept{0}, dropped{0}, bytes{0}, again{0};
+@@ -1104,21 +1109,53 @@ struct Session {
+ };
+ Session g_ses;
+ 
++// v0.10.17: a picture taller than 896 lines (2x) is reduced before it is written (every pixel the average of the ones it covers):
++// at 5x a picture was 28 MB to encode and 2 MB on disk, the writer fell behind (727 of 6,565 pictures left out in 3 minutes) and
++// a recording took 12.6 GB. PS2_RECORD_FULL=1 keeps the inner resolution.
++const bool g_record_full = [] { const std::string v = os::env("PS2_RECORD_FULL"); return !v.empty() && v != "0"; }();
++std::vector<std::uint32_t> reduce_picture(const std::vector<std::uint32_t> &px, std::uint32_t w, std::uint32_t h, std::uint32_t &ow, std::uint32_t &oh) {
++    const std::uint32_t k = (h + 895) / 896;   // the whole factor that brings it to 896 lines or fewer
++    ow = w / k, oh = h / k;
++    std::vector<std::uint32_t> out(static_cast<std::size_t>(ow) * oh);
++    for (std::uint32_t y = 0; y < oh; ++y)
++        for (std::uint32_t x = 0; x < ow; ++x) {
++            std::uint32_t r = 0, g = 0, b = 0;
++            for (std::uint32_t j = 0; j < k; ++j) {
++                const std::uint32_t *row = px.data() + static_cast<std::size_t>(y * k + j) * w + x * k;
++                for (std::uint32_t i = 0; i < k; ++i) r += row[i] & 255u, g += (row[i] >> 8) & 255u, b += (row[i] >> 16) & 255u;
++            }
++            const std::uint32_t n = k * k;
++            out[static_cast<std::size_t>(y) * ow + x] = (r / n) | (g / n) << 8 | (b / n) << 16 | 0xFF000000u;
++        }
++    return out;
++}
++
+ void session_writer() {
+     for (;;) {
+-        std::pair<std::uint64_t, std::vector<std::uint32_t>> job;
+-        std::uint32_t w, h;
++        Session::Picture job;
+         {
+             std::unique_lock<std::mutex> hold(g_ses.lock);
+             g_ses.wake.wait(hold, [] { return g_ses.writer_stop || !g_ses.queue.empty(); });
+             if (g_ses.queue.empty()) return;
+             job = std::move(g_ses.queue.front());
+             g_ses.queue.pop_front();
+-            w = g_ses.qw, h = g_ses.qh;
++            g_ses.queued_bytes -= job.px.size() * 4;
++        }
++        // the same picture as the one before (the game shows each picture for as many refreshes as a step takes): counted, not written
++        // (v0.10.17: compared here, not on the game's thread, where hashing 7 million pixels a picture at 5x cost it time)
++        const std::uint64_t hash = mix(hash_bytes(job.px.data(), job.px.size() * 4), (static_cast<std::uint64_t>(job.w) << 32) | job.h);
++        if (hash == g_ses.last_hash) {
++            g_ses.again.fetch_add(1, std::memory_order_relaxed);
++            continue;
+         }
+-        const std::vector<std::uint8_t> q = qoi_encode(job.second.data(), w, h);
++        g_ses.last_hash = hash;
++        std::uint32_t w = job.w, h = job.h;
++        std::vector<std::uint32_t> small;
++        if (!g_record_full && h > 896) small = reduce_picture(job.px, job.w, job.h, w, h);
++        g_ses.out_w = w, g_ses.out_h = h;
++        const std::vector<std::uint8_t> q = qoi_encode(small.empty() ? job.px.data() : small.data(), w, h);
+         char name[32];
+-        std::snprintf(name, sizeof name, "%06llu.qoi", static_cast<unsigned long long>(job.first));
++        std::snprintf(name, sizeof name, "%06llu.qoi", static_cast<unsigned long long>(job.no));
+         if (std::FILE *f = os::open(os::utf8(g_ses.dir / "frames" / name), "wb")) {
+             std::fwrite(q.data(), 1, q.size(), f);
+             std::fclose(f);
+@@ -1139,6 +1176,9 @@ std::string session_info(const char *ended) {
+     t += "pictures kept:     " + std::to_string(g_ses.kept.load()) + " (" + megabytes(g_ses.bytes.load()) + ")\n";
+     t += "pictures left out: " + std::to_string(g_ses.dropped.load()) + " (the disk did not keep up, or a picture could not be read)\n";
+     t += "shown again:       " + std::to_string(g_ses.again.load()) + " (the same picture as the refresh before: not written again)\n";
++    if (g_ses.qh)
++        t += "picture size:      " + std::to_string(g_ses.qw) + " x " + std::to_string(g_ses.qh) + " drawn, " + std::to_string(g_ses.out_w) + " x " +
++             std::to_string(g_ses.out_h) + " kept" + (g_record_full ? " (PS2_RECORD_FULL)" : " (reduced to 2x at most; PS2_RECORD_FULL=1 keeps it whole)") + "\n";
+     t += "program:           " + g_options.program_path + "\n";
+     t += "command line:      " + g_options.command_line + "\n\nfiles:\n";
+     t += "    start.state, start.state.ps2   the machine and the memory card when it began\n";
+@@ -1191,7 +1231,9 @@ void session_start() {
+     if (!os::env("PS2_RECORD_MINUTES").empty()) minutes = std::max(0.1, std::atof(os::env("PS2_RECORD_MINUTES").c_str()));
+     g_ses.limit_frames = static_cast<std::uint64_t>(minutes * 60.0 * (g_options.pal ? 50.0 : 60.0));
+     g_ses.data = os::open(os::utf8(dir / "data.csv"), "wb");
+-    g_ses.rows = "frame,ms,picture";
++    // v0.10.17: the picture's settings too (the inner resolution, the anti-aliasing: 0 off, 1 smooth edges, 2-5 SMAA low-ultra, 6 FXAA;
++    // supersampling shows as the bigger scale), so a recording tells what was on when the speed changed
++    g_ses.rows = "frame,ms,picture,scale,aa";
+     for (const Watch &x : g_ses.watch) g_ses.rows += "," + x.name;
+     g_ses.rows += "\n";
+     g_ses.pads = g_options.record_path.empty();
+@@ -1199,7 +1241,7 @@ void session_start() {
+     {
+         std::lock_guard<std::mutex> hold(g_ses.lock);
+         g_ses.writer_stop = false;
+-        g_ses.queue.clear();
++        g_ses.queue.clear(), g_ses.queued_bytes = 0;
+     }
+     g_ses.writer = std::thread(session_writer);
+     g_ses.on = true;
+@@ -1250,6 +1292,15 @@ void session_tick() {
+     std::snprintf(head, sizeof head, "%llu,%.1f,%llu", static_cast<unsigned long long>(g_frames),
+                   std::chrono::duration<double, std::milli>(Clock::now() - g_ses.began).count(), static_cast<unsigned long long>(g_ses.picture_no));
+     g_ses.rows += head;
++    {
++        const std::uint32_t v = video_options();
++        unsigned scale = 1, aa = (v & 1u) ? 1u : 0u;
++#ifdef PS2_GPU
++        scale = internal_scale();
++        if (v & 16u) aa = smaa_quality() == 8u ? 6u : 1u + smaa_quality();
++#endif
++        g_ses.rows += "," + std::to_string(scale) + "," + std::to_string(aa);
++    }
+     for (const Watch &x : g_ses.watch) g_ses.rows += "," + watch_value(x);
+     g_ses.rows += "\n";
+     if ((g_ses.rows.size() > (256u << 10) || (g_frames - g_ses.first_frame) % 60 == 59) && g_ses.data) {   // (a second at most kept back:
+@@ -1279,20 +1330,16 @@ void session_picture(const gs::DisplayRegs &regs) {
+         g_ses.dropped.fetch_add(1, std::memory_order_relaxed);
+         return;
+     }
+-    const std::uint64_t hash = mix(hash_bytes(pixels.data(), pixels.size() * 4), (static_cast<std::uint64_t>(w) << 32) | h);
+-    if (hash == g_ses.last_hash) {   // the same picture again (the game shows each of its pictures for as many refreshes as a step takes)
+-        g_ses.again.fetch_add(1, std::memory_order_relaxed);
+-        return;
+-    }
+-    g_ses.last_hash = hash;
+     {
+         std::lock_guard<std::mutex> hold(g_ses.lock);
+-        if (g_ses.queue.size() >= 90 || (g_ses.qw && (g_ses.qw != w || g_ses.qh != h) && !g_ses.queue.empty())) {
++        const std::size_t bytes = pixels.size() * 4;
++        if (g_ses.queue.size() >= 90 || g_ses.queued_bytes + bytes > (std::size_t{768} << 20)) {   // the writer is behind: this one is left out
+             g_ses.dropped.fetch_add(1, std::memory_order_relaxed);
+             return;
+         }
+         g_ses.qw = w, g_ses.qh = h;
+-        g_ses.queue.emplace_back(no, std::move(pixels));
++        g_ses.queued_bytes += bytes;
++        g_ses.queue.push_back(Session::Picture{no, std::move(pixels), w, h});
+     }
+     g_ses.wake.notify_one();
+ }

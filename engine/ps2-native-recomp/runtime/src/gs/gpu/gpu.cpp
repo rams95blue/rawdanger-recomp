@@ -6766,6 +6766,7 @@ namespace ps2 {
 // rawdanger-recomp: the drops on the lens for the next pictures: count drops of (x, y, radius, opacity), x and y from the
 // picture's top left (0 ... 1), the radius a share of the picture's height. The next 4 floats after the count: unused.
 void set_smaa_quality(unsigned quality) { ps2::gs::gpu::g_smaa_quality = quality == 8u ? 8u : std::clamp(quality, 1u, 4u); }   // 8: FXAA
+unsigned smaa_quality() { return ps2::gs::gpu::g_smaa_quality.load(); }
 void set_sharp_2d(unsigned sharp) { ps2::gs::gpu::g_sharp_request = static_cast<int>(std::min(sharp, 2u)); }
 void set_jp_textures(bool on) { ps2::gs::gpu::g_jp_textures = on; }
 void set_internal_scale(unsigned scale) { ps2::gs::gpu::g_scale_request = std::clamp(scale, 1u, 8u); }

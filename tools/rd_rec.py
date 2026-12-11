@@ -4,6 +4,9 @@
     rd.py rec FOLDER                 what it holds: length, pictures, game steps a second, how far the player went, the camera
     rd.py rec FOLDER video           FOLDER/video.mp4 from the pictures, each shown as long as the game showed it (needs ffmpeg)
     rd.py rec FOLDER png [A-B]       FOLDER/png/<refresh>.png for the pictures of refreshes A to B (all if left out)
+    rd.py rec FOLDER speed [N]       the game's speed every N refreshes (default 180, 3 s): real time it took against what it should,
+                                     with the scene, the steps a second, and (v0.10.17 recordings) the inner resolution, the
+                                     anti-aliasing and the post-processing filter, so a slow stretch shows what was on
     rd.py rec FOLDER_A FOLDER_B      the two side by side by time since each began (the same scene at 20 and at 60 steps, say):
                                      where the player, the camera and the steps part, second by second
 
@@ -191,11 +194,49 @@ def pngs(folder, span):
     print(f"\n{len(chosen)} picture(s) in {out}")
 
 
+AA_NAMES = {"0": "off", "1": "smooth edges", "2": "SMAA low", "3": "SMAA medium", "4": "SMAA high", "5": "SMAA ultra", "6": "FXAA"}
+
+
+def speed(folder, every=180):
+    """Each stretch of `every` refreshes: how long it took (ms) against its time at 60 a second, as a percentage of real time."""
+    rows = load(folder)
+    num = lambda v: int(v) if isinstance(v, float) else v
+    print(f"{'frames':>13} {'speed':>6} {'worst ms':>8}  scene  steps/s  settings")
+    slow = []
+    for i in range(0, len(rows) - 1, every):
+        part = rows[i:i + every + 1]
+        if len(part) < 2:
+            break
+        took = part[-1]["ms"] - part[0]["ms"]
+        should = (len(part) - 1) * 1000.0 / 60.0
+        pct = 100.0 * should / took if took > 0 else 0.0
+        worst = max(b["ms"] - a["ms"] for a, b in zip(part, part[1:]))
+        vb = part[0].get("vblanks_a_step")
+        sps = str(60 // int(vb)) if isinstance(vb, float) and vb > 0 else "?"
+        bits = []
+        if "scale" in part[0]:
+            bits.append("scale " + "/".join(str(x) for x in sorted({num(r["scale"]) for r in part})) + "x")
+            bits.append("aa " + "/".join(AA_NAMES.get(str(x), str(x)) for x in sorted({num(r["aa"]) for r in part})))
+        if "filter" in part[0]:
+            bits.append("filter " + "/".join("on" if x == 1 else "off" for x in sorted({num(r["filter"]) for r in part})))
+        line = f"{num(part[0]['frame']):>6}-{num(part[-1]['frame']):<6} {pct:5.0f}% {worst:8.1f}  {num(part[0].get('scene', 0)):>5}  {sps:>7}  {', '.join(bits)}"
+        print(line)
+        if pct < 90:
+            slow.append(line)
+    print()
+    print(f"{len(slow)} stretch(es) under 90% of real time" + (": the settings column says what was on" if slow and "scale" in rows[0] else ""))
+    if "scale" not in rows[0]:
+        print("(a recording made before v0.10.17: it has no scale / aa / filter columns)")
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__); return 0
     if len(argv) >= 2 and argv[1] == "video":
         video(argv[0])
+    elif len(argv) >= 2 and argv[1] == "speed":
+        return speed(argv[0], int(argv[2]) if len(argv) >= 3 else 180)
     elif len(argv) >= 2 and argv[1] == "png":
         pngs(argv[0], argv[2] if len(argv) > 2 else "")
     elif len(argv) >= 2 and os.path.isdir(argv[1]):

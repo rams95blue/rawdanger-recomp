@@ -1838,7 +1838,29 @@ namespace RawDangerLauncher
                 g.DrawString(Lang.L("PC EDITION BUILDER", "PC版ビルダー"), f, b, x + 22, 62);
                 g.DrawString(Lang.L("YOUR DISCS, BUILT INTO AN ENHANCED NATIVE PORT", "あなたのディスクを、強化されたネイティブ移植版に"), f, b, x + 22, 80);
             }
-            Sign(g, Width - 70, (Height + 4) / 2, 34);
+            // the program's own icon (art\app.ico), the same picture as the title bar and the taskbar (v0.10.17); drawn if it cannot be read
+            Bitmap icon = BannerIcon();
+            if (icon != null)
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(icon, new Rectangle(Width - 70 - 38, (Height + 4) / 2 - 38, 76, 76));
+            }
+            else Sign(g, Width - 70, (Height + 4) / 2, 34);
+        }
+
+        static Bitmap bannerIcon;
+        static bool bannerIconTried;
+        static Bitmap BannerIcon()
+        {
+            if (bannerIconTried) return bannerIcon;
+            bannerIconTried = true;
+            try
+            {
+                using (Stream st = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("RawDangerLauncher.app.ico"))
+                    if (st != null) using (Icon ico = new Icon(st, 128, 128)) bannerIcon = ico.ToBitmap();
+            }
+            catch (Exception e) { Program.Trace("banner: the icon was not read (" + e.Message + "), drawn instead"); bannerIcon = null; }
+            return bannerIcon;
         }
 
         float Word(Graphics g, string text, float x, Color fill, Color edge)

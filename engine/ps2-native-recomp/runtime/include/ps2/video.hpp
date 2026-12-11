@@ -25,6 +25,7 @@ unsigned max_internal_scale();
 const char *graphics_api();
 // rawdanger-recomp: the SMAA preset when SMAA is on: 1 low, 2 medium, 3 high, 4 ultra
 void set_smaa_quality(unsigned quality);
+unsigned smaa_quality();   // v0.10.17 (the F9 recording's aa column): 1 ... 4, 8 FXAA
 // rawdanger-recomp: the filter of upscaled 2D art (0 soft, 1 sharp, 2 sharpest), at the next picture
 void set_sharp_2d(unsigned sharp);
 // rawdanger-recomp: the Japanese release's pictures (texture overrides under jp/) on or off, at once

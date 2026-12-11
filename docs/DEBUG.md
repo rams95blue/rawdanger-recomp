@@ -125,6 +125,20 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.17: F9 recordings say what was on, and cost the game less
+
+- data.csv has two more columns after `picture`: `scale` (the inner resolution; supersampling shows as the bigger one) and `aa`
+  (0 off, 1 smooth edges, 2-5 SMAA low to ultra, 6 FXAA), and `filter` at the end (the game's post-processing filter, 1 on).
+- `rd.py rec FOLDER speed [N]`: the game's speed every N refreshes (default 180, 3 s) as a share of real time, the worst refresh,
+  the scene and steps a second, and the settings of that stretch, so a slow stretch shows what was on. Older recordings work too
+  (without the settings).
+- Pictures taller than 896 lines (2x) are reduced before they are written (each pixel the average of those it covers): at 5x a
+  picture was 28 MB to encode, the writer fell behind and 3 minutes took 12.6 GB. `PS2_RECORD_FULL=1` keeps the inner
+  resolution. info.txt says the size drawn and kept.
+- The comparison of each picture with the one before (to skip pictures shown again) runs on the writer's thread, not the game's.
+- Still true: each new picture is read back from the graphics card while the game waits, so a recording at a high inner
+  resolution runs slower than the game does without it. For speed questions, compare stretches inside one recording.
+
 ## v0.10.16: the launcher's start in launcher.log
 
 The launcher writes a line before each slow step of its start, so a start that hangs shows where: `window: shown`,

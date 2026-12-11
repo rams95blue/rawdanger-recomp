@@ -48,6 +48,14 @@ to the end. Tested byte for byte against the game's own draws in both recipes (t
 buffers differ). To compare yourself: F1 -> Settings -> Picture -> "drawn: one GPU pass / the game's own draws" (keys.ini
 `post_processing = fast / original`; the second is slow, as before v0.7.8).
 
+**v0.10.17: a third recipe, without the depth.** In the relief center's offices (scene 21) the walk has no depth stage at all:
+its first draw copies the page of the 3D picture (not of the depth) as 16-bit, the brightness alone picks the two palettes of
+the last writes, and they blend by a fixed amount (mix towards the palette by 0x2C, then add 0x0A of another). The walk was
+looked for only by its depth copy, so here it was never recognised and every one of its draws was made: 2,155 GPU commands a
+frame instead of 347, the game at about two thirds of its speed at 3x (an F9 recording showed it; filter off, full speed). Now
+the walk is recognised by either copy and done in one pass; the software renderer's frames are identical to the game's own
+draws (two frames, every pixel).
+
 The details:
 
 The option the PCSX2 wiki calls *problematic post-processing* (recomp.ini *No post-processing filter*; the F1 menu's *game's blur

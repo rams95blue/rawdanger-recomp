@@ -3,11 +3,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rams95blue/rawdanger-recomp/releases"><img alt="release" src="https://img.shields.io/github/v/release/rams95blue/rawdanger-recomp?style=flat-square&color=f2c14e&labelColor=0b1324&label=release"></a>
-  <img alt="version" src="https://img.shields.io/badge/build-v0.10.13-96c4ff?style=flat-square&labelColor=0b1324">
-  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-96c4ff?style=flat-square&labelColor=0b1324">
-  <img alt="engine" src="https://img.shields.io/badge/engine-ps2--native--recomp%20fork-96c4ff?style=flat-square&labelColor=0b1324">
-  <img alt="game data" src="https://img.shields.io/badge/game%20data-not%20included-e05a4f?style=flat-square&labelColor=0b1324">
+  <a href="https://github.com/rams95blue/rawdanger-recomp/releases"><img alt="release" src="https://img.shields.io/github/v/release/rams95blue/rawdanger-recomp?style=flat-square&color=ffcc00&labelColor=141210&label=release"></a>
+  <img alt="version" src="https://img.shields.io/badge/build-v0.10.17-ffcc00?style=flat-square&labelColor=141210">
+  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-ffcc00?style=flat-square&labelColor=141210">
+  <img alt="engine" src="https://img.shields.io/badge/engine-ps2--native--recomp%20fork-ffcc00?style=flat-square&labelColor=141210">
+  <img alt="game data" src="https://img.shields.io/badge/game%20data-not%20included-d6281c?style=flat-square&labelColor=141210">
 </p>
 
 <p align="center">
@@ -47,6 +47,20 @@
 You need: Windows 10 or 11 (64-bit), a GPU with Vulkan or DirectX 12, and your own copies of the discs (Raw Danger! USA SLUS-21501; for the Enhanced Edition also Zettai Zetsumei Toshi 2, SLPS-25606, and its two demos).
 
 ## Screenshots
+
+In the game (the Enhanced Edition at 3x and 5x inner resolution, 16:9, from an F9 recording):
+
+<p align="center">
+  <img src="docs/screenshots/gameplay-lobby.jpg" width="49%" alt="The relief center's lobby from above">
+  <img src="docs/screenshots/gameplay-relief-center.jpg" width="49%" alt="A dialogue at the relief center">
+</p>
+<p align="center">
+  <img src="docs/screenshots/gameplay-offices.jpg" width="49%" alt="The offices' hallway">
+  <img src="docs/screenshots/gameplay-filter.jpg" width="49%" alt="The game's own post-processing filter on, at 5x">
+</p>
+<p align="center">
+  <img src="docs/screenshots/gameplay-hud.jpg" width="49%" alt="Playing, with the HUD">
+</p>
 
 The launcher (RawDangerPC.exe):
 

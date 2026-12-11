@@ -2630,6 +2630,16 @@ void menu_command(quickmenu::Command c, int step) {
             extra = "  (inner resolution " + std::to_string(640 * use) + " x " + std::to_string(448 * use) + ")";
             std::fprintf(stderr, "[menu] anti-aliasing %s: resolution %dx\n", kAa[aa], use);
         }
+        // v0.10.17: a picture bigger than the window is reduced to it (every screen pixel the average of the area it covers):
+        // that already smooths the edges, and the window's own edge blend ("smooth edges") is not run then; say so instead of
+        // leaving a choice that changes nothing on screen
+        {
+            int ww = 0, wh = 0;
+            window_pixels(ww, wh);
+            const int inner_h = 448 * static_cast<int>(std::max(1u, ps2::internal_scale()));
+            if (aa == 1 && wh > 0 && inner_h > wh + wh / 16)
+                extra += "  (the picture is bigger than the window: its reduction already smooths the edges, this adds nothing; SMAA or FXAA work on top)";
+        }
         set_notice(std::string("Anti-aliasing: ") + kAa[aa] + extra);
         break;
     }
