@@ -126,10 +126,12 @@ namespace RawDangerLauncher
                 return;
             }
             // mpegvideo (DirectShow) plays WAV too and, unlike waveaudio, can repeat
+            Program.Trace("music: opening " + what);   // v0.10.16: a line before each step, so a start that hangs shows where in the log
             if (Send("open \"" + what + "\" type mpegvideo alias rdbgm") != 0 && Send("open \"" + what + "\" type waveaudio alias rdbgm") != 0) { Program.Trace("music: cannot open " + what); return; }
             open = true;
             Send("setaudio rdbgm volume to " + volume);
             playing = Send("play rdbgm from 0 repeat") == 0 || Send("play rdbgm from 0") == 0;
+            Program.Trace("music: " + (playing ? "playing" : "opened, does not play"));
         }
 
         public static void Stop()

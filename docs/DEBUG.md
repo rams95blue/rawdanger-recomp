@@ -125,6 +125,14 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.16: the launcher's start in launcher.log
+
+The launcher writes a line before each slow step of its start, so a start that hangs shows where: `window: shown`,
+`music: opening FILE` then `music: playing`, `scan: FOLDER` for each games folder, one `disc ... ->` line per image read,
+`scan: not searching ...` when the folder above the program is too wide to search (a drive, the user's folder, Downloads,
+Desktop, a system folder), and `scan: N disc image(s) in X ms` at the end. The search runs beside the window: the footer says
+"Looking for your disc images..." until it ends.
+
 ## v0.10.15: Japanese subtitles
 
 Settings > Sound > *Subtitles* (and the game's own Options list, keys.ini `subtitles = english / japanese`) switches the voiced

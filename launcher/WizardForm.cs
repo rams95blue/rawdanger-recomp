@@ -191,7 +191,7 @@ namespace RawDangerLauncher
             pump.Tick += delegate { Pump(); };
             pump.Start();
 
-            Shown += delegate { Startup(); };
+            Shown += delegate { Program.Trace("window: shown"); Startup(); };
             FormClosed += delegate { if (!Program.Restart) Music.Close(); };
             FormClosing += delegate
             {
@@ -636,66 +636,180 @@ namespace RawDangerLauncher
         {
             footer.Text = settings.PnrDir == "" ? Lang.L("Engine not found: keep the engine\\ps2-native-recomp folder next to this program.", "エンジンが見つかりません：engine\\ps2-native-recomp フォルダをこのプログラムと同じ場所に置いてください。") : Lang.L("Engine: ", "エンジン: ") + settings.PnrDir;
             footer.ForeColor = settings.PnrDir == "" ? Bad : Dim;
-            Scan();
-            List<string> modded = new List<string>();
-            foreach (DiscInfo d in discs) if (d.Modified) modded.Add(Path.GetFileName(d.ImagePath));
-            if (modded.Count > 0)
-                MessageBox.Show(Lang.L("These disc images are modified (an undub: Japanese voices put into the US disc) and are not compatible:\n\n",
-                                       "次のディスクイメージは改造版（北米版に日本語音声を入れた音声差し替え版）のため非対応です：\n\n")
-                    + string.Join("\n", modded.ToArray())
-                    + Lang.L("\n\nUse the retail US disc. For Japanese voices, build the Enhanced Edition: it makes them from your retail US and JP discs, and lets you switch the voices in the game.",
-                             "\n\n市販の北米版ディスクを使ってください。日本語音声は強化版で：市販の北米版と日本版から自動で作り、ゲーム中に音声を切り替えられます。"),
-                    Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            RefreshLibrary();
-            Go(AnyBuilt() ? library : choose);
+            // v0.10.16 (issue #1: the window stayed "not responding" at start on some PCs): the disc images are looked for and read
+            // beside the window, which stays usable meanwhile; the pages fill in when the search is done
+            string engineLine = footer.Text;
+            footer.Text = Lang.L("Looking for your disc images...", "ディスクイメージを探しています…");
+            System.Threading.Thread t = new System.Threading.Thread(delegate()
+            {
+                ScanResult r;
+                try { r = ScanWork(); }
+                catch (Exception e) { Program.Trace("scan: failed: " + e.Message); r = new ScanResult(); }
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        footer.Text = engineLine;
+                        ApplyScan(r);
+                        List<string> modded = new List<string>();
+                        foreach (DiscInfo d in discs) if (d.Modified) modded.Add(Path.GetFileName(d.ImagePath));
+                        if (modded.Count > 0)
+                            MessageBox.Show(Lang.L("These disc images are modified (an undub: Japanese voices put into the US disc) and are not compatible:\n\n",
+                                                   "次のディスクイメージは改造版（北米版に日本語音声を入れた音声差し替え版）のため非対応です：\n\n")
+                                + string.Join("\n", modded.ToArray())
+                                + Lang.L("\n\nUse the retail US disc. For Japanese voices, build the Enhanced Edition: it makes them from your retail US and JP discs, and lets you switch the voices in the game.",
+                                         "\n\n市販の北米版ディスクを使ってください。日本語音声は強化版で：市販の北米版と日本版から自動で作り、ゲーム中に音声を切り替えられます。"),
+                                Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        RefreshLibrary();
+                        Go(AnyBuilt() ? library : choose);
+                    });
+                }
+                catch (Exception e) { Program.Trace("scan: the window closed before it finished (" + e.Message + ")"); }
+            });
+            t.IsBackground = true;
+            t.Start();
         }
 
-        void Scan()
+        // What a scan found: the discs (identified and named), and the folders near the program where missing discs turned up
+        sealed class ScanResult
+        {
+            public readonly List<DiscInfo> Discs = new List<DiscInfo>();
+            public readonly List<string> NewFolders = new List<string>();
+        }
+
+        void Scan() { ApplyScan(ScanWork()); }
+
+        void ApplyScan(ScanResult r)
         {
             discs.Clear();
-            List<string> images = new List<string>();
-            foreach (string folder in settings.GameFolders.Split(';'))
+            discs.AddRange(r.Discs);
+            if (r.NewFolders.Count > 0)
             {
-                string f = folder.Trim();
-                if (f == "" || !Directory.Exists(f)) continue;
-                string[] files = new string[0];
-                try { files = Directory.GetFiles(f, "*.*", SearchOption.AllDirectories); } catch (Exception e) { Program.Trace("scan " + f + ": " + e.Message); }
-                foreach (string file in files)
-                {
-                    string ext = Path.GetExtension(file).ToLowerInvariant();
-                    if (ext == ".iso" || ext == ".cue" || (ext == ".bin" && !File.Exists(Path.ChangeExtension(file, ".cue")))) images.Add(file);
-                }
-            }
-            foreach (string extra in settings.ExtraImages()) if (File.Exists(extra) && !images.Contains(extra)) images.Add(extra);
-            images.Sort(StringComparer.OrdinalIgnoreCase);
-            foreach (string image in images) AddDisc(image);
-            // The Enhanced Edition needs all five discs: when one is still missing, look for it near this program too (its folder and
-            // the folder above, four levels down: GAME US, GAME JP\DEMO ...), and remember the folders where discs were found.
-            if (Enhanced.Missing(discs).Count > 0)
-            {
-                List<string> near = new List<string>();
-                string up = Path.GetDirectoryName(Settings.ExeDir.TrimEnd('\\', '/'));
-                foreach (string root in new string[] { Settings.ExeDir, up }) if (root != null) NearImages(root, 4, near);
-                bool added = false;
-                foreach (string image in near)
-                {
-                    if (images.Exists(delegate(string x) { return string.Equals(x, image, StringComparison.OrdinalIgnoreCase); })) continue;
-                    images.Add(image);
-                    DiscInfo d = AddDisc(image);
-                    if (d.Error != "" || d.Modified) continue;
-                    string folder = Path.GetDirectoryName(image);
-                    if (string.Equals(Path.GetFileName(folder), "DEMO", StringComparison.OrdinalIgnoreCase)) folder = Path.GetDirectoryName(folder);
-                    bool known = false;
-                    foreach (string g in settings.GameFolders.Split(';')) if (string.Equals(g.Trim().TrimEnd('\\'), folder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) known = true;
-                    if (!known) { settings.GameFolders = (settings.GameFolders.Trim(';') + ";" + folder).Trim(';'); added = true; }
-                }
-                if (added) settings.Save();
-                Program.Trace("enhanced: looked for the missing discs near the program; still missing: " + string.Join(", ", Enhanced.Missing(discs).ToArray()));
+                foreach (string folder in r.NewFolders) settings.GameFolders = (settings.GameFolders.Trim(';') + ";" + folder).Trim(';');
+                settings.Save();
             }
             DiscInfo plus = Enhanced.Make(discs, settings);
             if (plus != null) discs.Add(plus);
             FillDiscList();
             RemakeJapanesePictures();
+        }
+
+        // Finds and reads the disc images; touches no control (it runs beside the window at start)
+        ScanResult ScanWork()
+        {
+            ScanResult r = new ScanResult();
+            System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+            List<string> images = new List<string>();
+            foreach (string folder in settings.GameFolders.Split(';'))
+            {
+                string f = folder.Trim();
+                if (f == "" || !Directory.Exists(f)) continue;
+                Program.Trace("scan: " + f);
+                ImagesUnder(f, 8, images, null);
+            }
+            foreach (string extra in settings.ExtraImages()) if (File.Exists(extra) && !images.Contains(extra)) images.Add(extra);
+            images.Sort(StringComparer.OrdinalIgnoreCase);
+            foreach (string image in images) IdentifyInto(r.Discs, image);
+            // The Enhanced Edition needs all five discs: when one is still missing, look for it near this program too (its folder and
+            // the folder above, four levels down: GAME US, GAME JP\DEMO ...), and remember the folders where discs were found.
+            // v0.10.16: never from a drive's root, the user's own folder or a system folder (a program unpacked to C:\ or to the
+            // Downloads folder had the search walk the whole drive), and at most 10 s
+            if (Enhanced.Missing(r.Discs).Count > 0)
+            {
+                List<string> near = new List<string>();
+                string up = Path.GetDirectoryName(Settings.ExeDir.TrimEnd('\\', '/'));
+                System.Diagnostics.Stopwatch limit = System.Diagnostics.Stopwatch.StartNew();
+                foreach (string root in new string[] { Settings.ExeDir, up })
+                    if (root != null && !TooWide(root)) ImagesUnder(root, 4, near, limit);
+                    else if (root != null) Program.Trace("scan: not searching " + root + " (a drive, the user's folder or a system folder)");
+                foreach (string image in near)
+                {
+                    if (images.Exists(delegate(string x) { return string.Equals(x, image, StringComparison.OrdinalIgnoreCase); })) continue;
+                    images.Add(image);
+                    DiscInfo d = IdentifyInto(r.Discs, image);
+                    if (d.Error != "" || d.Modified) continue;
+                    string folder = Path.GetDirectoryName(image);
+                    if (string.Equals(Path.GetFileName(folder), "DEMO", StringComparison.OrdinalIgnoreCase)) folder = Path.GetDirectoryName(folder);
+                    bool known = false;
+                    foreach (string g in settings.GameFolders.Split(';')) if (string.Equals(g.Trim().TrimEnd('\\'), folder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) known = true;
+                    foreach (string g in r.NewFolders) if (string.Equals(g.TrimEnd('\\'), folder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) known = true;
+                    if (!known) r.NewFolders.Add(folder);
+                }
+                Program.Trace("enhanced: looked for the missing discs near the program; still missing: " + string.Join(", ", Enhanced.Missing(r.Discs).ToArray()));
+            }
+            Program.Trace("scan: " + r.Discs.Count + " disc image(s) in " + watch.ElapsedMilliseconds + " ms");
+            return r;
+        }
+
+        // A folder the search near the program must not walk: a drive's root, the user's own folder (and the folders right in it:
+        // Downloads, Desktop, Documents...), Windows, Program Files, ProgramData, AppData
+        static bool TooWide(string dir)
+        {
+            try
+            {
+                string full = Path.GetFullPath(dir).TrimEnd('\\', '/');
+                if (Path.GetPathRoot(full).TrimEnd('\\', '/').Equals(full, StringComparison.OrdinalIgnoreCase)) return true;
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\', '/');
+                if (home != "" && (full.Equals(home, StringComparison.OrdinalIgnoreCase) ||
+                                   string.Equals(Path.GetDirectoryName(full), home, StringComparison.OrdinalIgnoreCase))) return true;
+                foreach (Environment.SpecialFolder sf in new Environment.SpecialFolder[] { Environment.SpecialFolder.Windows, Environment.SpecialFolder.ProgramFiles,
+                         Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.CommonApplicationData, Environment.SpecialFolder.ApplicationData,
+                         Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.Desktop, Environment.SpecialFolder.MyDocuments })
+                {
+                    string f = Environment.GetFolderPath(sf).TrimEnd('\\', '/');
+                    if (f != "" && full.Equals(f, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+            catch (Exception) { return true; }
+            return false;
+        }
+
+        DiscInfo IdentifyInto(List<DiscInfo> list, string image)
+        {
+            foreach (DiscInfo known in list) if (string.Equals(known.ImagePath, image, StringComparison.OrdinalIgnoreCase)) return known;
+            DiscInfo d = Disc.Identify(image);
+            if (d.Error == "")
+            {
+                Catalog.Name(d, settings);
+                string baseName = d.GameName;
+                for (int n = 2; list.Exists(delegate(DiscInfo o) { return string.Equals(o.GameName, d.GameName, StringComparison.OrdinalIgnoreCase); }) && n < 100; n++)
+                    d.GameName = baseName + "-" + n;
+            }
+            else d.Title = Path.GetFileName(image);
+            Program.Trace("disc " + image + " -> " + (d.Error == "" ? d.Serial + " " + d.CrcText + " games\\" + d.GameName + " pnach " + d.PnachPath : "error " + d.Error));
+            list.Add(d);
+            return d;
+        }
+
+        // Disc images under a folder (not in the engine's own folders, which hold the built games and their disc copies). v0.10.16:
+        // folder links (junctions) are not followed, a file only in the cloud (OneDrive, not on this PC) is not read (reading it
+        // would download it), a file too small to be a PS2 disc is left out, and the walk stops when the limit's 10 s are up
+        static void ImagesUnder(string dir, int depth, List<string> found, System.Diagnostics.Stopwatch limit)
+        {
+            if (limit != null && limit.ElapsedMilliseconds > 10000) return;
+            string name = Path.GetFileName(dir.TrimEnd('\\', '/'));
+            if (name == "engine" || name == "games" || name == "build" || name == "generated" || name == "work" || name.StartsWith(".") || name.StartsWith("$")) return;
+            try
+            {
+                foreach (string file in Directory.GetFiles(dir))
+                {
+                    string ext = Path.GetExtension(file).ToLowerInvariant();
+                    if (ext != ".iso" && ext != ".cue" && ext != ".bin") continue;
+                    if (ext == ".bin" && File.Exists(Path.ChangeExtension(file, ".cue"))) continue;
+                    FileInfo fi = new FileInfo(file);
+                    const FileAttributes cloud = (FileAttributes)0x00400000 | (FileAttributes)0x00040000 | FileAttributes.Offline;   // recall on data access / on open
+                    if ((fi.Attributes & cloud) != 0) { Program.Trace("scan: " + file + " is only in the cloud (not downloaded to this PC): left out"); continue; }
+                    if (ext != ".cue" && fi.Length < 16L * 1024 * 1024) continue;   // not a PS2 disc (firmware, caches...)
+                    found.Add(file);
+                }
+                if (depth > 0)
+                    foreach (string sub in Directory.GetDirectories(dir))
+                    {
+                        if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) continue;
+                        ImagesUnder(sub, depth - 1, found, limit);
+                    }
+            }
+            catch (Exception) { }
         }
 
         // v0.10.13: the Japanese pictures inside the maps (the Enhanced Edition's Japanese faces) made before this version held
@@ -739,39 +853,7 @@ namespace RawDangerLauncher
             });
         }
 
-        // Disc images under a folder (not in the engine's own folders, which hold the built games and their disc copies)
-        static void NearImages(string dir, int depth, List<string> found)
-        {
-            string name = Path.GetFileName(dir.TrimEnd('\\', '/'));
-            if (name == "engine" || name == "games" || name == "build" || name == "generated" || name == "work" || name.StartsWith(".") || name.StartsWith("$")) return;
-            try
-            {
-                foreach (string file in Directory.GetFiles(dir))
-                {
-                    string ext = Path.GetExtension(file).ToLowerInvariant();
-                    if (ext == ".iso" || ext == ".cue" || (ext == ".bin" && !File.Exists(Path.ChangeExtension(file, ".cue")))) found.Add(file);
-                }
-                if (depth > 0) foreach (string sub in Directory.GetDirectories(dir)) NearImages(sub, depth - 1, found);
-            }
-            catch (Exception) { }
-        }
-
-        DiscInfo AddDisc(string image)
-        {
-            foreach (DiscInfo known in discs) if (string.Equals(known.ImagePath, image, StringComparison.OrdinalIgnoreCase)) return known;
-            DiscInfo d = Disc.Identify(image);
-            if (d.Error == "")
-            {
-                Catalog.Name(d, settings);
-                string baseName = d.GameName;
-                for (int n = 2; discs.Exists(delegate(DiscInfo o) { return string.Equals(o.GameName, d.GameName, StringComparison.OrdinalIgnoreCase); }) && n < 100; n++)
-                    d.GameName = baseName + "-" + n;
-            }
-            else d.Title = Path.GetFileName(image);
-            Program.Trace("disc " + image + " -> " + (d.Error == "" ? d.Serial + " " + d.CrcText + " games\\" + d.GameName + " pnach " + d.PnachPath : "error " + d.Error));
-            discs.Add(d);
-            return d;
-        }
+        DiscInfo AddDisc(string image) { return IdentifyInto(discs, image); }
 
         void FillDiscList()
         {
