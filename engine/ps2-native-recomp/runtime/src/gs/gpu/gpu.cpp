@@ -3848,6 +3848,19 @@ std::vector<std::vector<char>> g_bench_glow;
 
 // Encodes `reps` copies of the frame (restore memory, then every captured submit as one compute pass) minus the kinds of work in `skip`, submits them all at once and
 // returns the milliseconds per copy.
+// The processor time of the whole program in ms (PS2_GPU_BENCH_QUICK): with a software Vulkan driver (lavapipe) the chip's work is the
+// processor's, and on a shared machine the time it takes is steadier than the clock (other programs' turns do not count).
+double bench_cpu_ms() {
+#if defined(__linux__)
+    timespec t{};
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+    return static_cast<double>(t.tv_sec) * 1000.0 + static_cast<double>(t.tv_nsec) / 1e6;
+#else
+    return 0.0;
+#endif
+}
+double g_bench_cpu_last = 0.0;
+
 double bench_time(const std::vector<BenchBuffers> &bufs, unsigned skip, unsigned reps, bool restore, int size_filter = 0) {
     const std::uint64_t bytes = static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale;
     std::vector<WGPUCommandBuffer> cmds;
@@ -3880,9 +3893,11 @@ double bench_time(const std::vector<BenchBuffers> &bufs, unsigned skip, unsigned
     }
     wait_gpu();
     const auto t0 = std::chrono::steady_clock::now();
+    const double cpu0 = bench_cpu_ms();
     wgpuQueueSubmit(g_queue, cmds.size(), cmds.data());
     wait_gpu();
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    g_bench_cpu_last = (bench_cpu_ms() - cpu0) / reps;
     for (WGPUCommandBuffer c : cmds) wgpuCommandBufferRelease(c);
     return ms / reps;
 }
@@ -4157,10 +4172,18 @@ void bench_run() {
                                 {"everything but the sprite-only runs, raster only", all & ~(1u << kRaster), true, 3},
                                 {"raster, sprite-only runs (glow) only", all & ~(1u << kRaster), true, 4}};
     bench_time(bufs, 0, 3, true);  // warm up
+    // PS2_GPU_BENCH_QUICK=1: only "everything", "raster only" and the sprite-only runs (shader experiments with PS2_GS_SHADER, a minute instead of five)
+    const bool quick = os::env("PS2_GPU_BENCH_QUICK") == "1";
     for (const Variant &v : variants) {
+        if (quick && v.size_filter != 4 && std::strcmp(v.name, "everything") != 0 && std::strcmp(v.name, "raster only") != 0) continue;
         double best = 1e30;
-        for (int trial = 0; trial < 3; ++trial) best = std::min(best, bench_time(bufs, v.skip, reps, v.restore, v.size_filter));
-        std::fprintf(stderr, "[bench] %-32s %8.3f ms per frame\n", v.name, best);
+        double best_cpu = 1e30;
+        for (int trial = 0; trial < 3; ++trial) {
+            best = std::min(best, bench_time(bufs, v.skip, reps, v.restore, v.size_filter));
+            best_cpu = std::min(best_cpu, g_bench_cpu_last);
+        }
+        if (quick) std::fprintf(stderr, "[bench] %-32s %8.3f ms per frame (processor %.3f ms)\n", v.name, best, best_cpu);
+        else std::fprintf(stderr, "[bench] %-32s %8.3f ms per frame\n", v.name, best);
     }
     if (hw::class_enabled()) bench_classes(bufs, reps);
     // what one dispatch costs when it does next to nothing: 64 words copied by a snapshot

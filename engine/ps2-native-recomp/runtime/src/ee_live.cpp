@@ -739,15 +739,32 @@ bool use_background(std::uint32_t pc, std::uint32_t base, const std::string &nam
     return ps2::has_code(pc);
 }
 
+// rawdanger-recomp v0.10.19: four sums side by side (each word into one of them, then the four mixed): one multiply after another for every
+// word made the look at the windows (every 8 frames, the whole of every window) about 1.5 % of the game's thread; four chains run at once.
+// The value only ever meets values of this same function in the same run (the windows' last look, the units of a started build).
 std::uint64_t hash_words(const std::uint8_t *p, std::size_t n) {
-    std::uint64_t h = 0xCBF29CE484222325ull;
-    for (std::size_t i = 0; i + 8 <= n; i += 8) {
+    std::uint64_t h[4] = {0xCBF29CE484222325ull, 0x84222325CBF29CE4ull, 0x9E3779B97F4A7C15ull, 0xC2B2AE3D27D4EB4Full};
+    std::size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        std::uint64_t w[4];
+        std::memcpy(w, p + i, 32);
+        for (int k = 0; k < 4; ++k) {
+            h[k] = (h[k] ^ w[k]) * 0x100000001B3ull;
+            h[k] ^= h[k] >> 29;
+        }
+    }
+    for (; i + 8 <= n; i += 8) {
         std::uint64_t w;
         std::memcpy(&w, p + i, 8);
-        h = (h ^ w) * 0x100000001B3ull;
-        h ^= h >> 29;
+        h[0] = (h[0] ^ w) * 0x100000001B3ull;
+        h[0] ^= h[0] >> 29;
     }
-    return h;
+    std::uint64_t r = h[0];
+    for (int k = 1; k < 4; ++k) {
+        r = (r ^ h[k]) * 0x100000001B3ull;
+        r ^= r >> 29;
+    }
+    return r;
 }
 
 // Code has "jr ra" in it every few hundred words; a window of data (tables, pictures, sound) hardly ever holds that word.

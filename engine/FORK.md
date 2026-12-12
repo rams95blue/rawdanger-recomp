@@ -202,6 +202,13 @@
   with the one before on the writer thread, held back by memory (768 MB) rather than count. `ps2::smaa_quality()`.
   Settings: "smooth edges" says when the picture is bigger than the window (its reduction already smooths; the edge blend is
   not run then).
+- **0061-rd-gpu-refined-live-hash** (rawdanger-recomp v0.10.19): **GPU, bit-identical** (the memory fingerprint of two
+  benchmarked frames of scene 21 unchanged): a triangle works out the edge sums at the pixel's centre only for a sample outside
+  the bounding box of an upright rectangle's half (they were for every sample of every triangle), and its weights are the edge
+  values at hand (they were worked out a second time from the same numbers); `sample_upscaled` and the HD-texture read skip the
+  taps a weight of 0 would take (as `bilinear_sub` since 0060); blending reads the frame only when A, B or D is Cd or C is Ad.
+  **ee_live `hash_words`**: four chains side by side (the code-window look every 8 frames was ~1.5 % of the game thread; the value
+  is only compared within a run). **Bench**: `PS2_GPU_BENCH_QUICK=1` (three variants, processor time beside the clock).
 - **0060-rd-remap-slots-lens-roof-bench-explore-live** (rawdanger-recomp v0.10.18): **the voice switch kept the hero
   Japanese**: each disc area a recomp.ini section moves took a slot by the section's place modulo 8 (its second area the place
   + 4); the Enhanced Edition's six areas (the voices' lines and sound banks, faces, signs, logo, opening film) collided, the

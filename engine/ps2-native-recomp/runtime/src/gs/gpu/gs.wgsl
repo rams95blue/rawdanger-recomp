@@ -930,7 +930,23 @@ fn sample_upscaled(s: Setup, uin: f32, vin: f32) -> u32 {
     let v = vin * f32(SCALE) - 0.5;
     let x0 = i32(floor(u));
     let y0 = i32(floor(v));
-    return blend4(tap_upscaled(s, x0, y0), tap_upscaled(s, x0 + 1, y0), tap_upscaled(s, x0, y0 + 1), tap_upscaled(s, x0 + 1, y0 + 1), u - f32(x0), v - f32(y0));
+    let fx = u - f32(x0);
+    let fy = v - f32(y0);
+    // rawdanger-recomp v0.10.19: the samples a weight of 0 would take are not read, as in bilinear_sub (blend4 gives the same bits)
+    let c00 = tap_upscaled(s, x0, y0);
+    var c10 = c00;
+    var c01 = c00;
+    if (fx != 0.0) {
+        c10 = tap_upscaled(s, x0 + 1, y0);
+    }
+    if (fy != 0.0) {
+        c01 = tap_upscaled(s, x0, y0 + 1);
+    }
+    var c11 = c01;
+    if (fx != 0.0 && fy != 0.0) {
+        c11 = tap_upscaled(s, x0 + 1, y0 + 1);
+    }
+    return blend4(c00, c10, c01, c11, fx, fy);
 }
 
 // rawdanger-recomp: RT_TENT 0 (PS2_RT_COPY_TENT=0) reads a near 1:1 copy of a rendered picture by its own inner samples
@@ -972,7 +988,23 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
             let xb = texel_x_hd(s, x0 + 1, hd_shift);
             let ya = texel_y_hd(s, y0, hd_shift);
             let yb = texel_y_hd(s, y0 + 1, hd_shift);
-            return blend4(fetch_at(s, xa, ya, k), fetch_at(s, xb, ya, k), fetch_at(s, xa, yb, k), fetch_at(s, xb, yb, k), u - f32(x0), v - f32(y0));
+            let hfx = u - f32(x0);
+            let hfy = v - f32(y0);
+            // (v0.10.19: no read for a weight of 0, as below)
+            let h00 = fetch_at(s, xa, ya, k);
+            var h10 = h00;
+            var h01 = h00;
+            if (hfx != 0.0) {
+                h10 = fetch_at(s, xb, ya, k);
+            }
+            if (hfy != 0.0) {
+                h01 = fetch_at(s, xa, yb, k);
+            }
+            var h11 = h01;
+            if (hfx != 0.0 && hfy != 0.0) {
+                h11 = fetch_at(s, xb, yb, k);
+            }
+            return blend4(h00, h10, h01, h11, hfx, hfy);
         }
     }
     if (!has(s, F_BILINEAR)) {
@@ -1415,16 +1447,18 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
     if (write_fb) {
         let colclamp = has(s, F_COLCLAMP);
         if (has(s, F_ABE) && (!has(s, F_PABE) || (a & 0x80) != 0)) {
-            if (!have_dst) {
+            let ba = mode(s, 12u, 2u);
+            let bb = mode(s, 14u, 2u);
+            let bc = mode(s, 16u, 2u);
+            let bd = mode(s, 18u, 2u);
+            // rawdanger-recomp v0.10.19: the frame is read only when the sum takes something from it (Cd as A, B or D, Ad as C); a sum of
+            // the source alone, (Cs - 0) * As + 0 and the like, wrote the same with a read of memory for nothing
+            if (!have_dst && (ba == 1u || bb == 1u || bc == 1u || bd == 1u)) {
                 dst = read_frame(s, fl, k);
             }
             let cd = vec3<i32>(i32(dst & 0xFFu), i32((dst >> 8u) & 0xFFu), i32((dst >> 16u) & 0xFFu));
             let cs = vec3<i32>(r, g, b);
             let ad = i32(dst >> 24u);
-            let ba = mode(s, 12u, 2u);
-            let bb = mode(s, 14u, 2u);
-            let bc = mode(s, 16u, 2u);
-            let bd = mode(s, 18u, 2u);
             var cc = i32(s.fix);
             if (bc == 0u) {
                 cc = a;
@@ -1546,40 +1580,45 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let a0 = rect && (x1 == x2 || y1 == y2);
             let a1 = rect && (x2 == x0 || y2 == y0);
             let a2 = rect && (x0 == x1 || y0 == y1);
-            let ce0 = cross2(x1 - cx, y2 - cy, x2 - cx, y1 - cy) * inv;
-            let ce1 = cross2(x2 - cx, y0 - cy, x0 - cx, y2 - cy) * inv;
-            let ce2 = cross2(x0 - cx, y1 - cy, x1 - cx, y0 - cy) * inv;
             // Such a half covers a sample only when the console pixel's centre lies in the whole rectangle, i.e. the triangle's
             // bounding box (left and top inclusive, as the edge rule): the half's own two straight edges are only two of the
             // rectangle's four. Tested on those two alone, the half below a diagonal took the samples next to its far corner whose
             // pixel centre is in the rectangle to its left or above, while that rectangle took them too (its pixel), and the
             // samples there that neither half wanted stayed empty: every shared edge of a mesh of 2D pieces drew a line, bright
             // where an added glow was drawn twice (Medal of Honor: Vanguard's muzzle flash at 4x, public #114).
-            let rx0 = min(x0, min(x1, x2));
-            let rx1 = max(x0, max(x1, x2));
-            let ry0 = min(y0, min(y1, y2));
-            let ry1 = max(y0, max(y1, y2));
-            if (rect && (cx < rx0 || cx >= rx1 || cy < ry0 || cy >= ry1)) {
-                return;
-            }
             // Inside the rectangle the diagonal decides at the sample (the two halves meet there at the finer resolution); a sample
             // outside the rectangle (past its right or bottom edge, in a pixel whose centre is inside) belongs to the half that holds
             // the pixel's centre, as on the console, and takes its colour, texture coordinates and depth from that centre, not from
             // beyond the shape. Both halves see the same rectangle, so each such sample is taken by exactly one of them; a sliver
             // whose straight edge passes a pixel centre does not spread into the rows beyond it (lines along the rain ripples).
-            let inside = px >= rx0 && px < rx1 && py >= ry0 && py < ry1;
-            let at_s = !rect || inside;
-            let in0 = a0 || edge_in(select(ce0, s0, at_s), inclusive & 1u);
-            let in1 = a1 || edge_in(select(ce1, s1, at_s), inclusive & 2u);
-            let in2 = a2 || edge_in(select(ce2, c2, at_s), inclusive & 4u);
+            // rawdanger-recomp v0.10.19: the edge values at the pixel's centre are worked out only for such a sample (they were for
+            // every sample of every triangle), and the weights below are the edge values already at hand: at the sample they are
+            // s0 and s1, at the centre the centre's (the same sums of the same numbers as before, so the same bits)
+            var e0 = s0;
+            var e1 = s1;
+            var e2 = c2;
+            if (rect) {
+                let rx0 = min(x0, min(x1, x2));
+                let rx1 = max(x0, max(x1, x2));
+                let ry0 = min(y0, min(y1, y2));
+                let ry1 = max(y0, max(y1, y2));
+                if (cx < rx0 || cx >= rx1 || cy < ry0 || cy >= ry1) {
+                    return;
+                }
+                if (!(px >= rx0 && px < rx1 && py >= ry0 && py < ry1)) {
+                    e0 = cross2(x1 - cx, y2 - cy, x2 - cx, y1 - cy) * inv;
+                    e1 = cross2(x2 - cx, y0 - cy, x0 - cx, y2 - cy) * inv;
+                    e2 = cross2(x0 - cx, y1 - cy, x1 - cx, y0 - cy) * inv;
+                }
+            }
+            let in0 = a0 || edge_in(e0, inclusive & 1u);
+            let in1 = a1 || edge_in(e1, inclusive & 2u);
+            let in2 = a2 || edge_in(e2, inclusive & 4u);
             if (!in0 || !in1 || !in2) {
                 return;
             }
-            let extended = !at_s;
-            let qx = select(px, cx, extended);
-            let qy = select(py, cy, extended);
-            let w0 = cross2(x1 - qx, y2 - qy, x2 - qx, y1 - qy) * inv;
-            let w1 = cross2(x2 - qx, y0 - qy, x0 - qx, y2 - qy) * inv;
+            let w0 = e0;
+            let w1 = e1;
             let w2 = 1.0 - w0 - w1;
             // Colour and fog as the first vertex's value plus weighted differences, like the depth: a value that is the same
             // at all vertices (flat shading) comes out exactly instead of a hair below, which truncation would turn into one

@@ -125,6 +125,15 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.19: release check, quick GPU measure
+
+- `tools/rd_release_check.py`: RawDangerPC.exe carries the version of launcher/Launcher.cs and is newer than its source, and
+  launcher/art is complete. Run before packing a release (v0.10.18's launcher said 0.10.17).
+- `PS2_GPU_BENCH_QUICK=1` with `PS2_GPU_BENCH=<vblank>,<repeats>`: only *everything*, *raster only* and the sprite-only runs, with
+  the processor time beside the clock (on the software Vulkan driver the chip's work is the processor's; steadier on a busy
+  machine). With `PS2_GS_SHADER=<file.wgsl>` it compares a changed GPU program in a minute; the `memory after the frame: hash`
+  line must not change for a change meant to draw the same.
+
 ## v0.10.18: the GPU work of a frame, measured on your PC
 
 Settings > Debug > *GPU: measure one frame's work*: the frame after next is captured and replayed on the graphics card, the game
