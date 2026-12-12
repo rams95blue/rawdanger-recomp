@@ -57,15 +57,27 @@ void save() {
         std::fprintf(stderr, "[recomp] cannot write %s: %s\n", g_path.c_str(), why.c_str());
 }
 
-// each section with a remap gets its own slot (its place in the file), so the voices and the texture options work together
+// Each area a section moves gets a slot of its own: the n-th area of the file the n-th slot (v0.10.18). Before, a section's slot
+// was its place in the file modulo 8 and its second area's the place + 4: with 17 sections the Enhanced Edition's opening film
+// (a section 4 places after the voices) took the slot of the voices' second area, the sound banks with the hero's shouts and
+// lines, so those stayed Japanese with the Japanese voices off (whichever was applied last won).
+int remap_slot(const Section &s, bool second) {
+    int slot = 0;
+    for (const Section &x : g_sections) {
+        if (&x == &s) return slot + (second && s.remap_count ? 1 : 0);
+        slot += (x.remap_count ? 1 : 0) + (x.remap2_count ? 1 : 0);
+    }
+    return slot;
+}
 void apply_remap(const Section &s) {
-    const int index = static_cast<int>(&s - g_sections.data());
-    if (s.remap_count)
-        ps2::disc::set_remap_slot(index % ps2::disc::kRemapSlots, s.remap_from, s.remap_to, s.remap_count, s.remap_when_on ? s.on : !s.on);
-    // the second area of a section takes a slot from the other half (the sections with a remap are few: voices and two textures)
-    if (s.remap2_count)
-        ps2::disc::set_remap_slot((index + ps2::disc::kRemapSlots / 2) % ps2::disc::kRemapSlots, s.remap2_from, s.remap2_to, s.remap2_count,
-                                  s.remap2_when_on ? s.on : !s.on);
+    const int first = remap_slot(s, false), second = remap_slot(s, true);
+    if ((s.remap_count && first >= ps2::disc::kRemapSlots) || (s.remap2_count && second >= ps2::disc::kRemapSlots)) {
+        static bool said = false;
+        if (!said) said = true, std::fprintf(stderr, "[recomp] more than %d disc areas to move: [%s] and the ones after it are not moved\n", ps2::disc::kRemapSlots, s.name.c_str());
+        return;
+    }
+    if (s.remap_count) ps2::disc::set_remap_slot(first, s.remap_from, s.remap_to, s.remap_count, s.remap_when_on ? s.on : !s.on);
+    if (s.remap2_count) ps2::disc::set_remap_slot(second, s.remap2_from, s.remap2_to, s.remap2_count, s.remap2_when_on ? s.on : !s.on);
 }
 
 }  // namespace

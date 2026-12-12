@@ -1977,6 +1977,15 @@ float hero_wetness() {
     });
     return wet;
 }
+// v0.10.18: each worn thing's wetness (0 ... 1), up to `most` of them; the count (0: no hero, or the game does not say)
+int hero_wet_each(float *out, int most) {
+    const HeroWet &h = hero_wet_setup();
+    int n = 0;
+    for_hero_things([&](std::uint32_t t) {
+        if (n < most && ld8(t + h.worn) == 1) out[n++] = std::clamp(word_float(ld32(t + h.wet)) / static_cast<float>(h.most ? h.most : 100), 0.0f, 1.0f);
+    });
+    return n;
+}
 bool set_hero_wetness(float amount) {
     const HeroWet &h = hero_wet_setup();
     const float v = std::clamp(amount, 0.0f, 1.0f) * static_cast<float>(h.most ? h.most : 100);
@@ -2074,7 +2083,9 @@ void subtitle_call(Cpu &c) {
 struct SubtitleCallSetup {
     SubtitleCallSetup() {
         const char *v = std::getenv("PS2_SUBTITLES_CALL");
-        if (!v || !*v) return;
+        // v0.10.18: Raw Danger's when nothing says (port.sh's exploring runs have no launcher to set it: without the call the run
+        // stopped at the first subtitle, "missing code at 0x0FF00330"); the call only ever runs where [Japanese subtitles] put it
+        if (!v || !*v) v = "CC,1D2A0C,197C30,629720,FF000";
         unsigned long n = 0, at = 0, original = 0, windows = 0, blanks = 0;
         if (std::sscanf(v, "%lx,%lx,%lx,%lx,%lx", &n, &at, &original, &windows, &blanks) != 5 || n >= kHostCalls || !blanks ||
             blanks + kBlankSlots * kBlankSize > 0x2000000u)

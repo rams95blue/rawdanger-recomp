@@ -92,6 +92,12 @@ of one gameplay frame (PS2_TRACE_DRAWS) with the filter on and off:
 
 ## Rain on the lens and FusionRainDroplets
 
+**v0.10.18: not under a roof.** A map's weather word stays "rain" in its rooms (the relief center's offices and lobby, scenes 21
+and 22), so drops landed indoors. The drops now follow the game's own soaking: every half second the worn clothes' wetness is
+compared; all of them getting wetter (or already soaked) is "under the rain"; any drying, or only some wetter (wading through a
+flooded room wets the legs), or nothing changing for 3 s, is "under a roof". Until the game has said, no drops: they start a
+moment after the hero walks out into the rain. The log says each change (`[lens] under the rain` / `under a roof`).
+
 ThirteenAG's [FusionRainDroplets](https://github.com/ThirteenAG/FusionRainDroplets) is GPL-3.0 and hooks Direct3D/OpenGL/Vulkan
 games and PCSX2 with per-game data; our engine draws with WebGPU and is MIT, so its code is not copied in. The effect here is
 written from scratch in `blit.wgsl` (drops_over) and `host/lens_rain.cpp` (the drops' life). Next: drops only outdoors and

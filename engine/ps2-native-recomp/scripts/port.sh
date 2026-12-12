@@ -23,6 +23,10 @@ options:
                      presses start at frame 300 and cross every 300 frames
   --rounds N         exploring runs at most (default 8)
   --no-explore       translate and build without running the game
+  --explore-live     (rawdanger-recomp v0.10.18) explore with the live translation on: the run does not stop at the first
+                     code the build lacks but translates it there and goes on, writing all it found into entries.txt and
+                     overlays/; one run and one build instead of up to --rounds runs, each stopping at one miss and followed
+                     by a build (the Enhanced Edition: 8 rounds of one entry point each)
   --native-only      skip the browser build and the Emscripten SDK it needs
   --pnach FILE       apply a PCSX2 patch file, repeatable; patches that land in
                      the executable are translated with it, the rest are
@@ -42,13 +46,14 @@ name="$1"; source_path="$2"; shift 2
 if ! [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$name" == .* ]]; then
   echo "game name '$name': use letters, digits, . _ and - only, not starting with a dot" >&2; exit 2
 fi
-frames=3600; rounds=8; explore=1; web=1; presses=(); pnach=(); wide=()
+frames=3600; rounds=8; explore=1; explore_live=0; web=1; presses=(); pnach=(); wide=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --frames) frames="$2"; shift ;;
     --press) presses+=(--press "$2"); shift ;;
     --rounds) rounds="$2"; shift ;;
     --no-explore) explore=0 ;;
+    --explore-live) explore_live=1 ;;
     --native-only) web=0 ;;
     --pnach) [ -f "$2" ] || { echo "$2: no such file" >&2; exit 1; }; pnach+=("$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"); shift ;;
     --pnach-section) pnach=(--section "$2" "${pnach[@]}"); shift ;;
@@ -231,7 +236,9 @@ if [ "$explore" = 1 ]; then
     echo "[port] testing round $round of at most $rounds"
     rm -f "$game/misses.txt" "$game/explore.ps2" "$game/explore_ram.bin"
     code=0
-    PS2_DUMP="$game/explore_ram.bin" PS2_GPU_LOW_POWER=1 PS2_VU0_RECORD="$game/vu0" PS2_VU_RECORD="$game/vu1" "$native/ps2run" "$elf" --disc "$iso" --misses "$game/misses.txt" --memcard "$game/explore.ps2" \
+    live_env=()
+    if [ "$explore_live" = 1 ]; then live_env=(PS2_EE_LIVE="$game/ee-live"); fi
+    env "${live_env[@]}" PS2_DUMP="$game/explore_ram.bin" PS2_GPU_LOW_POWER=1 PS2_VU0_RECORD="$game/vu0" PS2_VU_RECORD="$game/vu1" "$native/ps2run" "$elf" --disc "$iso" --misses "$game/misses.txt" --memcard "$game/explore.ps2" \
       "${wide[@]}" "${patches[@]}" --frames "$frames" "${presses[@]}" --frames-dir "$game/shots" --frame-every 300 > "$game/explore.log" 2>&1 || code=$?
     [ "$code" = 0 ] || echo "[port] ps2run exited with code $code" | tee -a "$game/explore.log"
     captured=0
@@ -255,6 +262,13 @@ with open(entries, 'a') as out:
 print(len(new))
 EOF
 )
+    if [ "$explore_live" = 1 ]; then
+      # the live translation wrote what it found into entries.txt and overlays/ while it ran: count those too
+      live=$(sed -n 's/.*\([0-9][0-9]*\) entry points,.*/\1/p' "$game/explore.log" | wc -l)
+      echo "round $round (live): ${reason:-ran to the end}, $added new entry points from the misses, $live windows translated on the way"
+      translate
+      break
+    fi
     echo "round $round: ${reason:-ran to the end}, $added new entry points, $captured new window images"
     [ "$added" -gt 0 ] || [ "$captured" -gt 0 ] || break
     translate

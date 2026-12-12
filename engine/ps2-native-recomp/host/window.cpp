@@ -258,7 +258,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kFrameHudRow = static_cast<std::size_t>(-21),
                       kFrameFillRow = static_cast<std::size_t>(-22),
                       // v0.10.15: the Japanese subtitles: a test line on screen, each line in the log
-                      kSubTestRow = static_cast<std::size_t>(-23), kSubLogRow = static_cast<std::size_t>(-24);
+                      kSubTestRow = static_cast<std::size_t>(-23), kSubLogRow = static_cast<std::size_t>(-24),
+                      // v0.10.18: the GPU work of one frame measured into the log
+                      kBenchRow = static_cast<std::size_t>(-25);
 // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
 // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
 // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
@@ -1737,6 +1739,9 @@ void menu_paint(bool show_again) {
                     debug_row(kAnimGainRow, "Livelier hero: the layers' size", ps2::anim_gain() > 1.5f ? "<  x4 (to see them)  >" : "<  as made  >");
                     debug_row(kHeadTestRow, "Head follows camera: a fixed turn", t == 0.0f ? "<  off  >" : "<  " + std::to_string(static_cast<int>(std::lround(t * 57.29578f))) + " deg  >");
                 }
+#ifdef PS2_GPU
+                if (g_gpu_present) debug_row(kBenchRow, "GPU: measure one frame's work (by kind and per draw, into the log)", "measure");
+#endif
                 if (subtitles_jp::loaded()) {
                     debug_row(kSubTestRow, "Subtitles: show a Japanese line for 6 s (each press the next)",
                               g_sub_test ? subtitles_jp::name_at(g_sub_test - 1) : std::string("show"));
@@ -2969,6 +2974,13 @@ void menu_command(quickmenu::Command c, int step) {
             g_recomp_note = k == 0 ? "Wet look: the game's wetness" : "Wet look: shown as " + std::to_string((k - 1) * 25) + " % wet (a test; the game's own wetness is unchanged)";
             break;
         }
+#ifdef PS2_GPU
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kBenchRow) {
+            ps2::gpu_bench_request(10);
+            g_recomp_note = "Measuring the frame after next: the game stands still a few seconds; the log gets [bench] and [bench-run] lines (send it with F9)";
+            break;
+        }
+#endif
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSubTestRow) {
             const std::size_t n = subtitles_jp::count();
             if (n) {

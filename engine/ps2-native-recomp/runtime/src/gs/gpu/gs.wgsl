@@ -784,8 +784,20 @@ fn bilinear_sub(s: Setup, u: f32, v: f32) -> vec4<f32> {
     let y0 = i32(floor(v));
     let fx = u - f32(x0);
     let fy = v - f32(y0);
-    let top = lerp4(unpack4(fetch_sub(s, x0, y0)), unpack4(fetch_sub(s, x0 + 1, y0)), fx);
-    let bottom = lerp4(unpack4(fetch_sub(s, x0, y0 + 1)), unpack4(fetch_sub(s, x0 + 1, y0 + 1)), fx);
+    // rawdanger-recomp v0.10.18: a sample a weight of 0 would take is not read (lerp4 gives its first value exactly at 0, so the
+    // picture is the same to the bit): Raw Danger's copy of each finished picture into the shown buffer is 1:1 across (449 rows
+    // from 448), so half its reads were for nothing; that copy was the second most costly draw of a frame at 3x
+    var top = unpack4(fetch_sub(s, x0, y0));
+    if (fx != 0.0) {
+        top = lerp4(top, unpack4(fetch_sub(s, x0 + 1, y0)), fx);
+    }
+    if (fy == 0.0) {
+        return top;
+    }
+    var bottom = unpack4(fetch_sub(s, x0, y0 + 1));
+    if (fx != 0.0) {
+        bottom = lerp4(bottom, unpack4(fetch_sub(s, x0 + 1, y0 + 1)), fx);
+    }
     return lerp4(top, bottom, fy);
 }
 
@@ -993,9 +1005,37 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
         let nxb = spread_x(xb);
         let nya = spread_y(ya);
         let nyb = spread_y(yb);
-        return blend4(tap32(s, pxa + pya, nxa | nya, k), tap32(s, pxb + pya, nxb | nya, k), tap32(s, pxa + pyb, nxa | nyb, k), tap32(s, pxb + pyb, nxb | nyb, k), fx, fy);
+        // (v0.10.18: the taps a weight of 0 would take are not read; blend4 then gives the same value: see bilinear_sub)
+        // (WGSL's select reads both sides: plain branches, so the skipped taps are really not read)
+        let t00 = tap32(s, pxa + pya, nxa | nya, k);
+        var t10 = t00;
+        var t01 = t00;
+        if (fx != 0.0) {
+            t10 = tap32(s, pxb + pya, nxb | nya, k);
+        }
+        if (fy != 0.0) {
+            t01 = tap32(s, pxa + pyb, nxa | nyb, k);
+        }
+        var t11 = t01;
+        if (fx != 0.0 && fy != 0.0) {
+            t11 = tap32(s, pxb + pyb, nxb | nyb, k);
+        }
+        return blend4(t00, t10, t01, t11, fx, fy);
     }
-    return blend4(fetch_at(s, xa, ya, k), fetch_at(s, xb, ya, k), fetch_at(s, xa, yb, k), fetch_at(s, xb, yb, k), fx, fy);
+    let f00 = fetch_at(s, xa, ya, k);
+    var f10 = f00;
+    var f01 = f00;
+    if (fx != 0.0) {
+        f10 = fetch_at(s, xb, ya, k);
+    }
+    if (fy != 0.0) {
+        f01 = fetch_at(s, xa, yb, k);
+    }
+    var f11 = f01;
+    if (fx != 0.0 && fy != 0.0) {
+        f11 = fetch_at(s, xb, yb, k);
+    }
+    return blend4(f00, f10, f01, f11, fx, fy);
 }
 
 // Mip level n of the texture as a setup of its own (raster.cpp, level_setup): its base pointer and buffer width from the table, its size

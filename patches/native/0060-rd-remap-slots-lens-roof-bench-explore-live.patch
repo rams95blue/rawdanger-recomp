@@ -1,0 +1,385 @@
+From: rams95blue <113950769+rams95blue@users.noreply.github.com>
+Subject: [PATCH] rd: remap slots per area, lens drops under a roof, zero-weight reads skipped, GPU measure in Debug, port.sh --explore-live (v0.10.18)
+
+---
+diff --git a/host/lens_rain.cpp b/host/lens_rain.cpp
+index 19ec5a4..a5d5404 100644
+--- a/host/lens_rain.cpp
++++ b/host/lens_rain.cpp
+@@ -13,9 +13,16 @@
+ //                                  it (0x14A784) treats 1-3 and 4-6 as two families of three strengths. Rain lands drops in
+ //                                  proportion; snow and dry maps land none.
+ // Off, or when the game stops playing (a menu, a film) or the map is dry, the drops on the lens run off within a second or two.
++// v0.10.18: and under a roof. A map's weather stays "rain" in its rooms (the relief center's offices and lobby, scenes 21 and 22),
++// so drops landed indoors. What tells is the game itself: it wets the hero's clothes only while the rain reaches him and dries
++// them under a roof. Every half second the worn things' wetness is compared: all of them wetter (or already soaked) is "under
++// the rain"; any of them drier, or some wetter and others not (wading through a flooded room wets the legs only), or nothing
++// changing for 3 s with some not soaked, is "under a roof". Until the game has said, no drops (they start a moment after the
++// hero walks out). The log says each change ([lens] under the rain / under a roof).
+ #include "lens_rain.hpp"
+ 
+ #include "ps2/memory.hpp"
++#include "ps2/system.hpp"
+ #include "ps2/video.hpp"
+ 
+ #include <algorithm>
+@@ -100,6 +107,42 @@ float rain() {
+     }
+ }
+ 
++// v0.10.18: under the rain (1), under a roof (0), not known yet (-1); -2: the game says nothing of wetness (the weather alone)
++int g_exposed = -1;
++float g_wet_prev[8];
++int g_wet_n = 0;
++float g_wet_clock = 0.0f, g_wet_quiet = 0.0f;
++void track_exposure(float seconds) {
++    g_wet_clock += seconds;
++    if (g_wet_clock < 0.5f) return;
++    const float span = g_wet_clock;
++    g_wet_clock = 0.0f;
++    float now[8];
++    const int n = ps2::hero_wet_each(now, 8);
++    const int before = g_exposed;
++    if (n <= 0) {
++        g_exposed = playing() ? -2 : -1, g_wet_n = 0;
++    } else if (n != g_wet_n) {
++        std::copy(now, now + n, g_wet_prev), g_wet_n = n, g_exposed = -1, g_wet_quiet = 0.0f;   // a new outfit, or the hero just came in
++    } else {
++        bool all_up = true, any_up = false, any_down = false, all_soaked = true;
++        for (int i = 0; i < n; ++i) {
++            const float d = now[i] - g_wet_prev[i];
++            if (d > 1e-5f) any_up = true;
++            if (d < -1e-5f) any_down = true;
++            if (!(d > 1e-5f || now[i] >= 0.995f)) all_up = false;
++            if (now[i] < 0.995f) all_soaked = false;
++        }
++        if (any_down) g_exposed = 0, g_wet_quiet = 0.0f;
++        else if (any_up && all_up) g_exposed = 1, g_wet_quiet = 0.0f;
++        else if (any_up) g_exposed = 0, g_wet_quiet = 0.0f;
++        else if (!all_soaked && (g_wet_quiet += span) >= 3.0f) g_exposed = 0;
++        std::copy(now, now + n, g_wet_prev);
++    }
++    if (g_exposed != before && (g_exposed == 0 || g_exposed == 1))
++        std::fprintf(stderr, "[lens] %s\n", g_exposed ? "under the rain (the clothes get wetter)" : "under a roof (the clothes do not get wetter)");
++}
++
+ float uniform(float a, float b) { return std::uniform_real_distribution<float>(a, b)(g_random); }
+ 
+ void spawn(float strength) {
+@@ -248,7 +291,8 @@ float g_strength = 0.0f;   // the map's rain, eased (0 ... 1)
+ void frame(float seconds) {
+     g_clock += seconds;
+     read_drift(seconds);
+-    const float target = g_level > 0 && playing() ? rain() : 0.0f;
++    track_exposure(seconds);
++    const float target = g_level > 0 && playing() && (g_exposed == 1 || g_exposed == -2) ? rain() : 0.0f;
+     // in over about 4 s when it starts raining (or the player walks out), out over about 1.5 s
+     g_strength += (target - g_strength) * std::min(1.0f, seconds * (target > g_strength ? 0.35f : 1.2f));
+     if (target == 0.0f && g_strength < 0.02f) g_strength = 0.0f;
+diff --git a/host/recomp_options.cpp b/host/recomp_options.cpp
+index a932ac5..0e42274 100644
+--- a/host/recomp_options.cpp
++++ b/host/recomp_options.cpp
+@@ -57,15 +57,27 @@ void save() {
+         std::fprintf(stderr, "[recomp] cannot write %s: %s\n", g_path.c_str(), why.c_str());
+ }
+ 
+-// each section with a remap gets its own slot (its place in the file), so the voices and the texture options work together
++// Each area a section moves gets a slot of its own: the n-th area of the file the n-th slot (v0.10.18). Before, a section's slot
++// was its place in the file modulo 8 and its second area's the place + 4: with 17 sections the Enhanced Edition's opening film
++// (a section 4 places after the voices) took the slot of the voices' second area, the sound banks with the hero's shouts and
++// lines, so those stayed Japanese with the Japanese voices off (whichever was applied last won).
++int remap_slot(const Section &s, bool second) {
++    int slot = 0;
++    for (const Section &x : g_sections) {
++        if (&x == &s) return slot + (second && s.remap_count ? 1 : 0);
++        slot += (x.remap_count ? 1 : 0) + (x.remap2_count ? 1 : 0);
++    }
++    return slot;
++}
+ void apply_remap(const Section &s) {
+-    const int index = static_cast<int>(&s - g_sections.data());
+-    if (s.remap_count)
+-        ps2::disc::set_remap_slot(index % ps2::disc::kRemapSlots, s.remap_from, s.remap_to, s.remap_count, s.remap_when_on ? s.on : !s.on);
+-    // the second area of a section takes a slot from the other half (the sections with a remap are few: voices and two textures)
+-    if (s.remap2_count)
+-        ps2::disc::set_remap_slot((index + ps2::disc::kRemapSlots / 2) % ps2::disc::kRemapSlots, s.remap2_from, s.remap2_to, s.remap2_count,
+-                                  s.remap2_when_on ? s.on : !s.on);
++    const int first = remap_slot(s, false), second = remap_slot(s, true);
++    if ((s.remap_count && first >= ps2::disc::kRemapSlots) || (s.remap2_count && second >= ps2::disc::kRemapSlots)) {
++        static bool said = false;
++        if (!said) said = true, std::fprintf(stderr, "[recomp] more than %d disc areas to move: [%s] and the ones after it are not moved\n", ps2::disc::kRemapSlots, s.name.c_str());
++        return;
++    }
++    if (s.remap_count) ps2::disc::set_remap_slot(first, s.remap_from, s.remap_to, s.remap_count, s.remap_when_on ? s.on : !s.on);
++    if (s.remap2_count) ps2::disc::set_remap_slot(second, s.remap2_from, s.remap2_to, s.remap2_count, s.remap2_when_on ? s.on : !s.on);
+ }
+ 
+ }  // namespace
+diff --git a/host/window.cpp b/host/window.cpp
+index 1c42a6d..30a69b5 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -258,7 +258,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
+                       kFrameHudRow = static_cast<std::size_t>(-21),
+                       kFrameFillRow = static_cast<std::size_t>(-22),
+                       // v0.10.15: the Japanese subtitles: a test line on screen, each line in the log
+-                      kSubTestRow = static_cast<std::size_t>(-23), kSubLogRow = static_cast<std::size_t>(-24);
++                      kSubTestRow = static_cast<std::size_t>(-23), kSubLogRow = static_cast<std::size_t>(-24),
++                      // v0.10.18: the GPU work of one frame measured into the log
++                      kBenchRow = static_cast<std::size_t>(-25);
+ // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
+ // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
+ // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
+@@ -1737,6 +1739,9 @@ void menu_paint(bool show_again) {
+                     debug_row(kAnimGainRow, "Livelier hero: the layers' size", ps2::anim_gain() > 1.5f ? "<  x4 (to see them)  >" : "<  as made  >");
+                     debug_row(kHeadTestRow, "Head follows camera: a fixed turn", t == 0.0f ? "<  off  >" : "<  " + std::to_string(static_cast<int>(std::lround(t * 57.29578f))) + " deg  >");
+                 }
++#ifdef PS2_GPU
++                if (g_gpu_present) debug_row(kBenchRow, "GPU: measure one frame's work (by kind and per draw, into the log)", "measure");
++#endif
+                 if (subtitles_jp::loaded()) {
+                     debug_row(kSubTestRow, "Subtitles: show a Japanese line for 6 s (each press the next)",
+                               g_sub_test ? subtitles_jp::name_at(g_sub_test - 1) : std::string("show"));
+@@ -2969,6 +2974,13 @@ void menu_command(quickmenu::Command c, int step) {
+             g_recomp_note = k == 0 ? "Wet look: the game's wetness" : "Wet look: shown as " + std::to_string((k - 1) * 25) + " % wet (a test; the game's own wetness is unchanged)";
+             break;
+         }
++#ifdef PS2_GPU
++        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kBenchRow) {
++            ps2::gpu_bench_request(10);
++            g_recomp_note = "Measuring the frame after next: the game stands still a few seconds; the log gets [bench] and [bench-run] lines (send it with F9)";
++            break;
++        }
++#endif
+         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSubTestRow) {
+             const std::size_t n = subtitles_jp::count();
+             if (n) {
+diff --git a/runtime/include/ps2/disc.hpp b/runtime/include/ps2/disc.hpp
+index 0f27e67..fdc5fe3 100644
+--- a/runtime/include/ps2/disc.hpp
++++ b/runtime/include/ps2/disc.hpp
+@@ -28,7 +28,7 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out);
+ // language: two voice areas with the same layout). One mapping; set_remap(..., false) turns it off.
+ void set_remap(std::uint32_t from, std::uint32_t to, std::uint32_t count, bool on);
+ // rawdanger-recomp: several remaps at once (slot 0 is set_remap's): the Enhanced Edition's voices and its texture options
+-constexpr int kRemapSlots = 8;
++constexpr int kRemapSlots = 16;   // v0.10.18: 8 -> 16 (the Enhanced Edition moves six areas)
+ void set_remap_slot(int slot, std::uint32_t from, std::uint32_t to, std::uint32_t count, bool on);
+ bool ready(std::uint32_t sector, std::uint32_t count);
+ std::optional<Entry> find(const std::string &path);  // layer 0's file system first, as cdvdman's sceCdSearchFile
+diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
+index 631dca6..60b3441 100644
+--- a/runtime/include/ps2/system.hpp
++++ b/runtime/include/ps2/system.hpp
+@@ -157,6 +157,7 @@ float head_test();
+ // rawdanger-recomp (v0.9.5): how wet the hero's worn clothes are (0 ... 1, the wettest; -1 no hero), set them (debug), and the wet
+ // look (PS2_HERO_WET, system.cpp; keys.ini wet_look, on) with its debug switches: a forced wetness (-1 the game's), the capsules shown
+ float hero_wetness();
++int hero_wet_each(float *out, int most);   // v0.10.18: each worn thing's wetness 0 ... 1 (the lens' "under the rain")
+ // v0.10.3: how many steps the game has taken (counted when the hero's head bone is built, once a step; 0 without head follow)
+ std::uint64_t hero_steps();
+ bool set_hero_wetness(float amount);
+diff --git a/runtime/include/ps2/video.hpp b/runtime/include/ps2/video.hpp
+index 13fcac7..5db4ca8 100644
+--- a/runtime/include/ps2/video.hpp
++++ b/runtime/include/ps2/video.hpp
+@@ -25,7 +25,10 @@ unsigned max_internal_scale();
+ const char *graphics_api();
+ // rawdanger-recomp: the SMAA preset when SMAA is on: 1 low, 2 medium, 3 high, 4 ultra
+ void set_smaa_quality(unsigned quality);
+-unsigned smaa_quality();   // v0.10.17 (the F9 recording's aa column): 1 ... 4, 8 FXAA
++unsigned smaa_quality();
++// v0.10.18: measure the GPU work of the frame after next, by kind and per drawing run, into the log ([bench], [bench-run]);
++// the same as PS2_GPU_BENCH=<vblank>,<repeats> but asked while the game runs (Settings > Debug)
++void gpu_bench_request(unsigned reps);   // v0.10.17 (the F9 recording's aa column): 1 ... 4, 8 FXAA
+ // rawdanger-recomp: the filter of upscaled 2D art (0 soft, 1 sharp, 2 sharpest), at the next picture
+ void set_sharp_2d(unsigned sharp);
+ // rawdanger-recomp: the Japanese release's pictures (texture overrides under jp/) on or off, at once
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+index db3d6d9..4026d61 100644
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -332,6 +332,8 @@ struct Bench {
+ } g_bench;
+ std::vector<BenchInfo> g_bench_info;
+ std::uint64_t g_vblanks = 0;
++// rawdanger-recomp v0.10.18: Settings > Debug asks for the benchmark of a frame while the game runs (the repeats; 0 none)
++std::atomic<unsigned> g_bench_request{0};
+ 
+ // PS2_BATCH_LOG=1: once per frame, why the drawing batches ended (docs/speed.md, "The arena dip")
+ enum Why { kWhyKey, kWhyTexel, kWhyUnder, kWhyOverlap, kWhyZ, kWhyUpload, kWhyClut, kWhyCopy, kWhySize, kWhyFlush,
+@@ -5685,6 +5687,11 @@ void flush() {
+         g_exact.tests = g_exact.merged = g_exact.hazards = g_exact.refused = 0;
+         g_exact.ns[0] = g_exact.ns[1] = 0;
+     }
++    if (const unsigned want = g_bench_request.exchange(0); want && !g_bench.capturing) {
++        if (g_bench.vram_copy) wgpuBufferRelease(g_bench.vram_copy), g_bench.vram_copy = nullptr;
++        g_bench.configured = true, g_bench.done = false, g_bench.reps = want, g_bench.vblank = g_vblanks + 3;
++        std::fprintf(stderr, "[bench] asked from Settings > Debug: the frame after next is measured (%u repeats; the game stands still meanwhile)\n", want);
++    }
+     if (!g_bench.configured || g_bench.done) return;
+     ++g_vblanks;
+     if (g_bench.capturing) bench_run();
+@@ -6767,6 +6774,7 @@ namespace ps2 {
+ // picture's top left (0 ... 1), the radius a share of the picture's height. The next 4 floats after the count: unused.
+ void set_smaa_quality(unsigned quality) { ps2::gs::gpu::g_smaa_quality = quality == 8u ? 8u : std::clamp(quality, 1u, 4u); }   // 8: FXAA
+ unsigned smaa_quality() { return ps2::gs::gpu::g_smaa_quality.load(); }
++void gpu_bench_request(unsigned reps) { ps2::gs::gpu::g_bench_request = std::clamp(reps, 1u, 500u); }
+ void set_sharp_2d(unsigned sharp) { ps2::gs::gpu::g_sharp_request = static_cast<int>(std::min(sharp, 2u)); }
+ void set_jp_textures(bool on) { ps2::gs::gpu::g_jp_textures = on; }
+ void set_internal_scale(unsigned scale) { ps2::gs::gpu::g_scale_request = std::clamp(scale, 1u, 8u); }
+diff --git a/runtime/src/gs/gpu/gs.wgsl b/runtime/src/gs/gpu/gs.wgsl
+index 4f3834b..4308929 100644
+--- a/runtime/src/gs/gpu/gs.wgsl
++++ b/runtime/src/gs/gpu/gs.wgsl
+@@ -784,8 +784,20 @@ fn bilinear_sub(s: Setup, u: f32, v: f32) -> vec4<f32> {
+     let y0 = i32(floor(v));
+     let fx = u - f32(x0);
+     let fy = v - f32(y0);
+-    let top = lerp4(unpack4(fetch_sub(s, x0, y0)), unpack4(fetch_sub(s, x0 + 1, y0)), fx);
+-    let bottom = lerp4(unpack4(fetch_sub(s, x0, y0 + 1)), unpack4(fetch_sub(s, x0 + 1, y0 + 1)), fx);
++    // rawdanger-recomp v0.10.18: a sample a weight of 0 would take is not read (lerp4 gives its first value exactly at 0, so the
++    // picture is the same to the bit): Raw Danger's copy of each finished picture into the shown buffer is 1:1 across (449 rows
++    // from 448), so half its reads were for nothing; that copy was the second most costly draw of a frame at 3x
++    var top = unpack4(fetch_sub(s, x0, y0));
++    if (fx != 0.0) {
++        top = lerp4(top, unpack4(fetch_sub(s, x0 + 1, y0)), fx);
++    }
++    if (fy == 0.0) {
++        return top;
++    }
++    var bottom = unpack4(fetch_sub(s, x0, y0 + 1));
++    if (fx != 0.0) {
++        bottom = lerp4(bottom, unpack4(fetch_sub(s, x0 + 1, y0 + 1)), fx);
++    }
+     return lerp4(top, bottom, fy);
+ }
+ 
+@@ -993,9 +1005,37 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
+         let nxb = spread_x(xb);
+         let nya = spread_y(ya);
+         let nyb = spread_y(yb);
+-        return blend4(tap32(s, pxa + pya, nxa | nya, k), tap32(s, pxb + pya, nxb | nya, k), tap32(s, pxa + pyb, nxa | nyb, k), tap32(s, pxb + pyb, nxb | nyb, k), fx, fy);
++        // (v0.10.18: the taps a weight of 0 would take are not read; blend4 then gives the same value: see bilinear_sub)
++        // (WGSL's select reads both sides: plain branches, so the skipped taps are really not read)
++        let t00 = tap32(s, pxa + pya, nxa | nya, k);
++        var t10 = t00;
++        var t01 = t00;
++        if (fx != 0.0) {
++            t10 = tap32(s, pxb + pya, nxb | nya, k);
++        }
++        if (fy != 0.0) {
++            t01 = tap32(s, pxa + pyb, nxa | nyb, k);
++        }
++        var t11 = t01;
++        if (fx != 0.0 && fy != 0.0) {
++            t11 = tap32(s, pxb + pyb, nxb | nyb, k);
++        }
++        return blend4(t00, t10, t01, t11, fx, fy);
++    }
++    let f00 = fetch_at(s, xa, ya, k);
++    var f10 = f00;
++    var f01 = f00;
++    if (fx != 0.0) {
++        f10 = fetch_at(s, xb, ya, k);
++    }
++    if (fy != 0.0) {
++        f01 = fetch_at(s, xa, yb, k);
++    }
++    var f11 = f01;
++    if (fx != 0.0 && fy != 0.0) {
++        f11 = fetch_at(s, xb, yb, k);
+     }
+-    return blend4(fetch_at(s, xa, ya, k), fetch_at(s, xb, ya, k), fetch_at(s, xa, yb, k), fetch_at(s, xb, yb, k), fx, fy);
++    return blend4(f00, f10, f01, f11, fx, fy);
+ }
+ 
+ // Mip level n of the texture as a setup of its own (raster.cpp, level_setup): its base pointer and buffer width from the table, its size
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index c21f3a4..ec43428 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -1977,6 +1977,15 @@ float hero_wetness() {
+     });
+     return wet;
+ }
++// v0.10.18: each worn thing's wetness (0 ... 1), up to `most` of them; the count (0: no hero, or the game does not say)
++int hero_wet_each(float *out, int most) {
++    const HeroWet &h = hero_wet_setup();
++    int n = 0;
++    for_hero_things([&](std::uint32_t t) {
++        if (n < most && ld8(t + h.worn) == 1) out[n++] = std::clamp(word_float(ld32(t + h.wet)) / static_cast<float>(h.most ? h.most : 100), 0.0f, 1.0f);
++    });
++    return n;
++}
+ bool set_hero_wetness(float amount) {
+     const HeroWet &h = hero_wet_setup();
+     const float v = std::clamp(amount, 0.0f, 1.0f) * static_cast<float>(h.most ? h.most : 100);
+@@ -2074,7 +2083,9 @@ void subtitle_call(Cpu &c) {
+ struct SubtitleCallSetup {
+     SubtitleCallSetup() {
+         const char *v = std::getenv("PS2_SUBTITLES_CALL");
+-        if (!v || !*v) return;
++        // v0.10.18: Raw Danger's when nothing says (port.sh's exploring runs have no launcher to set it: without the call the run
++        // stopped at the first subtitle, "missing code at 0x0FF00330"); the call only ever runs where [Japanese subtitles] put it
++        if (!v || !*v) v = "CC,1D2A0C,197C30,629720,FF000";
+         unsigned long n = 0, at = 0, original = 0, windows = 0, blanks = 0;
+         if (std::sscanf(v, "%lx,%lx,%lx,%lx,%lx", &n, &at, &original, &windows, &blanks) != 5 || n >= kHostCalls || !blanks ||
+             blanks + kBlankSlots * kBlankSize > 0x2000000u)
+diff --git a/scripts/port.sh b/scripts/port.sh
+index c0c66c9..a17b15c 100755
+--- a/scripts/port.sh
++++ b/scripts/port.sh
+@@ -23,6 +23,10 @@ options:
+                      presses start at frame 300 and cross every 300 frames
+   --rounds N         exploring runs at most (default 8)
+   --no-explore       translate and build without running the game
++  --explore-live     (rawdanger-recomp v0.10.18) explore with the live translation on: the run does not stop at the first
++                     code the build lacks but translates it there and goes on, writing all it found into entries.txt and
++                     overlays/; one run and one build instead of up to --rounds runs, each stopping at one miss and followed
++                     by a build (the Enhanced Edition: 8 rounds of one entry point each)
+   --native-only      skip the browser build and the Emscripten SDK it needs
+   --pnach FILE       apply a PCSX2 patch file, repeatable; patches that land in
+                      the executable are translated with it, the rest are
+@@ -42,13 +46,14 @@ name="$1"; source_path="$2"; shift 2
+ if ! [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$name" == .* ]]; then
+   echo "game name '$name': use letters, digits, . _ and - only, not starting with a dot" >&2; exit 2
+ fi
+-frames=3600; rounds=8; explore=1; web=1; presses=(); pnach=(); wide=()
++frames=3600; rounds=8; explore=1; explore_live=0; web=1; presses=(); pnach=(); wide=()
+ while [ $# -gt 0 ]; do
+   case "$1" in
+     --frames) frames="$2"; shift ;;
+     --press) presses+=(--press "$2"); shift ;;
+     --rounds) rounds="$2"; shift ;;
+     --no-explore) explore=0 ;;
++    --explore-live) explore_live=1 ;;
+     --native-only) web=0 ;;
+     --pnach) [ -f "$2" ] || { echo "$2: no such file" >&2; exit 1; }; pnach+=("$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"); shift ;;
+     --pnach-section) pnach=(--section "$2" "${pnach[@]}"); shift ;;
+@@ -231,7 +236,9 @@ if [ "$explore" = 1 ]; then
+     echo "[port] testing round $round of at most $rounds"
+     rm -f "$game/misses.txt" "$game/explore.ps2" "$game/explore_ram.bin"
+     code=0
+-    PS2_DUMP="$game/explore_ram.bin" PS2_GPU_LOW_POWER=1 PS2_VU0_RECORD="$game/vu0" PS2_VU_RECORD="$game/vu1" "$native/ps2run" "$elf" --disc "$iso" --misses "$game/misses.txt" --memcard "$game/explore.ps2" \
++    live_env=()
++    if [ "$explore_live" = 1 ]; then live_env=(PS2_EE_LIVE="$game/ee-live"); fi
++    env "${live_env[@]}" PS2_DUMP="$game/explore_ram.bin" PS2_GPU_LOW_POWER=1 PS2_VU0_RECORD="$game/vu0" PS2_VU_RECORD="$game/vu1" "$native/ps2run" "$elf" --disc "$iso" --misses "$game/misses.txt" --memcard "$game/explore.ps2" \
+       "${wide[@]}" "${patches[@]}" --frames "$frames" "${presses[@]}" --frames-dir "$game/shots" --frame-every 300 > "$game/explore.log" 2>&1 || code=$?
+     [ "$code" = 0 ] || echo "[port] ps2run exited with code $code" | tee -a "$game/explore.log"
+     captured=0
+@@ -255,6 +262,13 @@ with open(entries, 'a') as out:
+ print(len(new))
+ EOF
+ )
++    if [ "$explore_live" = 1 ]; then
++      # the live translation wrote what it found into entries.txt and overlays/ while it ran: count those too
++      live=$(sed -n 's/.*\([0-9][0-9]*\) entry points,.*/\1/p' "$game/explore.log" | wc -l)
++      echo "round $round (live): ${reason:-ran to the end}, $added new entry points from the misses, $live windows translated on the way"
++      translate
++      break
++    fi
+     echo "round $round: ${reason:-ran to the end}, $added new entry points, $captured new window images"
+     [ "$added" -gt 0 ] || [ "$captured" -gt 0 ] || break
+     translate

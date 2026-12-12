@@ -202,6 +202,16 @@
   with the one before on the writer thread, held back by memory (768 MB) rather than count. `ps2::smaa_quality()`.
   Settings: "smooth edges" says when the picture is bigger than the window (its reduction already smooths; the edge blend is
   not run then).
+- **0060-rd-remap-slots-lens-roof-bench-explore-live** (rawdanger-recomp v0.10.18): **the voice switch kept the hero
+  Japanese**: each disc area a recomp.ini section moves took a slot by the section's place modulo 8 (its second area the place
+  + 4); the Enhanced Edition's six areas (the voices' lines and sound banks, faces, signs, logo, opening film) collided, the
+  opening film's taking the slot of the sound banks with the hero's shouts and lines. Each area now gets the next slot (16).
+  **Lens drops under a roof**: they follow the game's own soaking of the hero's clothes (`ps2::hero_wet_each`), not only the
+  map's weather. **GPU**: a bilinear read skips the taps a weight of 0 would take (bit-identical: the memory fingerprint of a
+  benchmarked frame is unchanged; Raw Danger's 1:1-across copy of each picture into the shown buffer read twice what it used,
+  920 -> 793 ms a frame on the CPU driver at 3x); Settings > Debug measures one frame's GPU work into the log
+  (`ps2::gpu_bench_request`). **port.sh --explore-live**: exploring with the live translation on, one run and one build
+  instead of up to 8 runs that each stop at one gap and rebuild.
 - **0056-rd-fixed-cameras-ssaa-crash-stack** (rawdanger-recomp v0.10.13): **Fixed cameras: OFF** checked from the camera's step
   every step (host call 203 at 0x17DC88) as well as from the blend (0x17C9B0 runs only while +0x400 is 1, so a place already on a
   fixed camera never switched); "[camera]" lines say when a fixed camera is left or kept (bars seen). **Supersampling** in the

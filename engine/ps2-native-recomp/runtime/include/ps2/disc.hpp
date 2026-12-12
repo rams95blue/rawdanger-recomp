@@ -28,7 +28,7 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out);
 // language: two voice areas with the same layout). One mapping; set_remap(..., false) turns it off.
 void set_remap(std::uint32_t from, std::uint32_t to, std::uint32_t count, bool on);
 // rawdanger-recomp: several remaps at once (slot 0 is set_remap's): the Enhanced Edition's voices and its texture options
-constexpr int kRemapSlots = 8;
+constexpr int kRemapSlots = 16;   // v0.10.18: 8 -> 16 (the Enhanced Edition moves six areas)
 void set_remap_slot(int slot, std::uint32_t from, std::uint32_t to, std::uint32_t count, bool on);
 bool ready(std::uint32_t sector, std::uint32_t count);
 std::optional<Entry> find(const std::string &path);  // layer 0's file system first, as cdvdman's sceCdSearchFile

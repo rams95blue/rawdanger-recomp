@@ -332,6 +332,8 @@ struct Bench {
 } g_bench;
 std::vector<BenchInfo> g_bench_info;
 std::uint64_t g_vblanks = 0;
+// rawdanger-recomp v0.10.18: Settings > Debug asks for the benchmark of a frame while the game runs (the repeats; 0 none)
+std::atomic<unsigned> g_bench_request{0};
 
 // PS2_BATCH_LOG=1: once per frame, why the drawing batches ended (docs/speed.md, "The arena dip")
 enum Why { kWhyKey, kWhyTexel, kWhyUnder, kWhyOverlap, kWhyZ, kWhyUpload, kWhyClut, kWhyCopy, kWhySize, kWhyFlush,
@@ -5685,6 +5687,11 @@ void flush() {
         g_exact.tests = g_exact.merged = g_exact.hazards = g_exact.refused = 0;
         g_exact.ns[0] = g_exact.ns[1] = 0;
     }
+    if (const unsigned want = g_bench_request.exchange(0); want && !g_bench.capturing) {
+        if (g_bench.vram_copy) wgpuBufferRelease(g_bench.vram_copy), g_bench.vram_copy = nullptr;
+        g_bench.configured = true, g_bench.done = false, g_bench.reps = want, g_bench.vblank = g_vblanks + 3;
+        std::fprintf(stderr, "[bench] asked from Settings > Debug: the frame after next is measured (%u repeats; the game stands still meanwhile)\n", want);
+    }
     if (!g_bench.configured || g_bench.done) return;
     ++g_vblanks;
     if (g_bench.capturing) bench_run();
@@ -6767,6 +6774,7 @@ namespace ps2 {
 // picture's top left (0 ... 1), the radius a share of the picture's height. The next 4 floats after the count: unused.
 void set_smaa_quality(unsigned quality) { ps2::gs::gpu::g_smaa_quality = quality == 8u ? 8u : std::clamp(quality, 1u, 4u); }   // 8: FXAA
 unsigned smaa_quality() { return ps2::gs::gpu::g_smaa_quality.load(); }
+void gpu_bench_request(unsigned reps) { ps2::gs::gpu::g_bench_request = std::clamp(reps, 1u, 500u); }
 void set_sharp_2d(unsigned sharp) { ps2::gs::gpu::g_sharp_request = static_cast<int>(std::min(sharp, 2u)); }
 void set_jp_textures(bool on) { ps2::gs::gpu::g_jp_textures = on; }
 void set_internal_scale(unsigned scale) { ps2::gs::gpu::g_scale_request = std::clamp(scale, 1u, 8u); }

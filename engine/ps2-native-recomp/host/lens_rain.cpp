@@ -13,9 +13,16 @@
 //                                  it (0x14A784) treats 1-3 and 4-6 as two families of three strengths. Rain lands drops in
 //                                  proportion; snow and dry maps land none.
 // Off, or when the game stops playing (a menu, a film) or the map is dry, the drops on the lens run off within a second or two.
+// v0.10.18: and under a roof. A map's weather stays "rain" in its rooms (the relief center's offices and lobby, scenes 21 and 22),
+// so drops landed indoors. What tells is the game itself: it wets the hero's clothes only while the rain reaches him and dries
+// them under a roof. Every half second the worn things' wetness is compared: all of them wetter (or already soaked) is "under
+// the rain"; any of them drier, or some wetter and others not (wading through a flooded room wets the legs only), or nothing
+// changing for 3 s with some not soaked, is "under a roof". Until the game has said, no drops (they start a moment after the
+// hero walks out). The log says each change ([lens] under the rain / under a roof).
 #include "lens_rain.hpp"
 
 #include "ps2/memory.hpp"
+#include "ps2/system.hpp"
 #include "ps2/video.hpp"
 
 #include <algorithm>
@@ -98,6 +105,42 @@ float rain() {
     case 3: return 1.0f;
     default: return 0.0f;   // dry, snow, or a value this does not know
     }
+}
+
+// v0.10.18: under the rain (1), under a roof (0), not known yet (-1); -2: the game says nothing of wetness (the weather alone)
+int g_exposed = -1;
+float g_wet_prev[8];
+int g_wet_n = 0;
+float g_wet_clock = 0.0f, g_wet_quiet = 0.0f;
+void track_exposure(float seconds) {
+    g_wet_clock += seconds;
+    if (g_wet_clock < 0.5f) return;
+    const float span = g_wet_clock;
+    g_wet_clock = 0.0f;
+    float now[8];
+    const int n = ps2::hero_wet_each(now, 8);
+    const int before = g_exposed;
+    if (n <= 0) {
+        g_exposed = playing() ? -2 : -1, g_wet_n = 0;
+    } else if (n != g_wet_n) {
+        std::copy(now, now + n, g_wet_prev), g_wet_n = n, g_exposed = -1, g_wet_quiet = 0.0f;   // a new outfit, or the hero just came in
+    } else {
+        bool all_up = true, any_up = false, any_down = false, all_soaked = true;
+        for (int i = 0; i < n; ++i) {
+            const float d = now[i] - g_wet_prev[i];
+            if (d > 1e-5f) any_up = true;
+            if (d < -1e-5f) any_down = true;
+            if (!(d > 1e-5f || now[i] >= 0.995f)) all_up = false;
+            if (now[i] < 0.995f) all_soaked = false;
+        }
+        if (any_down) g_exposed = 0, g_wet_quiet = 0.0f;
+        else if (any_up && all_up) g_exposed = 1, g_wet_quiet = 0.0f;
+        else if (any_up) g_exposed = 0, g_wet_quiet = 0.0f;
+        else if (!all_soaked && (g_wet_quiet += span) >= 3.0f) g_exposed = 0;
+        std::copy(now, now + n, g_wet_prev);
+    }
+    if (g_exposed != before && (g_exposed == 0 || g_exposed == 1))
+        std::fprintf(stderr, "[lens] %s\n", g_exposed ? "under the rain (the clothes get wetter)" : "under a roof (the clothes do not get wetter)");
 }
 
 float uniform(float a, float b) { return std::uniform_real_distribution<float>(a, b)(g_random); }
@@ -248,7 +291,8 @@ float g_strength = 0.0f;   // the map's rain, eased (0 ... 1)
 void frame(float seconds) {
     g_clock += seconds;
     read_drift(seconds);
-    const float target = g_level > 0 && playing() ? rain() : 0.0f;
+    track_exposure(seconds);
+    const float target = g_level > 0 && playing() && (g_exposed == 1 || g_exposed == -2) ? rain() : 0.0f;
     // in over about 4 s when it starts raining (or the player walks out), out over about 1.5 s
     g_strength += (target - g_strength) * std::min(1.0f, seconds * (target > g_strength ? 0.35f : 1.2f));
     if (target == 0.0f && g_strength < 0.02f) g_strength = 0.0f;

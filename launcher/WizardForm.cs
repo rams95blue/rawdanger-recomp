@@ -1286,6 +1286,31 @@ namespace RawDangerLauncher
                     .Append(" --pnach-section ").Append(Ps(Enhanced.StepsSection(settings.Steps)));
             }
             if (job.Faster) port.Append(" --no-explore");
+            // v0.10.18: one exploring run with the live translation on (it goes past the code the build lacks and writes it all
+            // down) instead of up to 8 runs that each stop at one gap and are followed by a build (scripts/port.sh --explore-live)
+            else port.Append(" --explore-live");
+            bool side = false;
+            string prompts = Path.Combine(Games.Folder(settings, d.GameName), "prompts");
+            if ((!job.Faster || !Enhanced.CurrentDisc(settings)) && Enhanced.Is(d) && job.Image != d.ImagePath)
+            {
+                // v0.10.18: the Japanese pictures inside maps and models (texture overrides, used while the Japanese faces are on) and
+                // the voiced lines' Japanese text (Settings > Sound > Subtitles) need only the two discs: they are made beside the
+                // disc and the port (each its own process, its output shown when the port is done) instead of one after the other
+                DiscInfo jpSide = Enhanced.Japanese(discs);
+                string sideTools = Path.Combine(Settings.ExeDir, "tools");
+                s.AppendLine("New-Item -ItemType Directory -Force -Path " + Ps(prompts) + " | Out-Null");
+                s.AppendLine("$sideOut = @{}; $side = @()");
+                foreach (string[] job2 in new string[][] { new string[] { "pictures", "rd_jp_overrides.py", "the Japanese pictures inside the maps and models" },
+                                                           new string[] { "subtitles", "rd_subtitles.py", "the Japanese subtitles" } })
+                {
+                    string outFile = Path.Combine(prompts, "launcher_" + job2[0] + ".log");
+                    s.AppendLine("Write-Output '== launcher: " + job2[2] + " (made beside the rest)'");
+                    s.AppendLine("$side += Start-Process -FilePath python -ArgumentList @('-I', " + Ps("\"" + Path.Combine(sideTools, job2[1]) + "\"") + ", 'make', '--us', " + Ps("\"" + d.ImagePath + "\"")
+                                 + ", '--jp', " + Ps("\"" + jpSide.ImagePath + "\"") + ", '--out', " + Ps("\"" + prompts + "\"") + ") -NoNewWindow -PassThru -RedirectStandardOutput "
+                                 + Ps(outFile) + " -RedirectStandardError " + Ps(outFile + ".err"));
+                    s.AppendLine("$sideOut[" + Ps(job2[2]) + "] = " + Ps(outFile));
+                }
+            }
             if ((!job.Faster || !Enhanced.CurrentDisc(settings)) && Enhanced.Is(d) && job.Image != d.ImagePath)
             {
                 // the Enhanced Edition's disc: the US disc with the Japanese voices, made from the two images (tools\rd_hybrid.py)
@@ -1295,18 +1320,18 @@ namespace RawDangerLauncher
                              + (eu != null ? " --eu " + Ps(eu.ImagePath) + (settings.Steps != "20" ? " --steps " + settings.Steps : "") : "")
                              + " --out " + Ps(job.Image) + " --version " + Ps(Program.Version) + " 2>&1 | ForEach-Object { \"$_\" }");
                 s.AppendLine("if ($LASTEXITCODE) { exit $LASTEXITCODE }");
-                // the Japanese pictures inside maps and models, as texture overrides (used while the Japanese faces are on)
-                s.AppendLine("Write-Output '== launcher: the Japanese pictures inside the maps and models'");
-                s.AppendLine("& python -I " + Ps(Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_jp_overrides.py")) + " make --us " + Ps(d.ImagePath) + " --jp " + Ps(jp.ImagePath)
-                             + " --out " + Ps(Path.Combine(Games.Folder(settings, d.GameName), "prompts")) + " 2>&1 | ForEach-Object { \"$_\" }");
-                // v0.10.15: the voiced lines' Japanese text, for Settings > Sound > Subtitles (tools\rd_subtitles.py)
-                s.AppendLine("Write-Output '== launcher: the Japanese subtitles'");
-                s.AppendLine("& python -I " + Ps(Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_subtitles.py")) + " make --us " + Ps(d.ImagePath) + " --jp " + Ps(jp.ImagePath)
-                             + " --out " + Ps(Path.Combine(Games.Folder(settings, d.GameName), "prompts")) + " 2>&1 | ForEach-Object { \"$_\" }");
+                side = true;
             }
             s.AppendLine("Write-Output ('command: ' + " + Ps(port.ToString()) + ")");
             s.AppendLine(port.ToString() + " 2>&1 | ForEach-Object { \"$_\" }");
-            s.AppendLine("exit $LASTEXITCODE");
+            s.AppendLine("$portExit = $LASTEXITCODE");
+            if (side)
+            {
+                // the pictures and subtitles made beside: waited for, their output shown now
+                s.AppendLine("foreach ($p in $side) { $p.WaitForExit() }");
+                s.AppendLine("foreach ($k in $sideOut.Keys) { Write-Output ('== launcher: ' + $k); foreach ($f in @($sideOut[$k], $sideOut[$k] + '.err')) { if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f; Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } } }");
+            }
+            s.AppendLine("exit $portExit");
             string folder = Games.Folder(settings, d.GameName);
             Directory.CreateDirectory(folder);
             string file = Path.Combine(folder, "launcher_build.ps1");

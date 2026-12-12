@@ -125,6 +125,14 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.18: the GPU work of a frame, measured on your PC
+
+Settings > Debug > *GPU: measure one frame's work*: the frame after next is captured and replayed on the graphics card, the game
+standing still a few seconds; the log gets `[bench]` lines (the frame's work by kind: raster, uploads, palettes, the filter...)
+and one `[bench-run]` line per drawing run (its time in microseconds, its tiles, shapes, texturing, blending, depth). Press F9 after
+it so the report has the log, or send the log. `rd.py rec FOLDER speed` shows the game's speed around it. (The same as
+`PS2_GPU_BENCH=<vblank>,<repeats>` at start.) The lens' rain says `[lens] under the rain` / `[lens] under a roof` when that changes.
+
 ## v0.10.17: F9 recordings say what was on, and cost the game less
 
 - data.csv has two more columns after `picture`: `scale` (the inner resolution; supersampling shows as the bigger one) and `aa`
