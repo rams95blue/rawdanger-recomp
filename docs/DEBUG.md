@@ -125,6 +125,24 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.20: noclip
+
+Settings > Debug > *Noclip* (the developers' PLAYER MOVE, whose code is not in the released game, done by the engine): the hero
+goes where the left stick says along the camera (forward is from the camera to him), **R1** up, **L1** down, **L2** held three
+times as fast, through walls and floors. His place is written every pass and the game gets a still left stick (and no L1, R1,
+L2) so it does not walk him; he is kept healthy and warm meanwhile. Switch it off where he should stand: the game takes over
+from that place (in the air, he falls). `PS2_NOCLIP="40,48F4E0+160,5FD690"` (a character's place, the active camera block's word
+and its place, the world-to-screen matrix; set by the launcher), `PS2_NOCLIP_TEST="X,Y,RISE"` turns it on from the start with
+that input and logs the place every second (tests).
+
+The other developers' lines the engine already does: *Heal, warm and dry* and *Keep healthy and warm* (DEATH / DAMAGE off),
+*Dry* / *Soak* (DRY_PLAYER), *Where am I* (SYS / GAME INFO), the map select (F7, MAP SELECT). Still to write: fog off, add item,
+restart at the map's gate.
+
+A crash after the map select (frame 13284, the game returning to 0x404DC735, a float written over a return address, as the
+f9147 one): to catch it, press F9 before using the map select. The recording's start.state and its pad replay the run to the
+crash here.
+
 ## v0.10.19: release check, quick GPU measure
 
 - `tools/rd_release_check.py`: RawDangerPC.exe carries the version of launcher/Launcher.cs and is newer than its source, and

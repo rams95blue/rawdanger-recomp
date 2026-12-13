@@ -202,6 +202,12 @@
   with the one before on the writer thread, held back by memory (768 MB) rather than count. `ps2::smaa_quality()`.
   Settings: "smooth edges" says when the picture is bigger than the window (its reduction already smooths; the edge blend is
   not run then).
+- **0062-rd-options-sheet-noclip** (rawdanger-recomp v0.10.20): **the native Options rows' words** come from a doubled word sheet
+  (options_art.txt's 7th column, the picture's scale: a sprite's corners are its texels, its size on the screen the word's own);
+  the game draws a row's sprites from the word sheet only, so the names once placed on the background picture were never shown.
+  **Noclip** (window.cpp `noclip_step`, Settings > Debug, PS2_NOCLIP, PS2_NOCLIP_TEST): the hero's place written every pass from
+  the left stick along the camera, the game given a still stick. **recomp_options**: a disc-moving section switched in the game
+  says that what is loaded changes at the next area load.
 - **0061-rd-gpu-refined-live-hash** (rawdanger-recomp v0.10.19): **GPU, bit-identical** (the memory fingerprint of two
   benchmarked frames of scene 21 unchanged): a triangle works out the edge sums at the pixel's centre only for a sample outside
   the bounding box of an upright rectangle's half (they were for every sample of every triangle), and its weights are the edge

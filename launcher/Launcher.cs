@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.19";
+        public const string Version = "0.10.20";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 
@@ -491,10 +491,8 @@ namespace RawDangerLauncher
                 if (!System.IO.File.Exists(optIndex) || !System.IO.File.Exists(optArt) || System.IO.File.GetLastWriteTimeUtc(optIndex) < System.IO.File.GetLastWriteTimeUtc(iso) ||
                     recompNewer || jpNewer || !System.IO.File.ReadAllText(optArt).Contains("A:up\t") ||
                     !System.IO.File.ReadAllText(optArt).Contains("L:Keys on screen\t") ||   // v0.8.0 rows
-                    !System.IO.File.ReadAllText(optArt, System.Text.Encoding.UTF8).Contains("D:58\u00b0 (PS2)\t") ||   // v0.10.4: the field of view in degrees
+                    !System.IO.File.ReadAllText(optArt).Contains("\t24\t2\n") ||   // v0.10.20: the doubled word sheet (every name shown; the values are drawn by the engine)
                     !System.IO.File.ReadAllText(optArt).Contains("L:Pictures a second\t") ||
-                    !System.IO.File.ReadAllText(optArt).Contains(":FOLLOW\t") ||
-                    !System.IO.File.ReadAllText(optArt).Contains(":SUPERSAMPLING\t") ||
                     !System.IO.File.ReadAllText(optArt).Contains("L:Subtitles\t"))   // v0.10.15: the Subtitles row (and the degree sign)   // v0.10.13: anti-aliasing by supersampling   // v0.10.11: frame generation's follow   // v0.10.7: the Pictures a second row ; also v0.9.7 rows (and v0.9.5's Wet look, v0.9.4's Head follows camera, v0.9.2's Fixed cameras)
                 {
                     string python = Path.Combine(Path.Combine(Path.Combine(Path.Combine(s.PnrDir, "tools"), "portable"), "python"), "python.exe");
@@ -644,6 +642,7 @@ namespace RawDangerLauncher
                     psi.EnvironmentVariables["PS2_MOUSE_LOOK_PITCH"] = "0x5FDB88,0.00358,59,-9,12";   // v0.8.6: -9 (about 55 degrees up, with [Free camera tilt]) to 12 (about 65 down); the game: -3.6 to 1.2
                     psi.EnvironmentVariables["PS2_MOUSE_LOOK_WHEN"] = "0x48F488=21";
                     psi.EnvironmentVariables["PS2_DEBUG_HERO"] = "5EAC80,48F3E4,EB,368,36C,370,374";   // v0.9.2: Settings > Game > Heal and warm / Keep healthy and warm: the characters' table, the player's number, 235 of them, health and body temperature (value, most)
+                    psi.EnvironmentVariables["PS2_NOCLIP"] = "40,48F4E0+160,5FD690";   // v0.10.20: Settings > Debug > Noclip: a character's place, the active camera block's word and its place, the world-to-screen matrix
                     psi.EnvironmentVariables["PS2_DEBUG_INFO"] = "48F488,48F4E0,3EC,310,48F3E4";   // v0.9.1: Settings > Game > Where am I: the scene, the camera block's mode and follow point, the player's character
                     psi.EnvironmentVariables["PS2_MOUSE_LOOK_FIRST"] = "48F4E0=5FDC60";   // v0.9.1: in the first-person view (Triangle; the active camera block is mode 1's) the mouse pushes the left stick, which looks round there
                     // (v0.8.1 made texture switches wait for the next area load; v0.8.3 found the real cause of the garbled

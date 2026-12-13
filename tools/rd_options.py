@@ -5,14 +5,14 @@ screen from (texture overrides), so the game itself shows them.
 
   rd_options.py make --iso "Raw Danger (USA).iso" --out <game folder>\\prompts [--recomp <recomp.ini>]
 
-The Options screen draws its words from a 504 x 272 sheet (texture 0x7469) and its background from a 640 x 448 picture
-(texture 0x7468), both in OPTION\\OPTION*.DAT; their uploads are padded to 512 x 512 and 1024 x 512, and the new words go in
-those padded parts: the sheet's rows 276-511, the background's columns 640-1023 and rows 448-511. The words are put together
+The Options screen draws its words from a 504 x 272 sheet (texture 0x7469) in OPTION\\OPTION*.DAT, uploaded padded to 512 x 512.
+v0.10.20: the sheet is written at twice its size (an HD override) and the new words keep their own size in its free rows (276-511
+of the upload, 552-1023 of the picture), so each takes a quarter of the texels it did. The words are put together
 from tools/options_art.bin (the letters, made by rd_options_art_source.py in the look of the game's own words): the list in
 tools/options_words.txt and the Game options of recomp.ini. Writes:
-  options/<key>.png       the two pictures with the words (and options/jp/<key>.png: the Japanese look's, when <out>\\jp has it)
+  options/<key>.png       the sheet with the words (and options/jp/<key>.png: the Japanese look's, when <out>\\jp has it)
   options_index.tsv       their lines for the engine's texture overrides (the launcher puts them first)
-  options_art.txt         where each word is: name, picture (S sheet / B background), x, y, w, h (PS2_NATIVE_OPTIONS_ART)
+  options_art.txt         where each word is: name, picture (S, the sheet), x, y, w, h in the picture's pixels, its scale (PS2_NATIVE_OPTIONS_ART)
 """
 import argparse, os, struct, sys, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +22,7 @@ from rd_prompts import content_key, png                          # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 WHITE, DARK = (251, 251, 251), (17, 42, 59)
 LABEL_ROOM = 205   # a label wider than this is written in the small face, then cut
+SHEET_W, SHEET_H, SHEET_FREE, SCALE = 512, 512, 276, 2   # the word sheet's upload, its first free row, the override's scale
 
 
 def read_faces():
@@ -106,6 +107,11 @@ def words(recomp):
 
 
 def art(recomp):
+    """The words the game draws itself, placed in the word sheet's free rows. v0.10.20: the game draws a row's sprites from the
+    word sheet only, so the words once put on the background picture (22 names, an arrow) were never shown: those rows had no
+    name. The sheet is now written at twice its size (an HD override: the engine samples it at 2x) and the words keep their own
+    size in it, so they take half the sheet's rows and columns each: four times the room. The spinners' values are drawn by
+    the engine (the window, over the glow), so only the names, the arrows and the two-value rows' words go in."""
     faces = read_faces()
     items = [("A:up", *render(faces["V"], "\x01", WHITE)), ("A:down", *render(faces["V"], "\x02", WHITE)),
              ("A:left", *render(faces["V"], "\x03", WHITE)), ("A:right", *render(faces["V"], "\x04", WHITE))]
@@ -114,31 +120,46 @@ def art(recomp):
             face = faces["L"] if measure(faces["L"], text) <= LABEL_ROOM else faces["S"]
             shown = text
             while measure(face, shown) > LABEL_ROOM + 30 and len(shown) > 4:
-                shown = shown[:-2] + "…"[:0] + "."
+                shown = shown[:-2] + "."
             items.append(("L:" + text, *render(face, shown, WHITE)))
-        elif kind == "V":
-            items.append(("D:" + text, *render(faces["V"], text, DARK)))
         elif kind == "B":
             items.append(("W:" + text, *render(faces["V"], text, WHITE)))
             items.append(("D:" + text, *render(faces["V"], text, DARK)))
-    # the free parts of the two pictures, cut in rows of 25 pixels; the widest words placed first, each in the first row with room
-    # for it (v0.10.15: fills the rows' ends the plain order left empty)
-    regions = [("S", 0, 276, 512, 512), ("B", 640, 0, 1024, 512), ("B", 0, 448, 640, 512)]
-    rows = []   # [picture, row's left, y, row's right, the next free x]
-    for tex, x0, y0, x1, y1 in regions:
-        for y in range(y0, y1 - 24 + 1, 25):
-            rows.append([tex, x0, y, x1, x0])
+    # the free part of the doubled sheet (its rows 552-1023, all 1024 columns), cut in rows of 26 pixels; even places and widths
+    # so a word's corners fall on the original sheet's texels (a sprite's corners are whole texels); widest first
+    rows = [[0, y, SHEET_W * SCALE, 0] for y in range(SHEET_FREE * SCALE, SHEET_H * SCALE - 24 + 1, 26)]   # left, y, right, next x
     layout, left = [], []
     for name, w, img in sorted(items, key=lambda t: -t[1]):
-        row = next((r for r in rows if r[4] + w <= r[3]), None)
+        if w & 1:   # an even width (a transparent column added): its corners and its size on the screen stay whole texels
+            img = b"".join(img[y * w * 4:(y + 1) * w * 4] + b"\0\0\0\0" for y in range(24))
+            w += 1
+        room = w
+        row = next((r for r in rows if r[3] + room <= r[2]), None)
         if row is None:   # full: the words left over are not painted (those rows show no name) and the rest still works
             left.append(name)
             continue
-        layout.append((name, row[0], row[4], row[2], w, img))
-        row[4] += w + 1
+        layout.append((name, "S", row[3], row[1], w, img))
+        row[3] += room + 2
     if left:
         print("rd_options.py: no room left for " + str(len(left)) + " words: " + ", ".join(left), file=sys.stderr)
     return layout
+
+
+def doubled(rows_rgba, w, h, W, H):
+    """A picture of w x h (rows of RGBA bytes) on a W x H canvas, each pixel made 2 x 2 (the engine samples it the same)."""
+    canvas = bytearray(W * SCALE * H * SCALE * 4)
+    stride = W * SCALE * 4
+    for y in range(h):
+        row = rows_rgba[y]
+        big = bytearray(len(row) * 2)
+        for x in range(w):
+            px = row[x * 4:x * 4 + 4]
+            big[x * 8:x * 8 + 4] = px
+            big[x * 8 + 4:x * 8 + 8] = px
+        for dy in (0, 1):
+            o = (y * 2 + dy) * stride
+            canvas[o:o + len(big)] = big
+    return canvas
 
 
 def read_png(path):
@@ -207,37 +228,33 @@ def make(iso_path, out, recomp):
         iso.f.seek(dat * SECTOR + off)
         data = iso.f.read(size)
         for _, head, pix, pal in tims(data):
-            kind = {(504, 272): ("S", 512, 512), (640, 448): ("B", 1024, 512)}.get(tuple(head[:2]))
-            if not kind:
+            if tuple(head[:2]) != (504, 272):   # v0.10.20: the background picture is no longer written (the game never drew words from it)
                 continue
             key = content_key(pix)
             if key in seen:
                 continue
             seen.add(key)
-            tex, W, H = kind
-            rows = decode(head, pix, pal)
-            canvas = bytearray(W * H * 4)
-            for y in range(head[1]):
-                row = b"".join(bytes(c) for c in rows[y])
-                canvas[y * W * 4:y * W * 4 + len(row)] = row
-            paint(canvas, W, layout, tex)
-            write_canvas(os.path.join(out, "options", "%016x.png" % key), canvas, W, H)
+            W, H = SHEET_W, SHEET_H
+            src = decode(head, pix, pal)
+            canvas = doubled([b"".join(bytes(c) for c in src[y]) for y in range(head[1])], head[0], head[1], W, H)
+            paint(canvas, W * SCALE, layout, "S")
+            write_canvas(os.path.join(out, "options", "%016x.png" % key), canvas, W * SCALE, H * SCALE)
             lines.append("%016x\t%d\t%d\t0\t0\toptions/%016x.png\n" % (key, W, H, key))
             # the same picture of the Japanese look (Enhanced Edition: <out>\jp\<key>.png, rd_jp_overrides.py), with the words:
             # the engine takes the first picture of the look in force, so this line comes before the Japanese list's
             jp = read_png(os.path.join(out, "jp", "%016x.png" % key))
             if jp and jp[0] == W and jp[1] == H:
-                canvas = bytearray(b"".join(jp[2]))
-                paint(canvas, W, layout, tex)
-                write_canvas(os.path.join(out, "options", "jp", "%016x.png" % key), canvas, W, H)
+                canvas = doubled(jp[2], W, H, W, H)
+                paint(canvas, W * SCALE, layout, "S")
+                write_canvas(os.path.join(out, "options", "jp", "%016x.png" % key), canvas, W * SCALE, H * SCALE)
                 lines.append("%016x\t%d\t%d\t0\t0\toptions/jp/%016x.png\n" % (key, W, H, key))
     with open(os.path.join(out, "options_index.tsv"), "w", newline="\n") as f:
         f.writelines(lines)
     with open(os.path.join(out, "options_art.txt"), "w", newline="\n", encoding="utf-8") as f:
         for nm, t, x0, y0, w, _ in layout:
-            f.write("%s\t%s\t%d\t%d\t%d\t%d\n" % (nm, t, x0, y0, w, 24))
+            f.write("%s\t%s\t%d\t%d\t%d\t%d\t%d\n" % (nm, t, x0, y0, w, 24, SCALE))   # (the 7th: the picture's scale)
     print(f"{len(layout)} words in {len(lines)} Options pictures, written to {out}")
-    return 0 if len(lines) >= 2 else 1
+    return 0 if len(lines) >= 1 else 1
 
 
 def main():

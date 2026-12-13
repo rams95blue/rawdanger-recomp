@@ -191,6 +191,9 @@ bool toggle(std::size_t index, std::string &note) {
     if (s.aspect169) ps2::g_options.widescreen = s.on;
     apply_remap(s);
     note = s.label + (s.on ? ": on" : ": off");
+    // v0.10.20: a section that moves disc areas (the Japanese voices, faces...) changes the files from now on, but what the game
+    // already read stays in its memory (the characters on screen, an area's sound banks) until it reads them again
+    if (s.remap_count || s.remap2_count) note += " (what is already loaded, like the characters here, changes at the next area load: a door, a map, a loaded save)";
     std::fprintf(stderr, "[recomp] %s switched %s in the game\n", s.label.c_str(), s.on ? "on" : "off");
     return true;
 }

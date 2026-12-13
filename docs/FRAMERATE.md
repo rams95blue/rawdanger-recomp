@@ -323,3 +323,25 @@ tables) and copied into the maps' data when a map loads; the translated program 
 step rate is fixed per build, 60 being the one that matches a 60 Hz screen at the game's own speed. Above 60, frame generation draws
 pictures between the steps (paced to the screen, up to 240 or no limit), so the picture follows the monitor while the game's world
 keeps its step.
+
+## v0.10.20: 90, 120, 240 steps a second?
+
+Asked: frame generation is not needed, 60 steps already look smooth; can the game step 90, 120 or 240 times a second instead?
+What it takes, and why it is not done:
+
+- **The step is tied to the vblank.** The game waits G+0x24C vblanks between steps (3 at 20, 1 at 60). Below one vblank there is
+  nothing to wait for: 120 would need the emulated video signal itself at 120 Hz (two vblanks in each 1/60 s), and 90 is not a
+  whole number of 60 Hz vblanks at all.
+- **The processor's cost goes up with the steps.** 60 already needs the emulated EE at twice a real PS2's clock
+  (PS2_EE_OVERCLOCK=2), and in the reports the game thread is what limits 2x and 3x on a fast PC. 120 is twice that work a
+  second, 240 four times: no PC runs the game's own code that fast through the translation (its vector maths are already in
+  the fast form, v0.10.19 profile).
+- **The game's feel is in about 1,245 constants** tuned for 20 and checked against the European program's 30. 60 is the same law
+  taken one step further, and it is already not exact everywhere (the tutorial's walk-in cutscene runs a third quick at 60,
+  v0.10.3): each doubling past that is a guess on top of a guess, and the physics, the collision and the scripts' waits were
+  never made for steps that short.
+
+So the step stays at 60 (the most a 60 Hz vblank gives, and the one checked), and the work goes into making 60 itself right:
+the per-step counts that the 20 -> 30 comparison does not reach (the cutscene timing above). Pictures above 60 stay frame
+generation's job; it can be left off.
+
