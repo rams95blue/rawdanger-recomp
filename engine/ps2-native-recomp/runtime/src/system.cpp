@@ -1517,12 +1517,44 @@ void note_step() {
 }
 // a share of the way made each step at 20 steps a second, as the share for the current step's length (the same pace in time)
 float at_step_rate(float share20) { return 1.0f - std::pow(1.0f - share20, g_step_dt * 20.0f); }
-constexpr Limb kLimbs[] = {{4, 6, 0.19f}, {6, 7, 0.09f}, {7, -1, 0.14f}, {16, 18, 0.075f}, {18, 20, 0.06f}, {23, 25, 0.075f}, {25, 27, 0.06f},
-                           {8, 9, 0.09f},  {9, 11, 0.075f}, {12, 13, 0.09f}, {13, 15, 0.075f}, {4, -2, 0.24f}};
+// v0.10.21 (the capsules drawn, Settings > Debug: the shoulders and the hands were outside them): fitted to the model's bones
+// (PS2_HERO_BONES_LOG=1; y down, from the hips: the shoulders 17 / 24 at 0.41 up and 0.2 out, the finger tips 21 / 28, the toes 11 / 15).
+// The second is now the shoulders, the forearms reach the finger tips, and the neck comes 13th (the wet look's pass takes 13;
+// frame generation the first 12, the head third as before).
+constexpr Limb kLimbs[] = {{4, 6, 0.21f}, {17, 24, 0.11f}, {7, -1, 0.14f}, {16, 18, 0.085f}, {18, 21, 0.065f}, {23, 25, 0.085f}, {25, 28, 0.065f},
+                           {8, 9, 0.10f},  {9, 11, 0.09f}, {12, 13, 0.10f}, {13, 15, 0.09f}, {4, -2, 0.24f}, {6, 7, 0.09f}};
+constexpr int kFrameGenLimbs = 12;
 // v0.10.5: frame generation. The hero's limbs in the world (the wet look's twelve: each its number, both ends, its radius), from the
 // bones of the step just drawn (read as the next step begins: all of them built). Frame generation moves the pixels on them with
 // the hero, the rest of the picture with the camera only. 0 when the hero is not known.
+// PS2_HERO_BONES_LOG=1: the hero's bones once (number, parent's number, place from bone 4), to fit the limbs to the model
+void log_hero_bones() {
+    static bool done = false;
+    if (done || !g_head.player || !g_head.table) return;
+    const std::uint32_t pid = ld32(g_head.player);
+    if (pid > 64) return;
+    const std::uint32_t ch = ld32(g_head.table + 4u * pid);
+    if (!in_ram(ch)) return;
+    const std::uint32_t model = ld32(ch + g_head.model);
+    if (!in_ram(model)) return;
+    std::uint32_t bones[64] = {};
+    int count = 0;
+    for (std::uint32_t n = ld32(model + 4u); count < 64 && in_ram(n); n = ld32(n + 4u)) bones[count++] = n;
+    if (count < 5) return;
+    done = true;
+    float o[3];
+    for (int k = 0; k < 3; ++k) o[k] = word_float(ld32(bones[4] + 0x40u + 4u * k));
+    for (int i = 0; i < count; ++i) {
+        const std::uint32_t parent = ld32(bones[i]);
+        int pi = -1;
+        for (int j = 0; j < count; ++j) if (bones[j] == parent) pi = j;
+        std::fprintf(stderr, "[bones] %2d parent %2d at %7.3f %7.3f %7.3f\n", i, pi, word_float(ld32(bones[i] + 0x40u)) - o[0],
+                     word_float(ld32(bones[i] + 0x44u)) - o[1], word_float(ld32(bones[i] + 0x48u)) - o[2]);
+    }
+}
 int hero_limbs_world(float *out) {
+    static const bool bones_log = std::getenv("PS2_HERO_BONES_LOG") != nullptr;
+    if (bones_log) log_hero_bones();
     if (!g_head.player || !g_head.table) return 0;
     std::uint32_t bones[48] = {};
     {
@@ -1544,6 +1576,7 @@ int hero_limbs_world(float *out) {
     for (const Limb &l : kLimbs) {
         float a[3], b[3];
         const int number = index++;
+        if (number >= kFrameGenLimbs) break;
         if (!place(l.from, a)) continue;
         if (l.to == -1) b[0] = a[0], b[1] = a[1] - 0.2f, b[2] = a[2];
         else if (l.to == -2) {
@@ -1611,7 +1644,10 @@ void all_bones_world(std::vector<float> &out) {
     }
     out[at] = static_cast<float>(bones);
 }
+void log_hero_bones();
 void update_wet_look(std::uint32_t head) {
+    static const bool bones_log = std::getenv("PS2_HERO_BONES_LOG") != nullptr;
+    if (bones_log) log_hero_bones();
     const HeroWet &h = hero_wet_setup();
     if (!h.set) return;
     float wet = 0.0f;
@@ -1698,7 +1734,9 @@ void update_wet_look(std::uint32_t head) {
 //  - layers on the chest and the spine, turned in the world after they are built so the head and the arms follow: breathing
 //    standing still, a hunch when the clothes are wet, shivering when cold (the body temperature, character +0x370), a lean
 //    into turns when running.
-// Only while playing with the follow camera (as the head turn). Settings > Controls > Livelier hero (keys.ini anim_layers, on).
+// Only while playing with the follow camera (as the head turn). Settings > Controls > Body language (keys.ini anim_layers, on;
+// v0.10.21 renamed from "Livelier hero", and more: out of breath after running, hurt, carried on by starts and stops, the shoulders
+// with the breath and the cold, a glance at someone near, the head's small wandering, the hanging chains' lower joints).
 std::atomic<bool> g_anim_on{[] { const char *v = std::getenv("PS2_ANIM_LAYERS"); return !(v && *v == '0'); }()};
 struct HeroBones {
     std::uint32_t first = 0, lo = 0, hi = 0;
@@ -1713,6 +1751,14 @@ struct HeroBones {
     float sway_ang[6][2] = {}, sway_spd[6][2] = {};         // v0.10.0: the six hanging chains (bones 30-47 in threes): two angles each
     float idle = 0.0f, lean = 0.0f, wet = 0.0f, cold = 0.0f;   // eased
     float right[3] = {1, 0, 0}, forward[3] = {0, 0, -1};    // the body's, from the shoulders (last step)
+    // v0.10.21, Body language: what the body keeps from the last seconds
+    float exertion = 0.0f;                                  // out of breath after running (0 ... 1, builds in ~8 s of running, ~12 s to go)
+    float hurt = 0.0f;                                      // from the health under half (eased)
+    float mom_ang = 0.0f, mom_spd = 0.0f;                   // the upper body carried on by a start or a stop (a spring)
+    float chain_ang[6][2][2] = {}, chain_spd[6][2][2] = {}; // the hanging chains' lower two joints: a spring each, after the one above
+    float gaze = 0.0f, gaze_at[3] = {};                     // glancing at someone near (weight, eased; their head)
+    float idle_for = 0.0f;                                  // seconds standing
+    float drift_phase[2] = {0.0f, 1.7f};                    // the head's small wandering standing still
 };
 HeroBones g_hb;
 std::atomic<float> g_anim_gain{[] { const char *v = std::getenv("PS2_ANIM_GAIN"); return v && *v ? static_cast<float>(std::atof(v)) : 1.0f; }()};   // debug (Settings > Debug): the layers made bigger to see them
@@ -1856,7 +1902,60 @@ void anim_step() {
     const std::uint32_t pid = ld32(g_head.player), ch = ld32(g_head.table + 4u * pid);
     const float temp = in_ram(ch) ? static_cast<float>(static_cast<std::int32_t>(ld32(ch + 0x370))) : 30000.0f;
     g_hb.cold += (std::clamp((24000.0f - temp) / 10000.0f, 0.0f, 1.0f) - g_hb.cold) * std::min(1.0f, dt * 0.5f);
-    g_hb.breath_phase = std::fmod(g_hb.breath_phase + dt * 6.28318531f / (4.2f - 1.6f * g_hb.cold), 6.28318531f);
+    // v0.10.21, Body language. Out of breath: running (over 2.5 m/s) builds it, standing or walking lets it go
+    const float fwd_speed_now = g_hb.vel[0] * g_hb.forward[0] + g_hb.vel[2] * g_hb.forward[2];
+    const float fwd_acc_now = g_hb.acc[0] * g_hb.forward[0] + g_hb.acc[2] * g_hb.forward[2];
+    if (speed > 2.5f) g_hb.exertion = std::min(1.0f, g_hb.exertion + dt * 0.12f * std::min(speed / 4.0f, 1.5f));
+    else g_hb.exertion = std::max(0.0f, g_hb.exertion - dt / 12.0f);
+    g_hb.idle_for = speed < 0.25f ? g_hb.idle_for + dt : 0.0f;
+    // hurt: the health (character +0x368) under half its most (+0x36C)
+    {
+        const std::int32_t hp = in_ram(ch) ? static_cast<std::int32_t>(ld32(ch + 0x368)) : 0, most = in_ram(ch) ? static_cast<std::int32_t>(ld32(ch + 0x36C)) : 0;
+        const float want = most > 0 && most < 1000000 && hp >= 0 ? std::clamp((0.5f - static_cast<float>(hp) / static_cast<float>(most)) / 0.4f, 0.0f, 1.0f) : 0.0f;
+        g_hb.hurt += (want - g_hb.hurt) * std::min(1.0f, dt * 0.7f);
+    }
+    // the upper body carried on by a start or a stop: a spring pushed by the change of speed (a stop tips it forward, a start back)
+    if (fresh) {
+        const float push = std::clamp(-0.012f * fwd_acc_now, -0.06f, 0.09f);
+        const float force = (push - g_hb.mom_ang) * 55.0f - g_hb.mom_spd * 9.0f;
+        g_hb.mom_spd += force * dt;
+        g_hb.mom_ang = std::clamp(g_hb.mom_ang + g_hb.mom_spd * dt, -0.12f, 0.15f);
+        // the hanging chains' lower joints: each follows the joint above it, later and looser (the hem whips, then settles)
+        for (int c = 0; c < 6; ++c)
+            for (int j = 0; j < 2; ++j)
+                for (int k = 0; k < 2; ++k) {
+                    const float above = j == 0 ? g_hb.sway_ang[c][k] : g_hb.chain_ang[c][0][k];
+                    const float stiff = j == 0 ? 26.0f : 18.0f, damp = j == 0 ? 5.0f : 4.0f;
+                    const float force2 = (above * 0.55f - g_hb.chain_ang[c][j][k]) * stiff - g_hb.chain_spd[c][j][k] * damp;
+                    g_hb.chain_spd[c][j][k] += force2 * dt;
+                    g_hb.chain_ang[c][j][k] = std::clamp(g_hb.chain_ang[c][j][k] + g_hb.chain_spd[c][j][k] * dt, -0.5f, 0.5f);
+                }
+    }
+    (void)fwd_speed_now;
+    // a glance at someone near: standing a moment, the nearest character within 3.5 m and in front (not behind)
+    {
+        float best = 3.5f * 3.5f, at[3] = {};
+        bool found = false;
+        if (g_hb.idle_for > 1.2f && g_head.table && in_ram(ch)) {
+            for (std::uint32_t n = 0; n < 235; ++n) {
+                const std::uint32_t o = ld32(g_head.table + 4u * n);
+                if (!in_ram(o) || o == ch || !in_ram(ld32(o + g_head.model))) continue;
+                const float ox = word_float(ld32(o + 0x40)), oy = word_float(ld32(o + 0x44)), oz = word_float(ld32(o + 0x48));
+                if (!std::isfinite(ox) || !std::isfinite(oz)) continue;
+                const float dx = ox - hips[0], dz = oz - hips[2], d2 = dx * dx + dz * dz;
+                if (d2 < 0.25f || d2 >= best) continue;
+                if ((dx * g_hb.forward[0] + dz * g_hb.forward[2]) < -0.2f * std::sqrt(d2)) continue;   // behind him
+                best = d2, at[0] = ox, at[1] = oy - 1.5f, at[2] = oz, found = true;
+            }
+        }
+        if (found) std::copy(at, at + 3, g_hb.gaze_at);
+        g_hb.gaze += ((found ? 0.75f : 0.0f) - g_hb.gaze) * std::min(1.0f, dt * 1.5f);
+    }
+    g_hb.drift_phase[0] = std::fmod(g_hb.drift_phase[0] + dt * 0.37f, 6.28318531f);
+    g_hb.drift_phase[1] = std::fmod(g_hb.drift_phase[1] + dt * 0.23f, 6.28318531f);
+    // breathing: faster and deeper out of breath, hurt or cold (a breath every 4.2 s standing, down to about 1.3)
+    const float period = std::max(1.3f, 4.2f - 1.6f * g_hb.cold - 2.4f * g_hb.exertion - 0.8f * g_hb.hurt);
+    g_hb.breath_phase = std::fmod(g_hb.breath_phase + dt * 6.28318531f / period, 6.28318531f);
     g_hb.shiver_phase = std::fmod(g_hb.shiver_phase + dt * 6.28318531f * 7.3f, 6.28318531f);
     g_hb.shift_phase = std::fmod(g_hb.shift_phase + dt * 6.28318531f / 7.0f, 6.28318531f);   // a shift of weight every 7 s
 }
@@ -1883,18 +1982,36 @@ void body_turn(std::uint32_t bone, float pitch, float roll, float yaw) {
         rotate_rows(bone, up, yaw);
     }
 }
+// a turn of the bone about `axis` that moves the point `to` (from the bone's place) toward `dir` for a positive amount
+void turn_toward(std::uint32_t bone, const float axis[3], const float to[3], const float dir[3], float amount) {
+    if (std::fabs(amount) < 1e-5f) return;
+    const float m[3] = {axis[1] * to[2] - axis[2] * to[1], axis[2] * to[0] - axis[0] * to[2], axis[0] * to[1] - axis[1] * to[0]};
+    rotate_rows(bone, axis, m[0] * dir[0] + m[1] * dir[1] + m[2] * dir[2] >= 0.0f ? amount : -amount);
+}
+float breath_now() {   // -1 ... 1 scaled: how far into a breath (deeper out of breath, hurt or cold; smaller walking)
+    return std::sin(g_hb.breath_phase) * (0.4f + 0.6f * std::max(g_hb.idle, g_hb.exertion)) * (1.0f + 0.5f * g_hb.cold + 1.6f * g_hb.exertion + 0.6f * g_hb.hurt);
+}
 void anim_layers(int i, std::uint32_t bone) {
     const float g = g_anim_gain.load(std::memory_order_relaxed);
-    if (i == 5) {   // the spine: the lean into turns, half the hunch, and the weight shifting from foot to foot standing still
+    if (i == 5) {   // the spine: the lean into turns, half the hunch, the weight shifting standing still, carried on by starts and stops
         const float shift = std::sin(g_hb.shift_phase) * 0.025f * g_hb.idle;
-        body_turn(bone, 0.05f * g_hb.wet * g, (g_hb.lean + shift) * g, 0.0f);
-    } else if (i >= 30 && i < 48 && (i - 30) % 3 == 0) {   // the first bone of a hanging chain (coat tails, the skirt): its spring
-        const int c = (i - 30) / 3;
-        body_turn(bone, g_hb.sway_ang[c][0] * g, g_hb.sway_ang[c][1] * g, 0.0f);
+        body_turn(bone, (0.05f * g_hb.wet + g_hb.mom_ang + 0.05f * g_hb.hurt + 0.03f * g_hb.exertion * g_hb.idle) * g, (g_hb.lean + shift) * g, 0.0f);
+    } else if (i >= 30 && i < 48) {   // a hanging chain (coat tails, the skirt): its first joint's spring, then the two below it
+        const int c = (i - 30) / 3, j = (i - 30) % 3;
+        if (j == 0) body_turn(bone, g_hb.sway_ang[c][0] * g, g_hb.sway_ang[c][1] * g, 0.0f);
+        else body_turn(bone, g_hb.chain_ang[c][j - 1][0] * g, g_hb.chain_ang[c][j - 1][1] * g, 0.0f);
     } else if (i == 6) {   // the chest: breathing, the hunch, the shiver
-        const float breath = std::sin(g_hb.breath_phase) * 0.018f * (0.4f + 0.6f * g_hb.idle) * (1.0f + 0.5f * g_hb.cold);
+        const float breath = breath_now() * 0.018f;
         const float shiver = g_hb.cold * 0.012f;
-        body_turn(bone, (breath + 0.06f * g_hb.wet + 0.04f * g_hb.cold) * g, shiver * g * std::sin(g_hb.shiver_phase * 1.7f), shiver * g * std::sin(g_hb.shiver_phase));
+        body_turn(bone, (breath + 0.06f * g_hb.wet + 0.04f * g_hb.cold + 0.06f * g_hb.hurt) * g, shiver * g * std::sin(g_hb.shiver_phase * 1.7f),
+                  shiver * g * std::sin(g_hb.shiver_phase));
+    } else if (i == 16 || i == 23) {   // the collarbones: the shoulders rise with each breath, and are drawn up when cold
+        float a[3], b[3];
+        bone_place(i, a), bone_place(i + 1, b);
+        const float to[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+        const float up[3] = {0.0f, -1.0f, 0.0f};   // (y down)
+        const float lift = (0.035f * std::max(0.0f, breath_now()) * (0.3f + g_hb.exertion) + 0.06f * g_hb.cold) * g;
+        turn_toward(bone, g_hb.forward, to, up, lift);
     }
 }
 void head_follow_call(Cpu &c) {
@@ -1906,7 +2023,7 @@ void head_follow_call(Cpu &c) {
     call(c, g_head.fn, 1);
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     if (lively && idx == 4) anim_step();
-    if (lively && (idx == 5 || idx == 6 || (idx >= 30 && idx < 48 && (idx - 30) % 3 == 0))) anim_layers(idx, bone);
+    if (lively && (idx == 5 || idx == 6 || idx == 16 || idx == 23 || (idx >= 30 && idx < 48))) anim_layers(idx, bone);
     if (bone == 0 || idx < 0 || static_cast<std::uint32_t>(idx) != g_head.index) return;
     note_step();
     update_wet_look(bone);
@@ -1931,6 +2048,21 @@ void head_follow_call(Cpu &c) {
             // y grows downward in Raw Danger: a camera looking down has the pivot under (greater y than) its place
             want_pitch = std::clamp(std::atan2(cy, ground) * 0.5f, -0.35f, 0.35f) * fade;
         }
+    }
+    // v0.10.21, Body language: a glance at someone near (standing a moment), the head down a little when hurt or out of breath,
+    // and its small wandering standing still (the head's own turn, so it works with [Head follows camera] off as well)
+    if (lively) {
+        const float hx = -word_float(ld32(bone + 0x30)), hz = -word_float(ld32(bone + 0x38));
+        if (g_hb.gaze > 0.01f && hx * hx + hz * hz > 0.01f) {
+            const float px = word_float(ld32(bone + 0x40)), pz = word_float(ld32(bone + 0x48));
+            float d = std::atan2(g_hb.gaze_at[0] - px, g_hb.gaze_at[2] - pz) - std::atan2(hx, hz);
+            while (d > 3.14159265f) d -= 6.28318531f;
+            while (d < -3.14159265f) d += 6.28318531f;
+            if (std::fabs(d) < 1.75f) want_yaw += (std::clamp(d, -1.0f, 1.0f) - want_yaw) * g_hb.gaze;
+        }
+        const float idle = std::min(1.0f, g_hb.idle_for / 2.0f);
+        want_yaw += 0.035f * std::sin(g_hb.drift_phase[0]) * idle;
+        want_pitch += 0.025f * std::sin(g_hb.drift_phase[1]) * idle + 0.12f * g_hb.hurt + 0.05f * g_hb.exertion * g_hb.idle;
     }
     // 12 % of the way a step at 20 steps a second; the same pace in time at 30 or 60 (the European constants, docs/FRAMERATE.md)
     const float ease = at_step_rate(0.12f);

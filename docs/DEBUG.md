@@ -125,6 +125,19 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.21: noclip again, the capsules, the bones
+
+- **Noclip**: the game keeps the hero's place in more than one block, and the copies left alone pulled him back to where noclip
+  began every few steps (the recording: his model's root jumping between the two places), with the camera jumping after it. At
+  the start every float triple equal to his place, in his character, its root and the blocks their words point to, is taken as
+  a copy (12 in scene 21) and each pass writes them all. Forward and right now come from the camera's world-to-screen matrix
+  (kept as four columns: the depth's growth on the ground is forward), not from the camera to the hero, which turned as he moved.
+- **Wet look: show the capsules**: fitted to the model's bones (the shoulders and the hands were outside them): the second capsule
+  is the shoulders (17 to 24), the forearms reach the finger tips, the neck is the 13th, the clothes a little wider.
+- `PS2_HERO_BONES_LOG=1`: the hero's bones once (number, parent, place from the hips) in the log.
+- **The in-game Options' spinner values** could stay blank until something painted the overlay again (F9's note made them come
+  back): the engine paints them again until they are shown.
+
 ## v0.10.20: noclip
 
 Settings > Debug > *Noclip* (the developers' PLAYER MOVE, whose code is not in the released game, done by the engine): the hero

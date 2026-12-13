@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.20";
+        public const string Version = "0.10.21";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 
@@ -493,6 +493,7 @@ namespace RawDangerLauncher
                     !System.IO.File.ReadAllText(optArt).Contains("L:Keys on screen\t") ||   // v0.8.0 rows
                     !System.IO.File.ReadAllText(optArt).Contains("\t24\t2\n") ||   // v0.10.20: the doubled word sheet (every name shown; the values are drawn by the engine)
                     !System.IO.File.ReadAllText(optArt).Contains("L:Pictures a second\t") ||
+                    !System.IO.File.ReadAllText(optArt).Contains("L:Body language\t") ||   // v0.10.21: "Livelier hero" renamed
                     !System.IO.File.ReadAllText(optArt).Contains("L:Subtitles\t"))   // v0.10.15: the Subtitles row (and the degree sign)   // v0.10.13: anti-aliasing by supersampling   // v0.10.11: frame generation's follow   // v0.10.7: the Pictures a second row ; also v0.9.7 rows (and v0.9.5's Wet look, v0.9.4's Head follows camera, v0.9.2's Fixed cameras)
                 {
                     string python = Path.Combine(Path.Combine(Path.Combine(Path.Combine(s.PnrDir, "tools"), "portable"), "python"), "python.exe");

@@ -285,8 +285,7 @@ const DebugHero &debug_hero() {
 }
 bool g_keep_hero = false;
 // rawdanger-recomp v0.10.20: noclip (the developers' menu had PLAYER MOVE; its code was taken out of the released game). While on,
-// the hero goes where the left stick says along the camera (forward is from the camera to the hero, right is the screen's right
-// from the camera's world-to-screen matrix), R1 up, L1 down, L2 held three times as fast, through walls and floors: the place is
+// the hero goes where the left stick says along the camera (forward and right from the camera's world-to-screen matrix), R1 up, L1 down, L2 held three times as fast, through walls and floors: the place is
 // written every pass, and the game gets a still left stick and no L1 / R1 so it does not walk him. He is kept healthy and warm
 // (a fall would hurt). PS2_NOCLIP="PLACE,CAMERA,MATRIX" (hex offsets and addresses: the place's offset in a character, the
 // active camera block's word and its place's offset, the world-to-screen matrix); Raw Danger: 40,48F4E0+160,5FD690.
@@ -335,28 +334,65 @@ void noclip_step() {
     static std::uint64_t last_frame = 0;
     static std::uint32_t last_hero = 0;
     if (frame == 0) return;
+    // v0.10.21: the game keeps his place in more than one block (his character's, the model's root, the ones they point to);
+    // the copies left alone pulled him back to where noclip began every few steps, and the camera jumped between the two. At the
+    // start every float triple equal to his place, in the character, its root and the blocks their words point to, is taken as
+    // a copy, and each pass writes them all.
+    static std::vector<std::uint32_t> copies;
     if (!held || hero != last_hero) {   // (another character, a loaded map: his place now)
         for (int k = 0; k < 3; ++k) at[k] = getf(hero + n.place + 4u * static_cast<std::uint32_t>(k));
         if (!std::isfinite(at[0]) || !std::isfinite(at[1]) || !std::isfinite(at[2])) return;
         held = true;
         last_hero = hero;
         last_frame = frame;
+        copies.clear();
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> blocks{{hero, 0x1000u}};
+        const auto ram = [](std::uint32_t a) { return a >= 0x100000u && a < 0x1FF0000u && (a & 3u) == 0; };
+        for (std::uint32_t o = 0; o < 0x400u; o += 4) {
+            const std::uint32_t q = ps2::ld32(hero + o);
+            if (ram(q) && q != hero) blocks.push_back({q, 0x200u});
+        }
+        const std::uint32_t r0 = ps2::ld32(hero + 0xF0u);
+        if (ram(r0)) {
+            const std::uint32_t r1 = ps2::ld32(r0 + 4u);
+            if (ram(r1)) blocks.push_back({r1, 0x200u});
+        }
+        for (const auto &b : blocks) {
+            for (std::uint32_t o = 0; o + 12 <= b.second && copies.size() < 48; o += 4) {
+                const std::uint32_t a = b.first + o;
+                if (std::find(copies.begin(), copies.end(), a) != copies.end()) continue;
+                if (std::fabs(getf(a) - at[0]) < 1e-4f && std::fabs(getf(a + 4) - at[1]) < 1e-4f && std::fabs(getf(a + 8) - at[2]) < 1e-4f &&
+                    std::fabs(at[0]) + std::fabs(at[2]) > 1e-3f)
+                    copies.push_back(a);
+            }
+        }
+        if (std::find(copies.begin(), copies.end(), hero + n.place) == copies.end()) copies.push_back(hero + n.place);
+        std::fprintf(stderr, "[noclip] %zu copies of the hero's place (at %.3f %.3f %.3f)\n", copies.size(), at[0], at[1], at[2]);
+        if (test && *test) {
+            std::string m;
+            for (int k = 0; k < 16; ++k) m += std::to_string(getf(n.matrix + 4u * static_cast<std::uint32_t>(k))) + (k % 4 == 3 ? " | " : " ");
+            const std::uint32_t cam = ps2::ld32(n.camera_word);
+            std::fprintf(stderr, "[noclip] matrix %s camera at %.3f %.3f %.3f\n", m.c_str(), getf(cam + n.camera_place), getf(cam + n.camera_place + 4), getf(cam + n.camera_place + 8));
+        }
     }
     const float dt = std::min(6.0f, static_cast<float>(frame - last_frame)) / 60.0f;
     last_frame = frame;
-    // forward: from the camera to the hero, on the ground; right: where the screen's x grows (the matrix's first column)
+    // v0.10.21: both from the camera's world-to-screen matrix (it was forward from the camera to the hero: as he moved the camera
+    // followed, and the direction with it). The matrix is kept as four columns (a quadword each: what world x, y, z and 1 add to the
+    // screen's x, y, z, w): right is where the screen's x grows (the x of the x and z columns), forward where the depth w grows (their
+    // w), on the ground. (Checked in scene 21: w's direction is the camera's to the hero.) Without a usable one, the camera's place.
     float fx = 0.0f, fz = 1.0f, rx = 1.0f, rz = 0.0f;
-    const std::uint32_t cam = ps2::ld32(n.camera_word);
-    if (cam >= 0x100000u && cam < 0x2000000u) {
-        const float dx = at[0] - getf(cam + n.camera_place), dz = at[2] - getf(cam + n.camera_place + 8);
-        const float l = std::sqrt(dx * dx + dz * dz);
-        if (l > 1e-3f && std::isfinite(l)) fx = dx / l, fz = dz / l;
-    }
     {
-        // the matrix's first row: the screen's x = m00 x + m01 y + m02 z + m03 (so (m00, m02) is where it grows on the ground)
-        const float ax = getf(n.matrix), az = getf(n.matrix + 8);
-        // the right on the ground, made square to forward and pointing the way the screen's x grows
-        float r0 = fz, r1 = -fx;
+        float wx = getf(n.matrix + 12), wz = getf(n.matrix + 44);
+        float l = std::sqrt(wx * wx + wz * wz);
+        if (!(l > 1e-6f) || !std::isfinite(l)) {
+            const std::uint32_t cam = ps2::ld32(n.camera_word);
+            if (cam >= 0x100000u && cam < 0x2000000u) wx = at[0] - getf(cam + n.camera_place), wz = at[2] - getf(cam + n.camera_place + 8);
+            l = std::sqrt(wx * wx + wz * wz);
+        }
+        if (l > 1e-6f && std::isfinite(l)) fx = wx / l, fz = wz / l;
+        const float ax = getf(n.matrix), az = getf(n.matrix + 32);
+        float r0 = fz, r1 = -fx;   // square to forward, the way the screen's x grows
         if (r0 * ax + r1 * az < 0.0f) r0 = -r0, r1 = -r1;
         rx = r0, rz = r1;
     }
@@ -365,7 +401,8 @@ void noclip_step() {
     at[0] += (fx * sy + rx * sx) * speed;
     at[2] += (fz * sy + rz * sx) * speed;
     at[1] -= static_cast<float>(g_noclip_rise.load()) * speed;   // the game's y grows downwards
-    for (int k = 0; k < 3; ++k) putf(hero + n.place + 4u * static_cast<std::uint32_t>(k), at[k]);
+    for (std::uint32_t a : copies)
+        for (int k = 0; k < 3; ++k) putf(a + 4u * static_cast<std::uint32_t>(k), at[k]);
     static Uint32 said = 0;
     if (test && *test && now - said >= 1000) {
         said = now;
@@ -1688,8 +1725,12 @@ struct ValueText { int x, y; std::string text; };
 extern std::vector<ValueText> g_value_text;
 }  // namespace nopt
 
+// v0.10.21: whether the overlay painted last holds the spinners' values (nopt::frame paints again until it does: the values were
+// left blank when the paint that should have drawn them came while something else had the overlay, until the next change)
+bool g_values_painted = false;
 void menu_paint(bool show_again) {
     if (show_again) g_menu_redraw = true;
+    g_values_painted = false;
     const bool base_on = g_menu.is_open() || !g_note_text.empty() || g_native_hint || keys_on_screen_now() || g_stats_on ||
                          g_debug_menu_on.load(std::memory_order_relaxed) || !nopt::g_value_text.empty();
     g_overlay_on = base_on || !g_sub_shown.empty();
@@ -1849,7 +1890,7 @@ void menu_paint(bool show_again) {
                     debug_row(kWetForceRow, "Wet look: wetness shown", f < 0.0f ? "<  the game's  >" : "<  " + std::to_string(static_cast<int>(f * 100.0f + 0.5f)) + " %  >");
                     debug_row(kWetShowRow, "Wet look: show the hero's capsules", ps2::wet_show() ? "<  on  >" : "<  off >");
                     const float t = ps2::head_test();
-                    debug_row(kAnimGainRow, "Livelier hero: the layers' size", ps2::anim_gain() > 1.5f ? "<  x4 (to see them)  >" : "<  as made  >");
+                    debug_row(kAnimGainRow, "Body language: the layers' size", ps2::anim_gain() > 1.5f ? "<  x4 (to see them)  >" : "<  as made  >");
                     debug_row(kHeadTestRow, "Head follows camera: a fixed turn", t == 0.0f ? "<  off  >" : "<  " + std::to_string(static_cast<int>(std::lround(t * 57.29578f))) + " deg  >");
                 }
 #ifdef PS2_GPU
@@ -1882,6 +1923,7 @@ void menu_paint(bool show_again) {
         for (const nopt::ValueText &v : nopt::g_value_text)
             values.push_back({static_cast<int>(ox + v.x * kx), static_cast<int>(oy + v.y * ky), static_cast<int>(24 * ky), v.text});
         quickmenu::Menu::draw_native_values(values, g_menu_picture);
+        g_values_painted = w > 0 && h > 0;
     } else if (g_note_text.empty() && g_native_hint && g_native_label) {
         // the label of the game's line, where the game draws its words (the game's picture in the window: its shape fitted)
         const float aspect = ps2::g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
@@ -2342,6 +2384,9 @@ void frame() {
     std::string after;
     for (const ValueText &v : g_value_text) after += std::to_string(v.x) + "," + std::to_string(v.y) + "," + v.text + ";";
     if (after != before) menu_paint();
+    // v0.10.21: values on screen that the overlay does not show (it was busy with a note, or the window not ready when they came):
+    // painted again once nothing else holds the place (they stayed blank until F9's note came and went)
+    else if (!g_value_text.empty() && !::g_values_painted && g_note_text.empty() && !g_menu.is_open()) menu_paint();
 }
 
 void frame_body() {
@@ -2660,7 +2705,7 @@ void native_option_rows() {
             const auto get_head = [] { return g_keys.head_follow ? 0 : 1; };
             pick("Head follows camera", "The hero looks where you look", {"ON", "OFF"}, get_head, toggle_to(Command::head_follow, get_head));
             const auto get_anim = [] { return g_keys.anim_layers ? 0 : 1; };
-            pick("Livelier hero", "Breathing, shivers, leans into turns", {"ON", "OFF"}, get_anim, toggle_to(Command::anim_layers, get_anim));
+            pick("Body language", "Breath, shivers, leans, glances, coat sway", {"ON", "OFF"}, get_anim, toggle_to(Command::anim_layers, get_anim));
         }
         spin("Mouse speed", "How far the camera turns", [] {
                 char t[16];
@@ -2822,8 +2867,8 @@ void menu_command(quickmenu::Command c, int step) {
         if (!ps2::head_follow_available()) break;
         g_keys.anim_layers = g_keys.anim_layers ? 0 : 1;
         ps2::set_anim_layers(g_keys.anim_layers != 0);
-        rewrite_keys_file([](const std::string &t) { return keymap::with_anim_layers(t, g_keys.anim_layers); }, "livelier hero");
-        set_notice(g_keys.anim_layers ? "Livelier hero: on (breathing, a hunch when soaked, shivers when cold, leans into turns)" : "Livelier hero: off (the game's animation as it is)");
+        rewrite_keys_file([](const std::string &t) { return keymap::with_anim_layers(t, g_keys.anim_layers); }, "body language");
+        set_notice(g_keys.anim_layers ? "Body language: on (breath, out of breath after running, a hunch when soaked or hurt, shivers, leans, glances at people near, the coat's sway)" : "Body language: off (the game's animation as it is)");
         break;
     case Command::wet_look:
         g_keys.wet_look = g_keys.wet_look ? 0 : 1;
@@ -3067,7 +3112,7 @@ void menu_command(quickmenu::Command c, int step) {
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kAnimGainRow) {
             ps2::set_anim_gain(ps2::anim_gain() > 1.5f ? 1.0f : 4.0f);
-            g_recomp_note = ps2::anim_gain() > 1.5f ? "Livelier hero: the layers four times bigger (a test)" : "Livelier hero: the layers as made";
+            g_recomp_note = ps2::anim_gain() > 1.5f ? "Body language: the layers four times bigger (a test)" : "Body language: the layers as made";
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kStatsRow) {

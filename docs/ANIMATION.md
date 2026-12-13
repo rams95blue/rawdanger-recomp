@@ -24,11 +24,22 @@ The call to 0x323FB0 goes through the engine (host call 202, `[Head follows came
 | Lean into turns | The spine | Up to 8 degrees toward the inside of a turn, by turn rate x speed |
 | Weight shift (v0.10.0) | The spine | About 1.4 degrees side to side every 7 s, standing still |
 | Coat and skirt sway (v0.10.0) | The first bone of each hanging chain (30, 33 ... 45) | A spring each (about a second, settling): the hem trails behind when moving off and swings forward when stopping, out in turns |
+| Out of breath (v0.10.21) | The chest, the spine, the head | Running over 2.5 m/s builds it (full in about 8 s), standing or walking lets it go (about 12 s): breaths come faster (down to every 1.3 s) and deeper, the head and the spine lower a little |
+| Shoulders (v0.10.21) | The collarbones (16, 23) | They rise with each breath (more out of breath) and are drawn up when cold |
+| Hurt (v0.10.21) | The spine, the chest, the head | Health under half its most: a hunch (up to 3 and 3.5 degrees) and the head down (up to 7 degrees), breathing heavier |
+| Carried on (v0.10.21) | The spine | A spring pushed by the change of speed: a stop tips the upper body forward (up to 5 degrees), a start back, then it settles |
+| A glance (v0.10.21) | The head | Standing a moment, the head turns toward the nearest character within 3.5 m in front of him (three quarters of the way, up to 57 degrees), and back as he moves on |
+| The head's wandering (v0.10.21) | The head | Standing a while, a slow drift of about 2 degrees |
+| Coat and skirt, follow-through (v0.10.21) | The two lower bones of each hanging chain | Each a spring after the joint above, later and looser: the hem whips, then settles |
 | Head follows camera | The head | docs/CAMERA.md |
 
 The chest and the spine are turned in the world after they are built, about their own joint, so the head and the arms built
 after them follow. Only while playing with the follow camera; cutscenes and the first-person view are as the game makes them.
-Settings > Controls > Livelier hero (keys.ini `anim_layers`); Settings > Debug > the layers' size (x4, to see them).
+Settings > Controls > **Body language** (v0.10.21, before: Livelier hero; keys.ini `anim_layers`); Settings > Debug > the layers' size (x4, to see them).
+
+**Hair**: the heroes' hair is part of the head's mesh, with no bones of its own (the 48 bones above: no chain in the hair), so it
+cannot swing without changing the model; the hanging chains' springs move whatever hangs on bones 30-47 (a character whose hair
+were made on them would get it).
 
 ## Next
 

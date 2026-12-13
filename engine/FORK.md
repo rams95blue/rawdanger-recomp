@@ -178,7 +178,7 @@
 - **0042-livelier-hero** (rawdanger-recomp v0.9.7): in the bone call (0039), for the player's bones: a snap of more than 23
   degrees in a bone's local turn goes half the way each step; the spine and chest get breathing standing still, a hunch when
   wet, shivering when cold and a lean into turns, turned in the world after they are built (the head and arms follow).
-  Settings > Controls > Livelier hero (keys.ini anim_layers, on); Settings > Debug: the layers x4.
+  Settings > Controls > Livelier hero (keys.ini anim_layers, on); Settings > Debug: the layers x4. (v0.10.21: renamed Body language.)
 - **0057-rd-single-game-safe-settings** (rawdanger-recomp v0.10.14): **one game window at a time**: a window run takes the
   named mutex `Local\ps2-native-recomp.game` (Linux: a lock file in XDG_RUNTIME_DIR) and keeps its process id in the shared block
   `Local\ps2-native-recomp.game.pid`; a second game brings the open one to the front and ends with exit code 6
@@ -202,6 +202,12 @@
   with the one before on the writer thread, held back by memory (768 MB) rather than count. `ps2::smaa_quality()`.
   Settings: "smooth edges" says when the picture is bigger than the window (its reduction already smooths; the edge blend is
   not run then).
+- **0063-rd-body-language-noclip-capsules** (rawdanger-recomp v0.10.21): **Body language** (system.cpp, the livelier hero renamed
+  and more: exertion, hurt, a momentum spring on the spine, collarbones with the breath and the cold, a glance at the nearest
+  character in front, the head's drift, springs on the hanging chains' lower joints). **Noclip**: every copy of the hero's place
+  (found at the start) written each pass; directions from the camera's matrix columns. **Wet capsules** refitted to the bones
+  (13: the shoulders, the hands; frame generation keeps the first 12). PS2_HERO_BONES_LOG. **Native Options**: the spinners'
+  values painted again until shown.
 - **0062-rd-options-sheet-noclip** (rawdanger-recomp v0.10.20): **the native Options rows' words** come from a doubled word sheet
   (options_art.txt's 7th column, the picture's scale: a sprite's corners are its texels, its size on the screen the word's own);
   the game draws a row's sprites from the word sheet only, so the names once placed on the background picture were never shown.
