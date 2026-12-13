@@ -37,9 +37,19 @@ The chest and the spine are turned in the world after they are built, about thei
 after them follow. Only while playing with the follow camera; cutscenes and the first-person view are as the game makes them.
 Settings > Controls > **Body language** (v0.10.21, before: Livelier hero; keys.ini `anim_layers`); Settings > Debug > the layers' size (x4, to see them).
 
-**Hair**: the heroes' hair is part of the head's mesh, with no bones of its own (the 48 bones above: no chain in the hair), so it
-cannot swing without changing the model; the hanging chains' springs move whatever hangs on bones 30-47 (a character whose hair
-were made on them would get it).
+**Every character** (v0.10.22): the layers are no longer the player's alone. The bones of any model are read for their roles
+(the hips: the first bone with three or more children; the spine: up from there; the chest: the spine bone the arms hang from; the
+head: the spine's end; the legs: the hips' two longest chains; any other chain from the hips or the head: a hanging chain). The
+characters within 12 m (up to 24, nearest first) get breathing, a slow shift of weight, a look at the player when he is close
+(2.5 m) and in front of them while they stand, and springs on their hanging chains (skirts, coat tails; hair, when the model has
+hair bones). The player gets the full set when his model has the heroes' 48-bone layout, and the reduced set above when he plays
+someone else. Seen in scene 21: the heroes 48 bones (6 chains), the office women 25 and 27 bones (4 skirt chains), the guests 20
+bones (no chain); 11-bone models (no head or arms found) are left alone.
+
+**Hair**: Joshua's hair is part of the head's mesh, with no bones of its own, so it cannot swing without changing the model. Any
+chain hung from a head bone is treated as hair (a softer spring, pushed by the head's turns): the characters that have one get it
+with no further change. None of the models seen so far has one; a recording with Stephanie (playing her, or near her) will show
+whether hers is made that way.
 
 ## Next
 

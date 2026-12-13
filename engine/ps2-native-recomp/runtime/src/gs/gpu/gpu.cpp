@@ -2861,6 +2861,7 @@ void loop() {
 #elif defined(__linux__)
     pthread_setname_np(pthread_self(), "ps2 submit");
 #endif
+    ps2::os::note_thread_clock("ps2 submit");   // v0.10.22: its processor time for the stats
     std::unique_lock<std::mutex> lock(g_state->mutex);
     for (;;) {
         g_state->cv.wait(lock, [] { return g_state->busy; });

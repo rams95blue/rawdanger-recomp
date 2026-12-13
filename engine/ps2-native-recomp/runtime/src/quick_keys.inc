@@ -1433,6 +1433,7 @@ void finish() {
 }  // namespace quick
 
 bool replay_active() { return quick::g_rep.active; }
+bool report_recording() { return quick::g_ses.on.load(); }   // v0.10.22: an F9 recording runs (the thread loads go to its log)
 int replay_status() { return quick::g_rep.status; }
 void record_begin_run() { quick::record_run_start(); }
 

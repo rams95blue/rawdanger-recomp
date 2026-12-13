@@ -9,11 +9,17 @@
 #elif !defined(__EMSCRIPTEN__)
 #include <cerrno>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/file.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <mutex>
+#include <vector>
 
 namespace ps2::os {
 
@@ -106,6 +112,82 @@ void FileLock::release() {
     ::close(static_cast<int>(handle_));
 #endif
     handle_ = -1;
+}
+
+namespace {
+struct ThreadClock {
+    std::string name;
+#ifdef _WIN32
+    HANDLE handle = nullptr;
+#elif !defined(__EMSCRIPTEN__)
+    clockid_t clock{};
+#endif
+    double last = -1.0;
+};
+std::mutex g_clock_mutex;
+std::vector<ThreadClock> g_clocks;
+std::chrono::steady_clock::time_point g_clocks_at{};
+double thread_seconds(const ThreadClock &t) {
+#ifdef _WIN32
+    FILETIME created, ended, kernel, user;
+    if (!t.handle || !GetThreadTimes(t.handle, &created, &ended, &kernel, &user)) return -1.0;
+    const auto v = [](const FILETIME &f) { return static_cast<double>((static_cast<unsigned long long>(f.dwHighDateTime) << 32) | f.dwLowDateTime) / 1e7; };
+    return v(kernel) + v(user);
+#elif !defined(__EMSCRIPTEN__)
+    timespec ts{};
+    if (clock_gettime(t.clock, &ts) != 0) return -1.0;
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) / 1e9;
+#else
+    (void)t;
+    return -1.0;
+#endif
+}
+}  // namespace
+
+void note_thread_clock(const char *name) {
+    if (!name || !*name) return;
+    ThreadClock t;
+    t.name = name;
+#ifdef _WIN32
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &t.handle, THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0)) return;
+#elif !defined(__EMSCRIPTEN__)
+    if (pthread_getcpuclockid(pthread_self(), &t.clock) != 0) return;
+#else
+    return;
+#endif
+    std::lock_guard lock(g_clock_mutex);
+    for (ThreadClock &o : g_clocks)
+        if (o.name == t.name) {
+#ifdef _WIN32
+            if (o.handle) CloseHandle(o.handle);
+#endif
+            o = t;
+            return;
+        }
+    g_clocks.push_back(t);
+}
+
+std::string thread_loads() {
+    std::lock_guard lock(g_clock_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    const double span = g_clocks_at.time_since_epoch().count() ? std::chrono::duration<double>(now - g_clocks_at).count() : 0.0;
+    g_clocks_at = now;
+    std::vector<std::pair<double, std::string>> loads;
+    for (ThreadClock &t : g_clocks) {
+        const double s = thread_seconds(t);
+        if (s < 0.0) continue;
+        if (t.last >= 0.0 && span > 0.05) loads.push_back({(s - t.last) / span * 100.0, t.name});
+        t.last = s;
+    }
+    std::sort(loads.begin(), loads.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    std::string out;
+    for (const auto &l : loads) {
+        if (l.first < 0.5) continue;
+        char part[96];
+        std::snprintf(part, sizeof part, "%s%s %.0f%%", out.empty() ? "" : ", ", l.second.c_str(), l.first);
+        out += part;
+    }
+    return out;
 }
 
 }

@@ -125,6 +125,24 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.22: tips on screen, the threads' load, every character's bones
+
+- **Debug tips**: while a test switch of Settings > Debug changes the game, a small box says what is on and how to use it, in the
+  keys' place. Noclip shows its controls (left stick: along the camera; R1 / L1: up / down; L2 held: three times as fast; switched
+  off: he falls from where he is). The capsules, the x4 body layers, forced game steps and the head test are listed in a "DEBUG" box.
+  The stats (F2), the menus and a note on screen go before it.
+- **Stats without the lag**: the stats and the subtitles were drawn by an extra present of the window between the game's pictures
+  (one each second for the stats); now the next game picture carries them, and the window presents on its own only in the menus or
+  when the game has drawn nothing for 100 ms.
+- **The threads' load**: the stats get a "Threads" row (each named thread's share of one core over the last second, busiest first:
+  `emulation`, `ps2 vu1`, `ps2 submit`, `ps2 tiles`, the window...). With an F9 recording running (or `PS2_THREADS_LOG=1`) the log gets a
+  `[threads] frame N: ...` line each second, so a recording of a slow scene says which thread holds the frame rate back.
+- `PS2_ALL_BONES_LOG=1`: each character model the game draws (its bone count, the bones of 30 and up, a full tree of the small
+  ones) and the roles found in it: `[body] model ...: N bones, hips, spine, chest, head, arms, chains (on the head)`. A model where
+  the head or an arm is not found is left as the game makes it.
+- The end-of-run picture dump (`PS2_DUMP_VRAM`, `PS2_DUMP_VRAM_RAW`) reads the graphics card from the drawing thread (from the
+  emulation thread it could stop a test run at its end: `[tiles] BAD job`).
+
 ## v0.10.21: noclip again, the capsules, the bones
 
 - **Noclip**: the game keeps the hero's place in more than one block, and the copies left alone pulled him back to where noclip

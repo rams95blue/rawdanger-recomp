@@ -253,6 +253,7 @@ std::string quick_newest_state();
 // replay_begin reads the file named by --replay (false and a message when it cannot); replay_active is true during such a run.
 bool replay_begin();
 bool replay_active();
+bool report_recording();   // v0.10.22: an F9 recording runs
 // 0 = same to the end, 3 = the game went another way, 4 = the game ended before the recording did, 5 = the file could not be used
 int replay_status();
 // A recording of this run from its start (after --load-state, else from power-on); main calls it once before run().

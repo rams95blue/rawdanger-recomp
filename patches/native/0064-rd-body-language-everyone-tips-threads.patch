@@ -1,0 +1,821 @@
+From: rams95blue <113950769+rams95blue@users.noreply.github.com>
+Subject: [PATCH] rd: Body language for every character, debug tips, threads row, no extra present (stats lag), exit dump on the drawing thread (v0.10.22)
+
+---
+diff --git a/host/window.cpp b/host/window.cpp
+index 61f9a2c..1020f25 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -1725,6 +1725,31 @@ struct ValueText { int x, y; std::string text; };
+ extern std::vector<ValueText> g_value_text;
+ }  // namespace nopt
+ 
++// v0.10.22: the debug tips. While a test switch of Settings > Debug changes what the game does or shows, a small box says what is on
++// and how to use it (noclip's controls first), in the keys' place; the stats, the menu and a note take the place before it.
++std::vector<std::pair<std::string, std::string>> debug_tip_rows(std::string &title) {
++    std::vector<std::pair<std::string, std::string>> rows;
++    title.clear();
++    if (g_noclip.load()) {
++        title = "NOCLIP   (Settings > Debug to switch off)";
++        rows = {{"Left stick", "move along the camera"}, {"R1 / L1", "up / down"}, {"L2 held", "three times as fast"},
++                {"Off", "where he should stand (in the air he falls)"}};
++    }
++    const bool capsules = ps2::wet_show(), big = ps2::anim_gain() > 1.5f;
++    if (capsules || big || g_force_vblanks > 0 || ps2::head_test() != 0.0f) {
++        if (title.empty()) title = "DEBUG   (Settings > Debug)";
++        if (capsules) rows.push_back({"Capsules", "the wet look's limbs, drawn plainly"});
++        if (big) rows.push_back({"Body language", "the layers four times bigger"});
++        if (g_force_vblanks > 0) rows.push_back({"Game steps", "forced to " + std::to_string(60 / g_force_vblanks) + " a second"});
++        if (ps2::head_test() != 0.0f) rows.push_back({"Head", "a fixed turn (test)"});
++    }
++    return rows;
++}
++bool debug_tips_now() {
++    std::string t;
++    return !debug_tip_rows(t).empty();
++}
++
+ // v0.10.21: whether the overlay painted last holds the spinners' values (nopt::frame paints again until it does: the values were
+ // left blank when the paint that should have drawn them came while something else had the overlay, until the next change)
+ bool g_values_painted = false;
+@@ -1732,7 +1757,7 @@ void menu_paint(bool show_again) {
+     if (show_again) g_menu_redraw = true;
+     g_values_painted = false;
+     const bool base_on = g_menu.is_open() || !g_note_text.empty() || g_native_hint || keys_on_screen_now() || g_stats_on ||
+-                         g_debug_menu_on.load(std::memory_order_relaxed) || !nopt::g_value_text.empty();
++                         g_debug_menu_on.load(std::memory_order_relaxed) || !nopt::g_value_text.empty() || debug_tips_now();
+     g_overlay_on = base_on || !g_sub_shown.empty();
+     if (!g_overlay_on) {
+ #ifdef PS2_GPU
+@@ -1940,6 +1965,8 @@ void menu_paint(bool show_again) {
+         quickmenu::Menu::draw_debug_menu(w, h, g_debug_cursor.load(), g_menu_picture);
+     } else if (g_toast) {
+         quickmenu::Menu::draw_toast(w, h, "ACHIEVEMENT UNLOCKED", g_toast_title, g_toast_icon, g_toast_w, g_toast_h, g_menu_picture);
++    } else if (std::string tip_title; g_note_text.empty() && !g_stats_on && !debug_tip_rows(tip_title).empty()) {
++        quickmenu::Menu::draw_keys_on_screen(w, h, debug_tip_rows(tip_title), "", g_menu_picture, tip_title);   // v0.10.22: the debug tips
+     } else if (g_note_text.empty() && g_stats_on) {
+         quickmenu::Menu::draw_keys_on_screen(w, h, g_stats_rows, "", g_menu_picture, "STATS   (Settings > Debug)");   // v0.9.6: the stats in the keys' place
+     } else if (g_note_text.empty()) {
+@@ -3839,7 +3866,18 @@ void poll() {
+     }
+     // rawdanger-recomp: the keys on screen come and go with the setting (at the start, and when keys.ini is read again)
+     if (!g_menu.is_open() && g_note_text.empty() && !g_native_hint && (keys_on_screen_now() || !g_sub_shown.empty()) != g_overlay_on) menu_paint();
+-    if (g_menu_redraw) menu_show_again();
++    // v0.10.22: the overlay changed. While the game runs its next picture carries the new overlay anyway; showing the last one
++    // again on top of it was a second present in the same refresh (with vsync: a refresh lost), every second with the stats on and
++    // at each subtitle: the lag the stats made. Only when no game frame has run for 100 ms (a hold, a load) is it shown again here.
++    if (g_menu_redraw) {
++        static std::uint64_t frames_seen = 0;
++        static Uint32 frames_at = 0;
++        const std::uint64_t f = ps2::frames_run();
++        const Uint32 t = SDL_GetTicks();
++        if (f != frames_seen) frames_seen = f, frames_at = t;
++        if (g_menu_hold.load() || t - frames_at > 100) menu_show_again();
++        else g_menu_redraw = false;
++    }
+     if (ps2::hitch::on() && ps2::hitch::ms_since(after_events) > ps2::hitch::threshold_ms() / 3)
+         std::fprintf(stderr, "[hitch] reading the controllers and the notice took %.1f ms%s", ps2::hitch::ms_since(after_events), "\n");
+ }
+@@ -4096,7 +4134,18 @@ void show_speed() {
+                          g_force_vblanks > 0 ? " (forced: Settings > Debug)" : "", b);
+         }
+         g_stats_rows.push_back({"Frame", std::to_string(ps2::frame_count())});
++        // v0.10.22: each thread's share of a core (the one near 100 % is what holds the frame rate back)
++        const std::string loads = ps2::os::thread_loads();
++        if (!loads.empty()) {
++            std::string shown = loads;
++            if (shown.size() > 60) shown = shown.substr(0, shown.rfind(',', 60));
++            g_stats_rows.push_back({"Threads", shown});
++            std::fprintf(stderr, "[threads] frame %llu: %s\n", static_cast<unsigned long long>(ps2::frame_count()), loads.c_str());
++        }
+         menu_paint(true);
++    } else if (static const bool log = std::getenv("PS2_THREADS_LOG") != nullptr; log || ps2::report_recording()) {   // (and in F9's log)
++        const std::string loads = ps2::os::thread_loads();
++        if (!loads.empty()) std::fprintf(stderr, "[threads] frame %llu: %.1f fps, %s\n", static_cast<unsigned long long>(ps2::frame_count()), static_cast<double>(frames) / seconds, loads.c_str());
+     }
+     start = now;
+     frames = 0;
+diff --git a/runtime/include/ps2/os.hpp b/runtime/include/ps2/os.hpp
+index bf1c207..31aa0f3 100644
+--- a/runtime/include/ps2/os.hpp
++++ b/runtime/include/ps2/os.hpp
+@@ -128,4 +128,10 @@ inline bool replace_file(const std::string &target, const void *data, std::size_
+     return false;
+ }
+ 
++// rawdanger-recomp v0.10.22: each named thread's processor time, for the stats and the log (which thread holds the frame back).
++// The calling thread is noted once under its name (a second note of a name replaces it: a thread made again); thread_loads gives
++// each one's share of a core since the last call ("ps2 emulation 97%, ps2 vu1 41%, ..."), busiest first.
++void note_thread_clock(const char *name);
++std::string thread_loads();
++
+ }
+diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
+index 60b3441..ab74955 100644
+--- a/runtime/include/ps2/system.hpp
++++ b/runtime/include/ps2/system.hpp
+@@ -253,6 +253,7 @@ std::string quick_newest_state();
+ // replay_begin reads the file named by --replay (false and a message when it cannot); replay_active is true during such a run.
+ bool replay_begin();
+ bool replay_active();
++bool report_recording();   // v0.10.22: an F9 recording runs
+ // 0 = same to the end, 3 = the game went another way, 4 = the game ended before the recording did, 5 = the file could not be used
+ int replay_status();
+ // A recording of this run from its start (after --load-state, else from power-on); main calls it once before run().
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+index 71abeb1..dae7a0e 100644
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -2861,6 +2861,7 @@ void loop() {
+ #elif defined(__linux__)
+     pthread_setname_np(pthread_self(), "ps2 submit");
+ #endif
++    ps2::os::note_thread_clock("ps2 submit");   // v0.10.22: its processor time for the stats
+     std::unique_lock<std::mutex> lock(g_state->mutex);
+     for (;;) {
+         g_state->cv.wait(lock, [] { return g_state->busy; });
+diff --git a/runtime/src/gs/gpu/tiles.cpp b/runtime/src/gs/gpu/tiles.cpp
+index d6d8ab6..77ffe0e 100644
+--- a/runtime/src/gs/gpu/tiles.cpp
++++ b/runtime/src/gs/gpu/tiles.cpp
+@@ -344,6 +344,7 @@ void name_thread() {
+ #elif defined(__linux__)
+     pthread_setname_np(pthread_self(), "ps2 tiles");  // shows in /proc/<pid>/task/<tid>/comm
+ #endif
++    ps2::os::note_thread_clock("ps2 tiles");   // v0.10.22: its processor time for the stats
+ }
+ 
+ constexpr std::uint32_t kClosed = 0, kOpen = 1, kCancelled = 2;  // Job::state
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+index 92d3229..14d98b8 100644
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -22,6 +22,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <chrono>
++#include <thread>
+ #include <stdexcept>
+ #include <string>
+ #include <functional>
+@@ -2778,6 +2779,30 @@ void post_present() {
+     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);
+ }
+ 
++// The end-of-run dumps (PS2_DUMP_VRAM, PS2_DUMP_VRAM_RAW) read the graphics card's memory. That is the drawing thread's: from the emulation
++// thread it raced the window thread's tile jobs ("[tiles] BAD job" at the end of a run, v0.10.22). The emulation thread asks, and the drawing thread
++// reads once its queue is empty (the window loop runs until the emulation thread returns, so it always gets there; a slow card can be seconds behind).
++// When no drawing thread answers in 60 s (a run without one), the emulation thread reads it itself.
++std::atomic<int> g_exit_download{0};  // 1 asked, 2 done
++
++void serve_exit_download() {
++#ifdef PS2_GPU
++    if (g_exit_download.load(std::memory_order_acquire) != 1) return;
++    gpu::download(g_memory);
++    g_exit_download.store(2, std::memory_order_release);
++#endif
++}
++
++void exit_download() {
++#ifdef PS2_GPU
++    if (!gpu_on() || cpu_raster() || g_exit_download.load() == 2) return;
++    g_exit_download.store(1, std::memory_order_release);
++    for (int i = 0; i < 6000 && g_exit_download.load(std::memory_order_acquire) != 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
++    int expect = 1;
++    if (g_exit_download.compare_exchange_strong(expect, 2)) gpu::download(g_memory);
++#endif
++}
++
+ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
+     queue::role() = queue::Role::Render;
+     queue::Header h;
+@@ -2903,15 +2928,14 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+             return Rendered::presented;
+         }
+     }
++    serve_exit_download();
+     return Rendered::idle;
+ }
+ 
+ std::uint64_t primitives_drawn() { return g_primitives; }
+ 
+ void dump_region(const char *spec) {
+-#ifdef PS2_GPU
+-    if (gpu_on() && !cpu_raster()) gpu::download(g_memory);
+-#endif
++    exit_download();
+     unsigned bp = 0, bw = 0, psm = 0, w = 0, h = 0;
+     char path[256] = {};
+     if (std::sscanf(spec, "%x,%u,%u,%u,%u,%255s", &bp, &bw, &psm, &w, &h, path) != 6) return;
+@@ -2929,9 +2953,7 @@ void dump_region(const char *spec) {
+ 
+ // PS2_DUMP_VRAM_RAW=<path>: the 4 MB of graphics memory as the program ends, and its hash on the log.
+ void dump_raw(const char *path) {
+-#ifdef PS2_GPU
+-    if (gpu_on() && !cpu_raster()) gpu::download(g_memory);
+-#endif
++    exit_download();
+     std::uint64_t h = 1469598103934665603ull;
+     for (std::uint32_t i = 0; i < kMemorySize; ++i) h = (h ^ g_memory[i]) * 1099511628211ull;
+     std::fprintf(stderr, "[gs] graphics memory hash %016llx\n", static_cast<unsigned long long>(h));
+diff --git a/runtime/src/os.cpp b/runtime/src/os.cpp
+index 8858138..6953848 100644
+--- a/runtime/src/os.cpp
++++ b/runtime/src/os.cpp
+@@ -9,11 +9,17 @@
+ #elif !defined(__EMSCRIPTEN__)
+ #include <cerrno>
+ #include <fcntl.h>
++#include <pthread.h>
+ #include <sys/file.h>
++#include <time.h>
+ #include <unistd.h>
+ #endif
+ 
++#include <algorithm>
++#include <chrono>
+ #include <cstdio>
++#include <mutex>
++#include <vector>
+ 
+ namespace ps2::os {
+ 
+@@ -108,4 +114,80 @@ void FileLock::release() {
+     handle_ = -1;
+ }
+ 
++namespace {
++struct ThreadClock {
++    std::string name;
++#ifdef _WIN32
++    HANDLE handle = nullptr;
++#elif !defined(__EMSCRIPTEN__)
++    clockid_t clock{};
++#endif
++    double last = -1.0;
++};
++std::mutex g_clock_mutex;
++std::vector<ThreadClock> g_clocks;
++std::chrono::steady_clock::time_point g_clocks_at{};
++double thread_seconds(const ThreadClock &t) {
++#ifdef _WIN32
++    FILETIME created, ended, kernel, user;
++    if (!t.handle || !GetThreadTimes(t.handle, &created, &ended, &kernel, &user)) return -1.0;
++    const auto v = [](const FILETIME &f) { return static_cast<double>((static_cast<unsigned long long>(f.dwHighDateTime) << 32) | f.dwLowDateTime) / 1e7; };
++    return v(kernel) + v(user);
++#elif !defined(__EMSCRIPTEN__)
++    timespec ts{};
++    if (clock_gettime(t.clock, &ts) != 0) return -1.0;
++    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) / 1e9;
++#else
++    (void)t;
++    return -1.0;
++#endif
++}
++}  // namespace
++
++void note_thread_clock(const char *name) {
++    if (!name || !*name) return;
++    ThreadClock t;
++    t.name = name;
++#ifdef _WIN32
++    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &t.handle, THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0)) return;
++#elif !defined(__EMSCRIPTEN__)
++    if (pthread_getcpuclockid(pthread_self(), &t.clock) != 0) return;
++#else
++    return;
++#endif
++    std::lock_guard lock(g_clock_mutex);
++    for (ThreadClock &o : g_clocks)
++        if (o.name == t.name) {
++#ifdef _WIN32
++            if (o.handle) CloseHandle(o.handle);
++#endif
++            o = t;
++            return;
++        }
++    g_clocks.push_back(t);
++}
++
++std::string thread_loads() {
++    std::lock_guard lock(g_clock_mutex);
++    const auto now = std::chrono::steady_clock::now();
++    const double span = g_clocks_at.time_since_epoch().count() ? std::chrono::duration<double>(now - g_clocks_at).count() : 0.0;
++    g_clocks_at = now;
++    std::vector<std::pair<double, std::string>> loads;
++    for (ThreadClock &t : g_clocks) {
++        const double s = thread_seconds(t);
++        if (s < 0.0) continue;
++        if (t.last >= 0.0 && span > 0.05) loads.push_back({(s - t.last) / span * 100.0, t.name});
++        t.last = s;
++    }
++    std::sort(loads.begin(), loads.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
++    std::string out;
++    for (const auto &l : loads) {
++        if (l.first < 0.5) continue;
++        char part[96];
++        std::snprintf(part, sizeof part, "%s%s %.0f%%", out.empty() ? "" : ", ", l.second.c_str(), l.first);
++        out += part;
++    }
++    return out;
++}
++
+ }
+diff --git a/runtime/src/quick_keys.inc b/runtime/src/quick_keys.inc
+index de0d4d6..501ba92 100644
+--- a/runtime/src/quick_keys.inc
++++ b/runtime/src/quick_keys.inc
+@@ -1433,6 +1433,7 @@ void finish() {
+ }  // namespace quick
+ 
+ bool replay_active() { return quick::g_rep.active; }
++bool report_recording() { return quick::g_ses.on.load(); }   // v0.10.22: an F9 recording runs (the thread loads go to its log)
+ int replay_status() { return quick::g_rep.status; }
+ void record_begin_run() { quick::record_run_start(); }
+ 
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index f6164d2..bf8269e 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -54,6 +54,7 @@
+ #include <mutex>
+ #include <string>
+ #include <thread>
++#include <unordered_map>
+ #include <vector>
+ #endif
+ 
+@@ -1552,6 +1553,37 @@ void log_hero_bones() {
+                      word_float(ld32(bones[i] + 0x44u)) - o[1], word_float(ld32(bones[i] + 0x48u)) - o[2]);
+     }
+ }
++// PS2_ALL_BONES_LOG=1: every character's model once (its number, how many bones, the parents of the bones past the body's 30 and
++// any bone hung on the head), to see which models have chains (a skirt, a coat, hair) and where they hang
++void log_all_models() {
++    static bool done = false;
++    if (done || !g_head.table) return;
++    done = true;
++    for (std::uint32_t c = 0; c < 235; ++c) {
++        const std::uint32_t ch = ld32(g_head.table + 4u * c);
++        if (!in_ram(ch)) continue;
++        const std::uint32_t model = ld32(ch + g_head.model);
++        if (!in_ram(model)) continue;
++        std::uint32_t bones[96] = {};
++        int n = 0;
++        for (std::uint32_t b = ld32(model + 4u); n < 96 && in_ram(b); b = ld32(b + 4u)) bones[n++] = b;
++        std::string text;
++        for (int i = 0; i < n; ++i) {
++            const std::uint32_t parent = ld32(bones[i]);
++            int pi = -1;
++            for (int j = 0; j < n; ++j) if (bones[j] == parent) pi = j;
++            if (i >= 30 || pi == 7 || n < 30) {
++                char at[64] = "";
++                if (n < 30 && in_ram(bones[4])) {   // (a small model: its whole tree, with each place from bone 4)
++                    std::snprintf(at, sizeof at, "(%.2f,%.2f,%.2f)", word_float(ld32(bones[i] + 0x40u)) - word_float(ld32(bones[4] + 0x40u)),
++                                  word_float(ld32(bones[i] + 0x44u)) - word_float(ld32(bones[4] + 0x44u)), word_float(ld32(bones[i] + 0x48u)) - word_float(ld32(bones[4] + 0x48u)));
++                }
++                text += " " + std::to_string(i) + "<" + std::to_string(pi) + at;
++            }
++        }
++        std::fprintf(stderr, "[models] character %u (model %06X): %d bones;%s\n", c, model, n, text.c_str());
++    }
++}
+ int hero_limbs_world(float *out) {
+     static const bool bones_log = std::getenv("PS2_HERO_BONES_LOG") != nullptr;
+     if (bones_log) log_hero_bones();
+@@ -1645,9 +1677,12 @@ void all_bones_world(std::vector<float> &out) {
+     out[at] = static_cast<float>(bones);
+ }
+ void log_hero_bones();
++void log_all_models();
+ void update_wet_look(std::uint32_t head) {
+     static const bool bones_log = std::getenv("PS2_HERO_BONES_LOG") != nullptr;
+     if (bones_log) log_hero_bones();
++    static const bool models_log = std::getenv("PS2_ALL_BONES_LOG") != nullptr;
++    if (models_log) log_all_models();
+     const HeroWet &h = hero_wet_setup();
+     if (!h.set) return;
+     float wet = 0.0f;
+@@ -1835,6 +1870,9 @@ void smooth_local(int i, std::uint32_t bone) {
+     g_hb.have_prev[i] = true;
+ }
+ // once a step (at the hips, bone 4, built first of the body): how fast the hero goes and turns, how wet and cold
++void others_step(float dt, const float player[3]);
++void hero_hair_step(float dt, bool fresh);
++bool player_has_hero_layout();
+ void anim_step() {
+     const std::uint64_t now = frame_count();
+     const float dt = std::clamp(static_cast<float>(now - g_hb.frame_prev) / 60.0f, 1.0f / 60.0f, 0.25f);
+@@ -1953,6 +1991,9 @@ void anim_step() {
+     }
+     g_hb.drift_phase[0] = std::fmod(g_hb.drift_phase[0] + dt * 0.37f, 6.28318531f);
+     g_hb.drift_phase[1] = std::fmod(g_hb.drift_phase[1] + dt * 0.23f, 6.28318531f);
++    // v0.10.22: the characters near, and the player's hair where the model has it
++    others_step(dt, hips);
++    hero_hair_step(dt, fresh);
+     // breathing: faster and deeper out of breath, hurt or cold (a breath every 4.2 s standing, down to about 1.3)
+     const float period = std::max(1.3f, 4.2f - 1.6f * g_hb.cold - 2.4f * g_hb.exertion - 0.8f * g_hb.hurt);
+     g_hb.breath_phase = std::fmod(g_hb.breath_phase + dt * 6.28318531f / period, 6.28318531f);
+@@ -1960,21 +2001,23 @@ void anim_step() {
+     g_hb.shift_phase = std::fmod(g_hb.shift_phase + dt * 6.28318531f / 7.0f, 6.28318531f);   // a shift of weight every 7 s
+ }
+ // a turn of the bone's axes about the body's right axis (pitch: positive leans forward), its forward axis (roll) and up (yaw)
+-void body_turn(std::uint32_t bone, float pitch, float roll, float yaw) {
++void body_turn_axes(std::uint32_t bone, const float *right, const float *forward, float pitch, float roll, float yaw);
++void body_turn(std::uint32_t bone, float pitch, float roll, float yaw) { body_turn_axes(bone, g_hb.right, g_hb.forward, pitch, roll, yaw); }
++void body_turn_axes(std::uint32_t bone, const float *right, const float *forward, float pitch, float roll, float yaw) {
+     if (std::fabs(pitch) > 1e-5f) {
+         // which way is forward: the up direction (y down: (0,-1,0)) turned by a small positive angle must move forward
+-        const float *ax = g_hb.right;
++        const float *ax = right;
+         const float up[3] = {0.0f, -1.0f, 0.0f};
+         const float moved[3] = {ax[1] * up[2] - ax[2] * up[1], ax[2] * up[0] - ax[0] * up[2], ax[0] * up[1] - ax[1] * up[0]};
+-        const float sign = moved[0] * g_hb.forward[0] + moved[2] * g_hb.forward[2] >= 0.0f ? 1.0f : -1.0f;
++        const float sign = moved[0] * forward[0] + moved[2] * forward[2] >= 0.0f ? 1.0f : -1.0f;
+         rotate_rows(bone, ax, pitch * sign);
+     }
+     if (std::fabs(roll) > 1e-5f) {
+         // positive roll: the top toward the side the heading turns to when its angle grows, (cos, -sin) of it = (forward z, -forward x)
+-        const float *ax = g_hb.forward;
++        const float *ax = forward;
+         const float up[3] = {0.0f, -1.0f, 0.0f};
+         const float moved[3] = {ax[1] * up[2] - ax[2] * up[1], ax[2] * up[0] - ax[0] * up[2], ax[0] * up[1] - ax[1] * up[0]};
+-        const float sign = moved[0] * g_hb.forward[2] - moved[2] * g_hb.forward[0] >= 0.0f ? 1.0f : -1.0f;
++        const float sign = moved[0] * forward[2] - moved[2] * forward[0] >= 0.0f ? 1.0f : -1.0f;
+         rotate_rows(bone, ax, roll * sign);
+     }
+     if (std::fabs(yaw) > 1e-5f) {
+@@ -2014,16 +2057,363 @@ void anim_layers(int i, std::uint32_t bone) {
+         turn_toward(bone, g_hb.forward, to, up, lift);
+     }
+ }
++// rawdanger-recomp v0.10.22: Body language for every character near the player, the other heroes included when they are the player.
++// The models differ (the heroes: 48 bones; the guests: 20 to 27; a few: 11), so each model's parts are found from its tree once:
++// the hips (a root with three or more children), the spine up to the head (from the hips, the child highest up, to the end), the
++// chest (the spine bone the arms hang from), the arms' first bones, and the hanging chains: the hips' children that are not legs
++// or the spine (a skirt, coat tails) and the head's children (hair, where a model has it: the heroes have none; a model whose hair
++// hangs on bones gets it swinging). Each character near (12 m, up to 24) gets breathing, a weight shift standing, a glance at the
++// player when he is close and in front, and springs on its chains (moved by its own speed, the hair also by the head's turn).
++struct Roles {
++    bool ok = false;
++    int count = 0, hips = -1, spine = -1, chest = -1, head = -1, arm_l = -1, arm_r = -1;
++    std::vector<std::vector<int>> chains;   // each: its bones from the top
++    std::vector<int> hair;                  // which chains hang from the head
++};
++std::unordered_map<std::uint32_t, Roles> g_roles;   // by the model's address
++const Roles &model_roles(std::uint32_t model) {
++    auto it = g_roles.find(model);
++    std::uint32_t bones[96] = {};
++    int n = 0;
++    for (std::uint32_t b = ld32(model + 4u); n < 96 && in_ram(b); b = ld32(b + 4u)) bones[n++] = b;
++    if (it != g_roles.end() && it->second.count == n) return it->second;
++    Roles r;
++    r.count = n;
++    int parent[96];
++    std::vector<int> kids[96];
++    for (int i = 0; i < n; ++i) {
++        parent[i] = -1;
++        const std::uint32_t pb = ld32(bones[i]);
++        for (int j = 0; j < n; ++j) if (bones[j] == pb) parent[i] = j;
++        if (parent[i] >= 0) kids[parent[i]].push_back(i);
++    }
++    const auto y = [&](int i) { return word_float(ld32(bones[i] + 0x44u)); };   // (y down)
++    for (int i = 0; i < n && r.hips < 0; ++i) if (kids[i].size() >= 3) r.hips = i;
++    if (r.hips >= 0) {
++        // the spine: from the hips, the child highest up, then on while there is one higher up
++        std::vector<int> spine;
++        int at = r.hips;
++        for (int guard = 0; guard < 8; ++guard) {
++            int up = -1;
++            for (int k : kids[at]) if (y(k) < y(at) - 0.02f && (up < 0 || y(k) < y(up))) up = k;
++            if (up < 0) break;
++            spine.push_back(up);
++            at = up;
++        }
++        for (int k : spine) if (kids[k].size() >= 3 && r.chest < 0) r.chest = k;
++        if (r.chest >= 0 && spine.size() >= 2) {
++            r.head = spine.back();
++            if (r.head == r.chest) r.head = -1;
++            for (int k : spine) if (k != r.chest && k != r.head && r.spine < 0 && k != spine.back()) r.spine = k;
++            for (int k : kids[r.chest]) {
++                if (k == r.head || std::find(spine.begin(), spine.end(), k) != spine.end()) continue;
++                const float x = word_float(ld32(bones[k] + 0x40u)) - word_float(ld32(bones[r.chest] + 0x40u));
++                (void)x;
++                if (r.arm_l < 0) r.arm_l = k; else if (r.arm_r < 0) r.arm_r = k;
++            }
++            // chains: the hips' children that are not the spine and do not reach the feet; the head's children
++            const auto chain_from = [&](int top) {
++                std::vector<int> c{top};
++                for (int guard = 0; guard < 6 && kids[c.back()].size() == 1; ++guard) c.push_back(kids[c.back()][0]);
++                return c;
++            };
++            // the legs: the two longest chains of three or more bones from the hips (a hero's coat tails are three bones too, but
++            // shorter); the rest hang
++            const auto length = [&](const std::vector<int> &c) {
++                float l = 0.0f;
++                int from = r.hips;
++                for (int b : c) {
++                    float d2 = 0.0f;
++                    for (int k = 0; k < 3; ++k) {
++                        const float d = word_float(ld32(bones[b] + 0x40u + 4u * k)) - word_float(ld32(bones[from] + 0x40u + 4u * k));
++                        d2 += d * d;
++                    }
++                    l += std::sqrt(d2), from = b;
++                }
++                return l;
++            };
++            std::vector<std::pair<float, std::vector<int>>> below;
++            for (int k : kids[r.hips]) {
++                if (std::find(spine.begin(), spine.end(), k) != spine.end()) continue;
++                std::vector<int> c = chain_from(k);
++                if (c.size() == 1 && !kids[k].empty()) continue;  // something with branches
++                below.push_back({c.size() >= 3 ? length(c) : 0.0f, c});
++            }
++            std::sort(below.begin(), below.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
++            for (std::size_t b = 0; b < below.size(); ++b)
++                if (b >= 2 || below[b].first <= 0.0f) r.chains.push_back(below[b].second);
++            if (r.head >= 0)
++                for (int k : kids[r.head]) {
++                    r.hair.push_back(static_cast<int>(r.chains.size()));
++                    r.chains.push_back(chain_from(k));
++                }
++            if (r.chains.size() > 12) r.chains.resize(12);
++            r.ok = r.head >= 0 && r.arm_l >= 0 && r.arm_r >= 0;
++        }
++    }
++    static const bool log = std::getenv("PS2_ALL_BONES_LOG") != nullptr;
++    if (log)
++        std::fprintf(stderr, "[body] model %06X: %d bones, hips %d spine %d chest %d head %d arms %d/%d, %zu chains (%zu on the head)%s\n", model, n, r.hips,
++                     r.spine, r.chest, r.head, r.arm_l, r.arm_r, r.chains.size(), r.hair.size(), r.ok ? "" : ": left as the game makes it");
++    return g_roles[model] = r;
++}
++struct Other {
++    std::uint32_t model = 0, ch = 0;
++    std::uint32_t bones[96] = {};
++    float hips_prev[3] = {}, vel[3] = {}, acc[3] = {};
++    float right[3] = {1, 0, 0}, forward[3] = {0, 0, -1};
++    float breath = 0.0f, shift = 0.0f, idle = 1.0f, gaze = 0.0f, yaw_prev = 0.0f, yaw_rate = 0.0f;
++    float ang[12][4][2] = {}, spd[12][4][2] = {};   // the chains' joints (up to 4 each): two angles, a spring each
++    bool fresh = false;
++    std::uint64_t seen = 0;
++};
++std::vector<Other> g_others;
++std::unordered_map<std::uint32_t, std::uint32_t> g_other_bone;   // bone -> (slot << 8) | its number
++void others_step(float dt, const float player[3]) {
++    const std::uint64_t now = frame_count();
++    const std::uint32_t pid = ld32(g_head.player);
++    g_other_bone.clear();
++    std::vector<std::pair<float, std::uint32_t>> near;
++    const bool player_too = !player_has_hero_layout();
++    for (std::uint32_t c = 0; c < 235; ++c) {
++        if (c == pid && !player_too) continue;
++        const std::uint32_t ch = ld32(g_head.table + 4u * c);
++        if (!in_ram(ch) || !in_ram(ld32(ch + g_head.model))) continue;
++        // where the character is: its hips' bone (a character's own place word is not every model's)
++        const std::uint32_t model = ld32(ch + g_head.model);
++        const Roles &r = model_roles(model);
++        if (!r.ok) continue;
++        std::uint32_t b = ld32(model + 4u);
++        for (int i = 0; i < r.hips && in_ram(b); ++i) b = ld32(b + 4u);
++        if (!in_ram(b)) continue;
++        const float dx = word_float(ld32(b + 0x40)) - player[0], dz = word_float(ld32(b + 0x48)) - player[2], d2 = dx * dx + dz * dz;
++        if (std::isfinite(d2) && d2 < 144.0f) near.push_back({d2, ch});
++    }
++    std::sort(near.begin(), near.end());
++    if (near.size() > 24) near.resize(24);
++    std::vector<Other> next;
++    for (const auto &[d2, ch] : near) {
++        const std::uint32_t model = ld32(ch + g_head.model);
++        const Roles &r = model_roles(model);
++        if (!r.ok) continue;
++        Other o;
++        for (const Other &p : g_others) if (p.model == model) { o = p; break; }
++        const bool known = o.model == model;
++        o.model = model, o.ch = ch;
++        int n = 0;
++        for (std::uint32_t b = ld32(model + 4u); n < 96 && in_ram(b); b = ld32(b + 4u)) o.bones[n++] = b;
++        if (n != r.count) continue;
++        const auto place = [&](int i, float out[3]) { for (int k = 0; k < 3; ++k) out[k] = word_float(ld32(o.bones[i] + 0x40u + 4u * k)); };
++        float hips[3], l[3], rr[3];
++        place(r.hips, hips), place(r.arm_l, l), place(r.arm_r, rr);
++        float rx = rr[0] - l[0], rz = rr[2] - l[2];
++        const float rl = std::sqrt(rx * rx + rz * rz);
++        if (rl > 0.05f && std::isfinite(rl)) {
++            rx /= rl, rz /= rl;
++            float fx = -rz, fz = rx;
++            const std::uint32_t head = o.bones[r.head];
++            if (fx * -word_float(ld32(head + 0x30)) + fz * -word_float(ld32(head + 0x38)) < 0.0f) fx = -fx, fz = -fz, rx = -rx, rz = -rz;
++            o.right[0] = rx, o.right[1] = 0, o.right[2] = rz, o.forward[0] = fx, o.forward[1] = 0, o.forward[2] = fz;
++        }
++        const float yaw = std::atan2(o.forward[0], o.forward[2]);
++        o.fresh = known && o.seen + 30 > now;
++        if (!known) o.breath = static_cast<float>(model % 628) / 100.0f, o.shift = static_cast<float>((model / 7) % 628) / 100.0f;
++        float speed = 0.0f;
++        if (o.fresh) {
++            for (int k = 0; k < 3; k += 2) {
++                float v = (hips[k] - o.hips_prev[k]) / dt;
++                if (!std::isfinite(v) || std::fabs(v) > 20.0f) v = 0.0f;
++                const float before = o.vel[k];
++                o.vel[k] += (v - o.vel[k]) * std::min(1.0f, dt * 8.0f);
++                o.acc[k] = (o.vel[k] - before) / dt;
++            }
++            speed = std::sqrt(o.vel[0] * o.vel[0] + o.vel[2] * o.vel[2]);
++            float dy = yaw - o.yaw_prev;
++            while (dy > 3.14159265f) dy -= 6.28318531f;
++            while (dy < -3.14159265f) dy += 6.28318531f;
++            o.yaw_rate += (std::clamp(dy / dt, -8.0f, 8.0f) - o.yaw_rate) * std::min(1.0f, dt * 6.0f);
++        }
++        std::copy(hips, hips + 3, o.hips_prev);
++        o.yaw_prev = yaw;
++        o.seen = now;
++        o.idle += ((speed < 0.3f ? 1.0f : 0.0f) - o.idle) * std::min(1.0f, dt * 3.0f);
++        o.breath = std::fmod(o.breath + dt * 6.28318531f / 4.0f, 6.28318531f);
++        o.shift = std::fmod(o.shift + dt * 6.28318531f / 8.0f, 6.28318531f);
++        // a glance at the player: close (2.5 m), in front, standing
++        {
++            const float dx = player[0] - hips[0], dz = player[2] - hips[2], d = std::sqrt(dx * dx + dz * dz);
++            const bool look = o.idle > 0.5f && d < 2.5f && d > 0.3f && (dx * o.forward[0] + dz * o.forward[2]) > 0.2f * d;
++            o.gaze += ((look ? 0.6f : 0.0f) - o.gaze) * std::min(1.0f, dt * 1.2f);
++        }
++        // the chains: pushed back by the speed and its change, out in turns; the hair also swings against the head's turn
++        const float fwd_speed = o.vel[0] * o.forward[0] + o.vel[2] * o.forward[2];
++        const float fwd_acc = o.acc[0] * o.forward[0] + o.acc[2] * o.forward[2];
++        const float side_acc = o.acc[0] * o.right[0] + o.acc[2] * o.right[2];
++        for (std::size_t c = 0; c < r.chains.size() && c < 12; ++c) {
++            const bool hair = std::find(r.hair.begin(), r.hair.end(), static_cast<int>(c)) != r.hair.end();
++            for (std::size_t j = 0; j < r.chains[c].size() && j < 4; ++j) {
++                for (int k = 0; k < 2; ++k) {
++                    float want;
++                    if (j == 0) {
++                        want = k == 0 ? std::clamp(0.06f * fwd_speed + 0.03f * fwd_acc, -0.3f, 0.5f)
++                                      : std::clamp(-0.025f * side_acc - (hair ? 0.05f * o.yaw_rate : 0.0f), -0.3f, 0.3f);
++                    } else {
++                        want = o.ang[c][j - 1][k] * 0.55f;
++                    }
++                    const float stiff = j == 0 ? 40.0f : 24.0f, damp = j == 0 ? 7.0f : 4.5f;
++                    if (o.fresh) {
++                        o.spd[c][j][k] += ((want - o.ang[c][j][k]) * stiff - o.spd[c][j][k] * damp) * dt;
++                        o.ang[c][j][k] = std::clamp(o.ang[c][j][k] + o.spd[c][j][k] * dt, -0.5f, 0.5f);
++                    }
++                }
++                g_other_bone[o.bones[r.chains[c][j]]] = (static_cast<std::uint32_t>(next.size()) << 8) | static_cast<std::uint32_t>(r.chains[c][j]);
++            }
++        }
++        for (int part : {r.spine, r.chest, r.head})
++            if (part >= 0) g_other_bone[o.bones[part]] = (static_cast<std::uint32_t>(next.size()) << 8) | static_cast<std::uint32_t>(part);
++        next.push_back(o);
++    }
++    g_others.swap(next);
++}
++// after a character's bone is built: its layer
++void other_layers(std::uint32_t bone, std::uint32_t where) {
++    const std::size_t slot = where >> 8;
++    const int i = static_cast<int>(where & 0xFF);
++    if (slot >= g_others.size()) return;
++    Other &o = g_others[slot];
++    const auto it = g_roles.find(o.model);
++    if (it == g_roles.end()) return;
++    const Roles &r = it->second;
++    const float g = g_anim_gain.load(std::memory_order_relaxed);
++    if (i == r.chest) {
++        body_turn_axes(bone, o.right, o.forward, std::sin(o.breath) * 0.014f * (0.4f + 0.6f * o.idle) * g, 0.0f, 0.0f);
++    } else if (i == r.spine || (r.spine < 0 && i == r.chest)) {
++        body_turn_axes(bone, o.right, o.forward, 0.0f, std::sin(o.shift) * 0.02f * o.idle * g, 0.0f);
++    } else if (i == r.head) {
++        if (o.gaze > 0.01f) {
++            float pl[3];
++            bone_place(4, pl);   // (the player's hips)
++            const float hx = -word_float(ld32(bone + 0x30)), hz = -word_float(ld32(bone + 0x38));
++            const float px = word_float(ld32(bone + 0x40)), pz = word_float(ld32(bone + 0x48));
++            float d = std::atan2(pl[0] - px, pl[2] - pz) - std::atan2(hx, hz);
++            while (d > 3.14159265f) d -= 6.28318531f;
++            while (d < -3.14159265f) d += 6.28318531f;
++            if (std::fabs(d) < 1.6f && hx * hx + hz * hz > 0.01f) {
++                const float up[3] = {0.0f, 1.0f, 0.0f};
++                rotate_rows(bone, up, std::clamp(d, -0.8f, 0.8f) * o.gaze * g);
++            }
++        }
++    } else {
++        for (std::size_t c = 0; c < r.chains.size() && c < 12; ++c)
++            for (std::size_t j = 0; j < r.chains[c].size() && j < 4; ++j)
++                if (r.chains[c][j] == i) {
++                    body_turn_axes(bone, o.right, o.forward, o.ang[c][j][0] * g, o.ang[c][j][1] * g, 0.0f);
++                    return;
++                }
++    }
++}
++// the player's own hair, where his or her model hangs hair on bones (the head's children): springs moved by the head's turn and
++// the body's speed (the heroes measured have none: their hair is in the head's mesh)
++struct HeroHair { std::uint32_t model = 0; float ang[8][4][2] = {}, spd[8][4][2] = {}; float yaw_prev = 0.0f, yaw_rate = 0.0f; };
++HeroHair g_hair;
++void hero_hair_step(float dt, bool fresh) {
++    const std::uint32_t pid = ld32(g_head.player), ch = ld32(g_head.table + 4u * pid);
++    if (!in_ram(ch)) return;
++    const std::uint32_t model = ld32(ch + g_head.model);
++    if (!in_ram(model)) return;
++    const Roles &r = model_roles(model);
++    if (g_hair.model != model) g_hair = HeroHair{}, g_hair.model = model;
++    if (r.hair.empty() || r.head < 0) return;
++    const std::uint32_t head = r.head < g_hb.count ? g_hb.list[r.head] : 0;
++    if (!head) return;
++    const float yaw = std::atan2(-word_float(ld32(head + 0x30)), -word_float(ld32(head + 0x38)));
++    if (fresh) {
++        float dy = yaw - g_hair.yaw_prev;
++        while (dy > 3.14159265f) dy -= 6.28318531f;
++        while (dy < -3.14159265f) dy += 6.28318531f;
++        g_hair.yaw_rate += (std::clamp(dy / dt, -8.0f, 8.0f) - g_hair.yaw_rate) * std::min(1.0f, dt * 6.0f);
++    }
++    g_hair.yaw_prev = yaw;
++    const float fwd_speed = g_hb.vel[0] * g_hb.forward[0] + g_hb.vel[2] * g_hb.forward[2];
++    const float fwd_acc = g_hb.acc[0] * g_hb.forward[0] + g_hb.acc[2] * g_hb.forward[2];
++    const float side_acc = g_hb.acc[0] * g_hb.right[0] + g_hb.acc[2] * g_hb.right[2];
++    for (std::size_t h = 0; h < r.hair.size() && h < 8; ++h) {
++        const std::vector<int> &chain = r.chains[static_cast<std::size_t>(r.hair[h])];
++        for (std::size_t j = 0; j < chain.size() && j < 4; ++j)
++            for (int k = 0; k < 2; ++k) {
++                const float want = j == 0 ? (k == 0 ? std::clamp(0.07f * fwd_speed + 0.03f * fwd_acc + 0.02f * std::sin(g_hb.breath_phase), -0.35f, 0.5f)
++                                                    : std::clamp(-0.03f * side_acc - 0.06f * g_hair.yaw_rate, -0.4f, 0.4f))
++                                          : g_hair.ang[h][j - 1][k] * 0.6f;
++                const float stiff = j == 0 ? 30.0f : 20.0f, damp = j == 0 ? 5.0f : 3.5f;
++                if (fresh) {
++                    g_hair.spd[h][j][k] += ((want - g_hair.ang[h][j][k]) * stiff - g_hair.spd[h][j][k] * damp) * dt;
++                    g_hair.ang[h][j][k] = std::clamp(g_hair.ang[h][j][k] + g_hair.spd[h][j][k] * dt, -0.6f, 0.6f);
++                }
++            }
++    }
++}
++bool hero_hair_layer(int i, std::uint32_t bone) {
++    if (!g_hair.model) return false;
++    const auto it = g_roles.find(g_hair.model);
++    if (it == g_roles.end()) return false;
++    const Roles &r = it->second;
++    const float g = g_anim_gain.load(std::memory_order_relaxed);
++    for (std::size_t h = 0; h < r.hair.size() && h < 8; ++h) {
++        const std::vector<int> &chain = r.chains[static_cast<std::size_t>(r.hair[h])];
++        for (std::size_t j = 0; j < chain.size() && j < 4; ++j)
++            if (chain[j] == i) {
++                body_turn(bone, g_hair.ang[h][j][0] * g, g_hair.ang[h][j][1] * g, 0.0f);
++                return true;
++            }
++    }
++    return false;
++}
++bool player_has_hero_layout() {
++    static std::uint32_t model_seen = 0;
++    static bool ok = true;
++    const std::uint32_t pid = ld32(g_head.player);
++    if (pid > 64) return false;
++    const std::uint32_t ch = ld32(g_head.table + 4u * pid);
++    if (!in_ram(ch)) return false;
++    const std::uint32_t model = ld32(ch + g_head.model);
++    if (!in_ram(model)) return false;
++    if (model != model_seen) {
++        model_seen = model;
++        const Roles &r = model_roles(model);
++        ok = r.ok && r.hips == 4 && r.chest == 6 && r.head == 7 && ((r.arm_l == 16 && r.arm_r == 23) || (r.arm_l == 23 && r.arm_r == 16));
++        std::fprintf(stderr, "[body] the player's model %06X: %s\n", model, ok ? "the heroes' layout (every layer)" : "another layout (the layers every character gets)");
++    }
++    return ok;
++}
+ void head_follow_call(Cpu &c) {
+     const std::uint32_t back = c.r[31].w[0];
+     const std::uint32_t bone = c.r[4].w[0];
+-    const int idx = bone ? hero_bone_index(bone) : -1;
++    int idx = bone ? hero_bone_index(bone) : -1;
++    // v0.10.22: the layers by bone number (and the head's turn) only for a player whose model has the heroes' layout; another
++    // layout gets the layers every character gets (its parts found from its tree)
++    if (idx >= 0 && !player_has_hero_layout()) {
++        // the step for the others then comes at the player's first bone (the heroes' layout: at the hips, in anim_step)
++        if (idx == 0 && anim_live()) {
++            static std::uint64_t last = 0;
++            const std::uint64_t now = frame_count();
++            const float dt = std::clamp(static_cast<float>(now - last) / 60.0f, 1.0f / 60.0f, 0.25f);
++            last = now;
++            const std::uint32_t pid = ld32(g_head.player), ch = ld32(g_head.table + 4u * pid);
++            const float at[3] = {word_float(ld32(ch + 0x40)), word_float(ld32(ch + 0x44)), word_float(ld32(ch + 0x48))};
++            others_step(dt, at);
++        }
++        idx = -1;
++    }
+     const bool lively = idx >= 0 && anim_live();
+     if (lively) smooth_local(idx, bone);
+     call(c, g_head.fn, 1);
+     c.r[31].sd[0] = static_cast<std::int32_t>(back);
+     if (lively && idx == 4) anim_step();
+-    if (lively && (idx == 5 || idx == 6 || idx == 16 || idx == 23 || (idx >= 30 && idx < 48))) anim_layers(idx, bone);
++    if (lively && !hero_hair_layer(idx, bone) && (idx == 5 || idx == 6 || idx == 16 || idx == 23 || (idx >= 30 && idx < 48))) anim_layers(idx, bone);
++    if (idx < 0 && bone && !g_other_bone.empty() && anim_live()) {   // v0.10.22: another character's bone
++        const auto it = g_other_bone.find(bone);
++        if (it != g_other_bone.end()) other_layers(bone, it->second);
++    }
+     if (bone == 0 || idx < 0 || static_cast<std::uint32_t>(idx) != g_head.index) return;
+     note_step();
+     update_wet_look(bone);
+@@ -2394,6 +2784,7 @@ void enter_thread(Thread thread) {
+ #elif defined(__APPLE__)
+     pthread_setname_np(info.system);  // macOS names only the calling thread
+ #endif
++    os::note_thread_clock(info.system);   // v0.10.22: its processor time for the stats
+     if (g_hook) g_hook();
+ }
+ 

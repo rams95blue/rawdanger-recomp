@@ -128,4 +128,10 @@ inline bool replace_file(const std::string &target, const void *data, std::size_
     return false;
 }
 
+// rawdanger-recomp v0.10.22: each named thread's processor time, for the stats and the log (which thread holds the frame back).
+// The calling thread is noted once under its name (a second note of a name replaces it: a thread made again); thread_loads gives
+// each one's share of a core since the last call ("ps2 emulation 97%, ps2 vu1 41%, ..."), busiest first.
+void note_thread_clock(const char *name);
+std::string thread_loads();
+
 }

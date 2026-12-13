@@ -202,6 +202,12 @@
   with the one before on the writer thread, held back by memory (768 MB) rather than count. `ps2::smaa_quality()`.
   Settings: "smooth edges" says when the picture is bigger than the window (its reduction already smooths; the edge blend is
   not run then).
+- **0064-rd-body-language-everyone-tips-threads** (rawdanger-recomp v0.10.22): **Body language for every character** (system.cpp:
+  model_roles reads a model's bones for the hips, spine, chest, head, arms, legs and hanging chains; others_step / other_layers give
+  the characters within 12 m breathing, a weight shift, a look at the player and chain springs; head chains as hair, also on the
+  player; PS2_ALL_BONES_LOG). **Window**: no extra present while the game draws (the stats' lag), the debug tips box, the stats'
+  Threads row and `[threads]` log lines (os::note_thread_clock / thread_loads; PS2_THREADS_LOG). **gs**: the end-of-run dumps read
+  the card on the drawing thread.
 - **0063-rd-body-language-noclip-capsules** (rawdanger-recomp v0.10.21): **Body language** (system.cpp, the livelier hero renamed
   and more: exertion, hurt, a momentum spring on the spine, collarbones with the breath and the cold, a glance at the nearest
   character in front, the head's drift, springs on the hanging chains' lower joints). **Noclip**: every copy of the hero's place

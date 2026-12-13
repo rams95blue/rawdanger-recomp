@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <stdexcept>
 #include <string>
 #include <functional>
@@ -2778,6 +2779,30 @@ void post_present() {
     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);
 }
 
+// The end-of-run dumps (PS2_DUMP_VRAM, PS2_DUMP_VRAM_RAW) read the graphics card's memory. That is the drawing thread's: from the emulation
+// thread it raced the window thread's tile jobs ("[tiles] BAD job" at the end of a run, v0.10.22). The emulation thread asks, and the drawing thread
+// reads once its queue is empty (the window loop runs until the emulation thread returns, so it always gets there; a slow card can be seconds behind).
+// When no drawing thread answers in 60 s (a run without one), the emulation thread reads it itself.
+std::atomic<int> g_exit_download{0};  // 1 asked, 2 done
+
+void serve_exit_download() {
+#ifdef PS2_GPU
+    if (g_exit_download.load(std::memory_order_acquire) != 1) return;
+    gpu::download(g_memory);
+    g_exit_download.store(2, std::memory_order_release);
+#endif
+}
+
+void exit_download() {
+#ifdef PS2_GPU
+    if (!gpu_on() || cpu_raster() || g_exit_download.load() == 2) return;
+    g_exit_download.store(1, std::memory_order_release);
+    for (int i = 0; i < 6000 && g_exit_download.load(std::memory_order_acquire) != 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    int expect = 1;
+    if (g_exit_download.compare_exchange_strong(expect, 2)) gpu::download(g_memory);
+#endif
+}
+
 Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
     queue::role() = queue::Role::Render;
     queue::Header h;
@@ -2903,15 +2928,14 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             return Rendered::presented;
         }
     }
+    serve_exit_download();
     return Rendered::idle;
 }
 
 std::uint64_t primitives_drawn() { return g_primitives; }
 
 void dump_region(const char *spec) {
-#ifdef PS2_GPU
-    if (gpu_on() && !cpu_raster()) gpu::download(g_memory);
-#endif
+    exit_download();
     unsigned bp = 0, bw = 0, psm = 0, w = 0, h = 0;
     char path[256] = {};
     if (std::sscanf(spec, "%x,%u,%u,%u,%u,%255s", &bp, &bw, &psm, &w, &h, path) != 6) return;
@@ -2929,9 +2953,7 @@ void dump_region(const char *spec) {
 
 // PS2_DUMP_VRAM_RAW=<path>: the 4 MB of graphics memory as the program ends, and its hash on the log.
 void dump_raw(const char *path) {
-#ifdef PS2_GPU
-    if (gpu_on() && !cpu_raster()) gpu::download(g_memory);
-#endif
+    exit_download();
     std::uint64_t h = 1469598103934665603ull;
     for (std::uint32_t i = 0; i < kMemorySize; ++i) h = (h ^ g_memory[i]) * 1099511628211ull;
     std::fprintf(stderr, "[gs] graphics memory hash %016llx\n", static_cast<unsigned long long>(h));

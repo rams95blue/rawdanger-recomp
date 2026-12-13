@@ -1725,6 +1725,31 @@ struct ValueText { int x, y; std::string text; };
 extern std::vector<ValueText> g_value_text;
 }  // namespace nopt
 
+// v0.10.22: the debug tips. While a test switch of Settings > Debug changes what the game does or shows, a small box says what is on
+// and how to use it (noclip's controls first), in the keys' place; the stats, the menu and a note take the place before it.
+std::vector<std::pair<std::string, std::string>> debug_tip_rows(std::string &title) {
+    std::vector<std::pair<std::string, std::string>> rows;
+    title.clear();
+    if (g_noclip.load()) {
+        title = "NOCLIP   (Settings > Debug to switch off)";
+        rows = {{"Left stick", "move along the camera"}, {"R1 / L1", "up / down"}, {"L2 held", "three times as fast"},
+                {"Off", "where he should stand (in the air he falls)"}};
+    }
+    const bool capsules = ps2::wet_show(), big = ps2::anim_gain() > 1.5f;
+    if (capsules || big || g_force_vblanks > 0 || ps2::head_test() != 0.0f) {
+        if (title.empty()) title = "DEBUG   (Settings > Debug)";
+        if (capsules) rows.push_back({"Capsules", "the wet look's limbs, drawn plainly"});
+        if (big) rows.push_back({"Body language", "the layers four times bigger"});
+        if (g_force_vblanks > 0) rows.push_back({"Game steps", "forced to " + std::to_string(60 / g_force_vblanks) + " a second"});
+        if (ps2::head_test() != 0.0f) rows.push_back({"Head", "a fixed turn (test)"});
+    }
+    return rows;
+}
+bool debug_tips_now() {
+    std::string t;
+    return !debug_tip_rows(t).empty();
+}
+
 // v0.10.21: whether the overlay painted last holds the spinners' values (nopt::frame paints again until it does: the values were
 // left blank when the paint that should have drawn them came while something else had the overlay, until the next change)
 bool g_values_painted = false;
@@ -1732,7 +1757,7 @@ void menu_paint(bool show_again) {
     if (show_again) g_menu_redraw = true;
     g_values_painted = false;
     const bool base_on = g_menu.is_open() || !g_note_text.empty() || g_native_hint || keys_on_screen_now() || g_stats_on ||
-                         g_debug_menu_on.load(std::memory_order_relaxed) || !nopt::g_value_text.empty();
+                         g_debug_menu_on.load(std::memory_order_relaxed) || !nopt::g_value_text.empty() || debug_tips_now();
     g_overlay_on = base_on || !g_sub_shown.empty();
     if (!g_overlay_on) {
 #ifdef PS2_GPU
@@ -1940,6 +1965,8 @@ void menu_paint(bool show_again) {
         quickmenu::Menu::draw_debug_menu(w, h, g_debug_cursor.load(), g_menu_picture);
     } else if (g_toast) {
         quickmenu::Menu::draw_toast(w, h, "ACHIEVEMENT UNLOCKED", g_toast_title, g_toast_icon, g_toast_w, g_toast_h, g_menu_picture);
+    } else if (std::string tip_title; g_note_text.empty() && !g_stats_on && !debug_tip_rows(tip_title).empty()) {
+        quickmenu::Menu::draw_keys_on_screen(w, h, debug_tip_rows(tip_title), "", g_menu_picture, tip_title);   // v0.10.22: the debug tips
     } else if (g_note_text.empty() && g_stats_on) {
         quickmenu::Menu::draw_keys_on_screen(w, h, g_stats_rows, "", g_menu_picture, "STATS   (Settings > Debug)");   // v0.9.6: the stats in the keys' place
     } else if (g_note_text.empty()) {
@@ -3839,7 +3866,18 @@ void poll() {
     }
     // rawdanger-recomp: the keys on screen come and go with the setting (at the start, and when keys.ini is read again)
     if (!g_menu.is_open() && g_note_text.empty() && !g_native_hint && (keys_on_screen_now() || !g_sub_shown.empty()) != g_overlay_on) menu_paint();
-    if (g_menu_redraw) menu_show_again();
+    // v0.10.22: the overlay changed. While the game runs its next picture carries the new overlay anyway; showing the last one
+    // again on top of it was a second present in the same refresh (with vsync: a refresh lost), every second with the stats on and
+    // at each subtitle: the lag the stats made. Only when no game frame has run for 100 ms (a hold, a load) is it shown again here.
+    if (g_menu_redraw) {
+        static std::uint64_t frames_seen = 0;
+        static Uint32 frames_at = 0;
+        const std::uint64_t f = ps2::frames_run();
+        const Uint32 t = SDL_GetTicks();
+        if (f != frames_seen) frames_seen = f, frames_at = t;
+        if (g_menu_hold.load() || t - frames_at > 100) menu_show_again();
+        else g_menu_redraw = false;
+    }
     if (ps2::hitch::on() && ps2::hitch::ms_since(after_events) > ps2::hitch::threshold_ms() / 3)
         std::fprintf(stderr, "[hitch] reading the controllers and the notice took %.1f ms%s", ps2::hitch::ms_since(after_events), "\n");
 }
@@ -4096,7 +4134,18 @@ void show_speed() {
                          g_force_vblanks > 0 ? " (forced: Settings > Debug)" : "", b);
         }
         g_stats_rows.push_back({"Frame", std::to_string(ps2::frame_count())});
+        // v0.10.22: each thread's share of a core (the one near 100 % is what holds the frame rate back)
+        const std::string loads = ps2::os::thread_loads();
+        if (!loads.empty()) {
+            std::string shown = loads;
+            if (shown.size() > 60) shown = shown.substr(0, shown.rfind(',', 60));
+            g_stats_rows.push_back({"Threads", shown});
+            std::fprintf(stderr, "[threads] frame %llu: %s\n", static_cast<unsigned long long>(ps2::frame_count()), loads.c_str());
+        }
         menu_paint(true);
+    } else if (static const bool log = std::getenv("PS2_THREADS_LOG") != nullptr; log || ps2::report_recording()) {   // (and in F9's log)
+        const std::string loads = ps2::os::thread_loads();
+        if (!loads.empty()) std::fprintf(stderr, "[threads] frame %llu: %.1f fps, %s\n", static_cast<unsigned long long>(ps2::frame_count()), static_cast<double>(frames) / seconds, loads.c_str());
     }
     start = now;
     frames = 0;

@@ -344,6 +344,7 @@ void name_thread() {
 #elif defined(__linux__)
     pthread_setname_np(pthread_self(), "ps2 tiles");  // shows in /proc/<pid>/task/<tid>/comm
 #endif
+    ps2::os::note_thread_clock("ps2 tiles");   // v0.10.22: its processor time for the stats
 }
 
 constexpr std::uint32_t kClosed = 0, kOpen = 1, kCancelled = 2;  // Job::state
