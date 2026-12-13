@@ -125,6 +125,18 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.23: the body layers after a scene load, the film's switch
+
+- `PS2_BODY_COLD_TEST=1` (tests): every character's bones are put at one place before the first build after a state load, as a
+  scene that has just loaded has them. v0.10.22 read the player's layout from where his bones were and kept the answer: after a
+  load it took him for another layout and the head follow, every body layer and the coat's springs stayed off. The layout is now
+  read from the bones' parents, and a model whose bones are not built yet is read again later.
+- `PS2_ALL_BONES_LOG=1` prints every model's whole tree (`[models] character N (model ...): bone<parent(x,y,z)`, the places from the
+  hips) and a `[body]` line when a model's roles are found or change.
+- The stats' Threads row: a thread named twice is one row ("ps2 main / gpu": the window thread, which also drives the graphics card).
+- `tools/rd_release_check.py` fails when two live switches of the patch file share a word (Skip opening movie had Free camera
+  tilt's 0x7F08 from v0.10.3 to v0.10.22: the opening film never played with the tilt on).
+
 ## v0.10.22: tips on screen, the threads' load, every character's bones
 
 - **Debug tips**: while a test switch of Settings > Debug changes the game, a small box says what is on and how to use it, in the

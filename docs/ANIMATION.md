@@ -46,6 +46,13 @@ hair bones). The player gets the full set when his model has the heroes' 48-bone
 someone else. Seen in scene 21: the heroes 48 bones (6 chains), the office women 25 and 27 bones (4 skirt chains), the guests 20
 bones (no chain); 11-bone models (no head or arms found) are left alone.
 
+**The models of the banquet hall** (v0.10.23, `PS2_ALL_BONES_LOG`): the player (48 bones, the heroes' layout: hips 4, spine 5,
+chest 6, head 7, six coat-tail chains of three on the hips); a woman with 48 bones in another order (hips 3, spine 4, chest 5,
+head 6, legs 7-14, arms 15-28, six skirt chains of three, 29-46, and **bone 47 on the head**, 0.11 m above it: her hair's); men with
+32 bones (three single bones on the hips), 29 bones (two short chains in front), 24 bones (two or four hanging bones) and 20 bones
+(none). The head is the spine's bone just above the chest; v0.10.22 took the spine's end, so on that woman it turned her hair
+bone instead of her head. Her bone 47 now springs as hair.
+
 **Hair**: Joshua's hair is part of the head's mesh, with no bones of its own, so it cannot swing without changing the model. Any
 chain hung from a head bone is treated as hair (a softer spring, pushed by the head's turns): the characters that have one get it
 with no further change. None of the models seen so far has one; a recording with Stephanie (playing her, or near her) will show

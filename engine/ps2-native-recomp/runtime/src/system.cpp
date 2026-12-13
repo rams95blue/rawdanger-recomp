@@ -1568,18 +1568,19 @@ void log_all_models() {
         int n = 0;
         for (std::uint32_t b = ld32(model + 4u); n < 96 && in_ram(b); b = ld32(b + 4u)) bones[n++] = b;
         std::string text;
+        int par[96], kids[96] = {}, hips = 0;
         for (int i = 0; i < n; ++i) {
-            const std::uint32_t parent = ld32(bones[i]);
-            int pi = -1;
-            for (int j = 0; j < n; ++j) if (bones[j] == parent) pi = j;
-            if (i >= 30 || pi == 7 || n < 30) {
-                char at[64] = "";
-                if (n < 30 && in_ram(bones[4])) {   // (a small model: its whole tree, with each place from bone 4)
-                    std::snprintf(at, sizeof at, "(%.2f,%.2f,%.2f)", word_float(ld32(bones[i] + 0x40u)) - word_float(ld32(bones[4] + 0x40u)),
-                                  word_float(ld32(bones[i] + 0x44u)) - word_float(ld32(bones[4] + 0x44u)), word_float(ld32(bones[i] + 0x48u)) - word_float(ld32(bones[4] + 0x48u)));
-                }
-                text += " " + std::to_string(i) + "<" + std::to_string(pi) + at;
-            }
+            par[i] = -1;
+            for (int j = 0; j < n; ++j) if (bones[j] == ld32(bones[i])) par[i] = j;
+            if (par[i] >= 0) ++kids[par[i]];
+        }
+        for (int i = n - 1; i >= 0; --i) if (kids[i] >= 3) hips = i;
+        // v0.10.23: every model's whole tree, each place from its hips (x right, y down, z: the model's own axes as built in the world)
+        for (int i = 0; i < n; ++i) {
+            char at[64];
+            std::snprintf(at, sizeof at, "(%.2f,%.2f,%.2f)", word_float(ld32(bones[i] + 0x40u)) - word_float(ld32(bones[hips] + 0x40u)),
+                          word_float(ld32(bones[i] + 0x44u)) - word_float(ld32(bones[hips] + 0x44u)), word_float(ld32(bones[i] + 0x48u)) - word_float(ld32(bones[hips] + 0x48u)));
+            text += " " + std::to_string(i) + "<" + std::to_string(par[i]) + at;
         }
         std::fprintf(stderr, "[models] character %u (model %06X): %d bones;%s\n", c, model, n, text.c_str());
     }
@@ -2066,6 +2067,8 @@ void anim_layers(int i, std::uint32_t bone) {
 // player when he is close and in front, and springs on its chains (moved by its own speed, the hair also by the head's turn).
 struct Roles {
     bool ok = false;
+    std::uint64_t read_at = 0;   // the frame it was read (one that found no head or arms is read again a second later)
+    std::uint32_t first = 0;   // the first bone's address (a model loaded later at the same address is read again)
     int count = 0, hips = -1, spine = -1, chest = -1, head = -1, arm_l = -1, arm_r = -1;
     std::vector<std::vector<int>> chains;   // each: its bones from the top
     std::vector<int> hair;                  // which chains hang from the head
@@ -2076,9 +2079,12 @@ const Roles &model_roles(std::uint32_t model) {
     std::uint32_t bones[96] = {};
     int n = 0;
     for (std::uint32_t b = ld32(model + 4u); n < 96 && in_ram(b); b = ld32(b + 4u)) bones[n++] = b;
-    if (it != g_roles.end() && it->second.count == n) return it->second;
+    if (it != g_roles.end() && it->second.count == n && it->second.first == bones[0] && (it->second.ok || frame_count() - it->second.read_at < 60))
+        return it->second;
     Roles r;
     r.count = n;
+    r.first = bones[0];
+    r.read_at = frame_count();
     int parent[96];
     std::vector<int> kids[96];
     for (int i = 0; i < n; ++i) {
@@ -2088,6 +2094,22 @@ const Roles &model_roles(std::uint32_t model) {
         if (parent[i] >= 0) kids[parent[i]].push_back(i);
     }
     const auto y = [&](int i) { return word_float(ld32(bones[i] + 0x44u)); };   // (y down)
+    // v0.10.23: the roles are read from where the bones are; a model seen before its bones were built (a scene that has just loaded:
+    // every bone at the same place) is read again later, not kept as "no head, no arms" (v0.10.22 kept it: the layers went off)
+    {
+        float lo = 1e9f, hi = -1e9f;
+        for (int i = 0; i < n; ++i) {
+            const float v = y(i);
+            if (!std::isfinite(v)) { lo = 1e9f; break; }
+            lo = std::min(lo, v), hi = std::max(hi, v);
+        }
+        if (!(hi - lo > 0.3f && hi - lo < 10.0f)) {
+            static Roles not_yet;
+            not_yet = Roles{};
+            not_yet.count = -1;
+            return not_yet;
+        }
+    }
     for (int i = 0; i < n && r.hips < 0; ++i) if (kids[i].size() >= 3) r.hips = i;
     if (r.hips >= 0) {
         // the spine: from the hips, the child highest up, then on while there is one higher up
@@ -2102,9 +2124,11 @@ const Roles &model_roles(std::uint32_t model) {
         }
         for (int k : spine) if (kids[k].size() >= 3 && r.chest < 0) r.chest = k;
         if (r.chest >= 0 && spine.size() >= 2) {
-            r.head = spine.back();
-            if (r.head == r.chest) r.head = -1;
-            for (int k : spine) if (k != r.chest && k != r.head && r.spine < 0 && k != spine.back()) r.spine = k;
+            // the head: the spine's bone just above the chest (v0.10.23: not the spine's end, which on a woman of the banquet hall
+            // is a bone over the head, her hair's, so the head turned was that bone); what goes on above it hangs from the head
+            const auto at_chest = std::find(spine.begin(), spine.end(), r.chest);
+            r.head = (at_chest != spine.end() && at_chest + 1 != spine.end()) ? *(at_chest + 1) : -1;
+            for (int k : spine) { if (k == r.chest) break; r.spine = k; }
             for (int k : kids[r.chest]) {
                 if (k == r.head || std::find(spine.begin(), spine.end(), k) != spine.end()) continue;
                 const float x = word_float(ld32(bones[k] + 0x40u)) - word_float(ld32(bones[r.chest] + 0x40u));
@@ -2152,7 +2176,7 @@ const Roles &model_roles(std::uint32_t model) {
         }
     }
     static const bool log = std::getenv("PS2_ALL_BONES_LOG") != nullptr;
-    if (log)
+    if (log && (it == g_roles.end() || it->second.ok != r.ok || it->second.first != r.first))
         std::fprintf(stderr, "[body] model %06X: %d bones, hips %d spine %d chest %d head %d arms %d/%d, %zu chains (%zu on the head)%s\n", model, n, r.hips,
                      r.spine, r.chest, r.head, r.arm_l, r.arm_r, r.chains.size(), r.hair.size(), r.ok ? "" : ": left as the game makes it");
     return g_roles[model] = r;
@@ -2286,8 +2310,10 @@ void other_layers(std::uint32_t bone, std::uint32_t where) {
     const Roles &r = it->second;
     const float g = g_anim_gain.load(std::memory_order_relaxed);
     if (i == r.chest) {
-        body_turn_axes(bone, o.right, o.forward, std::sin(o.breath) * 0.014f * (0.4f + 0.6f * o.idle) * g, 0.0f, 0.0f);
-    } else if (i == r.spine || (r.spine < 0 && i == r.chest)) {
+        // (a model with no spine bone between the hips and the chest takes the weight shift here as well)
+        body_turn_axes(bone, o.right, o.forward, std::sin(o.breath) * 0.014f * (0.4f + 0.6f * o.idle) * g,
+                       r.spine < 0 ? std::sin(o.shift) * 0.02f * o.idle * g : 0.0f, 0.0f);
+    } else if (i == r.spine) {
         body_turn_axes(bone, o.right, o.forward, 0.0f, std::sin(o.shift) * 0.02f * o.idle * g, 0.0f);
     } else if (i == r.head) {
         if (o.gaze > 0.01f) {
@@ -2368,26 +2394,48 @@ bool hero_hair_layer(int i, std::uint32_t bone) {
     }
     return false;
 }
+// The player's model has the heroes' 48-bone layout when its tree says so: the spine 4-5-6-7 and the collarbones 16 and 23 on the chest.
+// Read from the bones' parents only (v0.10.23): v0.10.22 read it from where the bones were, and a model met before its first build
+// (every scene load) was taken for another layout for good: no head follow, no layers, no coat springs.
 bool player_has_hero_layout() {
-    static std::uint32_t model_seen = 0;
+    static std::uint32_t model_seen = 0, first_seen = 0;
     static bool ok = true;
+    static std::uint64_t checked = ~0ull;
     const std::uint32_t pid = ld32(g_head.player);
-    if (pid > 64) return false;
+    if (pid > 64) return true;
     const std::uint32_t ch = ld32(g_head.table + 4u * pid);
-    if (!in_ram(ch)) return false;
+    if (!in_ram(ch)) return true;
     const std::uint32_t model = ld32(ch + g_head.model);
-    if (!in_ram(model)) return false;
-    if (model != model_seen) {
-        model_seen = model;
-        const Roles &r = model_roles(model);
-        ok = r.ok && r.hips == 4 && r.chest == 6 && r.head == 7 && ((r.arm_l == 16 && r.arm_r == 23) || (r.arm_l == 23 && r.arm_r == 16));
-        std::fprintf(stderr, "[body] the player's model %06X: %s\n", model, ok ? "the heroes' layout (every layer)" : "another layout (the layers every character gets)");
-    }
+    if (!in_ram(model)) return true;
+    const std::uint32_t first = ld32(model + 4u);
+    if (model == model_seen && first == first_seen && (ok || checked == frame_count())) return ok;
+    std::uint32_t bones[96] = {};
+    int n = 0;
+    for (std::uint32_t b = first; n < 96 && in_ram(b); b = ld32(b + 4u)) bones[n++] = b;
+    const auto parent_is = [&](int i, int p) { return i < n && p < n && ld32(bones[i]) == bones[p]; };
+    const bool now_ok = n >= 30 && parent_is(5, 4) && parent_is(6, 5) && parent_is(7, 6) && parent_is(16, 6) && parent_is(23, 6);
+    checked = frame_count();
+    if (model != model_seen || first != first_seen || now_ok != ok)
+        std::fprintf(stderr, "[body] the player's model %06X (%d bones): %s\n", model, n, now_ok ? "the heroes' layout (every layer)" : "another layout (the layers every character gets)");
+    model_seen = model, first_seen = first, ok = now_ok;
     return ok;
 }
 void head_follow_call(Cpu &c) {
     const std::uint32_t back = c.r[31].w[0];
     const std::uint32_t bone = c.r[4].w[0];
+    // tests: PS2_BODY_COLD_TEST=1 puts every character's bones at one place before the first build after a state load, as a scene
+    // that has just loaded has them (the v0.10.22 layers went off for good after one)
+    if (static bool cold = std::getenv("PS2_BODY_COLD_TEST") != nullptr; cold && g_head.table) {
+        cold = false;
+        for (std::uint32_t ch_i = 0; ch_i < 235; ++ch_i) {
+            const std::uint32_t ch = ld32(g_head.table + 4u * ch_i);
+            if (!in_ram(ch) || !in_ram(ld32(ch + g_head.model))) continue;
+            int n = 0;
+            for (std::uint32_t b = ld32(ld32(ch + g_head.model) + 4u); n < 96 && in_ram(b); b = ld32(b + 4u), ++n)
+                for (std::uint32_t k = 0; k < 3; ++k) st32(b + 0x40u + 4u * k, 0);
+        }
+        std::fprintf(stderr, "[body] cold test: every bone at one place\n");
+    }
     int idx = bone ? hero_bone_index(bone) : -1;
     // v0.10.22: the layers by bone number (and the head's turn) only for a player whose model has the heroes' layout; another
     // layout gets the layers every character gets (its parts found from its tree)

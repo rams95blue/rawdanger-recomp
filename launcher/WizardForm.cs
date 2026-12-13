@@ -1023,7 +1023,35 @@ namespace RawDangerLauncher
                 if (r == DialogResult.Cancel) return;
                 if (r == DialogResult.Yes) { BuildDiscs(new List<DiscInfo>(new DiscInfo[] { d }), false); return; }
             }
+            if (MovieSwitchShared(d.GameName))
+            {
+                // v0.10.23: games built from v0.10.3 to v0.10.22 read "No opening movie" from Free camera tilt's word, so with the tilt on
+                // (the default) the opening film never played. The new switch is in the game's code: a build puts it there.
+                DialogResult m = MessageBox.Show(Lang.L("This game was built with a mistake that skips the opening film (US and Japanese) whenever \"Free camera tilt\" is on. Rebuild it now to get the film back? Saves and settings are kept. (Yes: rebuild, " + BuildTime.Minutes(BuildTime.Estimate(settings, d.GameName, false, out known)) + "; No: play anyway)",
+                                                        "このゲームは「カメラの上下を自由に」がオンのとき、オープニングムービー（北米版・日本版とも）が飛ばされる不具合のあるビルドです。今すぐ再ビルドしてムービーを戻しますか？セーブと設定は残ります。（はい：再ビルド、" + BuildTime.Minutes(BuildTime.Estimate(settings, d.GameName, false, out known)) + "　いいえ：このままプレイ）"),
+                                                 Program.AppName, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                if (m == DialogResult.Cancel) return;
+                if (m == DialogResult.Yes) { BuildDiscs(new List<DiscInfo>(new DiscInfo[] { d }), false); return; }
+            }
             PlayInBackground(d.GameName, null, null);
+        }
+
+        // v0.10.23: the game's switch list (toggles.txt: address, patched word, variable, value) has the opening movie's words on 0x7F08,
+        // Free camera tilt's variable
+        bool MovieSwitchShared(string game)
+        {
+            try
+            {
+                string file = Path.Combine(Games.Folder(settings, game), "toggles.txt");
+                if (!File.Exists(file)) return false;
+                foreach (string line in File.ReadAllLines(file))
+                {
+                    string[] f = line.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (f.Length >= 3 && f[0].Equals("0024B07C", StringComparison.OrdinalIgnoreCase) && f[2].Equals("00007F08", StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+            catch (Exception) { }
+            return false;
         }
 
         // v0.10.3: Play's preparation (the key and option pictures, the achievement badges, the memory card from the save

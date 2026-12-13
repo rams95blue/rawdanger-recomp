@@ -202,6 +202,11 @@
   with the one before on the writer thread, held back by memory (768 MB) rather than count. `ps2::smaa_quality()`.
   Settings: "smooth edges" says when the picture is bigger than the window (its reduction already smooths; the edge blend is
   not run then).
+- **0065-rd-body-layers-after-load-threads** (rawdanger-recomp v0.10.23): **system.cpp**: player_has_hero_layout reads the bones'
+  parents (v0.10.22 read places and kept a wrong answer made before the first build: every layer off after a load);
+  model_roles waits for built bones, reads again a model that found no head, keys its cache by the first bone too, takes the
+  head as the bone above the chest; spine-less models get the weight shift on the chest; PS2_BODY_COLD_TEST; the whole tree
+  in PS2_ALL_BONES_LOG. **os.cpp**: one Threads row per thread (a thread named twice).
 - **0064-rd-body-language-everyone-tips-threads** (rawdanger-recomp v0.10.22): **Body language for every character** (system.cpp:
   model_roles reads a model's bones for the hips, spine, chest, head, arms, legs and hanging chains; others_step / other_layers give
   the characters within 12 m breathing, a weight shift, a look at the player and chain springs; head chains as hair, also on the

@@ -37,6 +37,22 @@ def main():
     if not names:
         print('[release] launcher/art is empty or missing')
         bad = 1
+    # v0.10.23: each live switch of the game's patches has a word of its own (Skip opening movie had Free camera tilt's 0x7F08 from
+    # v0.10.3 to v0.10.22: the film never played with the tilt on)
+    import glob
+    for pnach in glob.glob(os.path.join(repo, 'patches', 'pnach', '*.pnach')):
+        owners, section = {}, ''
+        for line in open(pnach, encoding='utf-8', errors='replace'):
+            line = line.strip()
+            if line.startswith('[') and line.endswith(']'):
+                section = line[1:-1]
+            m = re.match(r'//\s*recomp:\s*live\s+switch\s+([0-9A-Fa-f]+)', line)
+            if m:
+                word = int(m.group(1), 16)
+                if word in owners:
+                    print('[release] %s: [%s] and [%s] share the switch word %08X' % (os.path.basename(pnach), owners[word], section, word))
+                    bad = 1
+                owners[word] = section
     if not bad:
         print('[release] launcher %s, %d files in launcher/art: fine' % (version, len(names)))
     return bad

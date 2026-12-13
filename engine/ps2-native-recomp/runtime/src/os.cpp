@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdio>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace ps2::os {
@@ -117,6 +118,7 @@ void FileLock::release() {
 namespace {
 struct ThreadClock {
     std::string name;
+    std::thread::id id;
 #ifdef _WIN32
     HANDLE handle = nullptr;
 #elif !defined(__EMSCRIPTEN__)
@@ -155,7 +157,19 @@ void note_thread_clock(const char *name) {
 #else
     return;
 #endif
+    t.id = std::this_thread::get_id();
     std::lock_guard lock(g_clock_mutex);
+    // v0.10.23: a thread named twice (the window thread is "main" and then "gpu") is one row, both names on it: it was two rows
+    // with the same share, which read as two busy threads
+    for (ThreadClock &o : g_clocks)
+        if (o.id == t.id) {
+#ifdef _WIN32
+            if (t.handle) CloseHandle(t.handle);
+#endif
+            std::string extra = t.name.rfind("ps2 ", 0) == 0 ? t.name.substr(4) : t.name;
+            if (o.name != t.name && o.name.find(extra) == std::string::npos) o.name += " / " + extra;
+            return;
+        }
     for (ThreadClock &o : g_clocks)
         if (o.name == t.name) {
 #ifdef _WIN32
