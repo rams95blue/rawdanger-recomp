@@ -131,6 +131,11 @@ std::uint64_t frame_count();
 // rawdanger-recomp: the orbit camera (PS2_CAMERA_ORBIT, system.cpp). True when the game has it; the setting (keys.ini camera_orbit)
 // and the mouse's up / down turn (radians, + raises the camera) are handed in by the window.
 bool camera_orbit_available();
+// v0.10.24: the first-person look (pnach [First-person look], host call 205): the mouse's turn straight into the view, the pad's eased
+bool first_look_available();
+bool first_look_active();
+void add_first_look(double right, double up);   // radians
+void set_first_look_ease(bool on);
 void set_camera_orbit(bool on);
 void add_camera_orbit_turn(float radians);
 // rawdanger-recomp: the follow camera in the places that have a fixed one (PS2_FREE_CAMERA, system.cpp; keys.ini free_camera, off)

@@ -46,6 +46,14 @@ hair bones). The player gets the full set when his model has the heroes' 48-bone
 someone else. Seen in scene 21: the heroes 48 bones (6 chains), the office women 25 and 27 bones (4 skirt chains), the guests 20
 bones (no chain); 11-bone models (no head or arms found) are left alone.
 
+**v0.10.24, more of the body**: the upper body gives a little with each footfall and landing (a spring on the chest pushed by
+the hips' up and down change of speed), on the hero and on every character near; the hero's wrists (bones 19 and 26) shake finely
+when cold, hurt or out of breath, and his fingers (20 and 27) fidget a little while he stands; the other characters breathe faster
+after running, are hurt and cold from their own health and temperature (+0x368, +0x36C, +0x370: a hunch, the head down, a
+shiver), and their arms come round a little after their body in a turn. **No model has breast bones** (the women's 48, 29 and 25
+bone trees: the chest's only children are the neck and the two arms), so the chest cannot move on its own without new bones in
+the models; the footfall spring moves the upper body as a whole.
+
 **The models of the banquet hall** (v0.10.23, `PS2_ALL_BONES_LOG`): the player (48 bones, the heroes' layout: hips 4, spine 5,
 chest 6, head 7, six coat-tail chains of three on the hips); a woman with 48 bones in another order (hips 3, spine 4, chest 5,
 head 6, legs 7-14, arms 15-28, six skirt chains of three, 29-46, and **bone 47 on the head**, 0.11 m above it: her hair's); men with

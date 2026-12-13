@@ -1023,17 +1023,31 @@ namespace RawDangerLauncher
                 if (r == DialogResult.Cancel) return;
                 if (r == DialogResult.Yes) { BuildDiscs(new List<DiscInfo>(new DiscInfo[] { d }), false); return; }
             }
-            if (MovieSwitchShared(d.GameName))
+            if (MovieSwitchShared(d.GameName) || LacksFirstLook(d.GameName))
             {
                 // v0.10.23: games built from v0.10.3 to v0.10.22 read "No opening movie" from Free camera tilt's word, so with the tilt on
-                // (the default) the opening film never played. The new switch is in the game's code: a build puts it there.
-                DialogResult m = MessageBox.Show(Lang.L("This game was built with a mistake that skips the opening film (US and Japanese) whenever \"Free camera tilt\" is on. Rebuild it now to get the film back? Saves and settings are kept. (Yes: rebuild, " + BuildTime.Minutes(BuildTime.Estimate(settings, d.GameName, false, out known)) + "; No: play anyway)",
-                                                        "このゲームは「カメラの上下を自由に」がオンのとき、オープニングムービー（北米版・日本版とも）が飛ばされる不具合のあるビルドです。今すぐ再ビルドしてムービーを戻しますか？セーブと設定は残ります。（はい：再ビルド、" + BuildTime.Minutes(BuildTime.Estimate(settings, d.GameName, false, out known)) + "　いいえ：このままプレイ）"),
+                // (the default) the opening film never played. v0.10.24: the smooth first-person view is a call in the game's code too.
+                // Both are put there by a build.
+                DialogResult m = MessageBox.Show(Lang.L("This game was built before two fixes that live in the game's code: the opening film (US and Japanese) was skipped whenever \"Free camera tilt\" is on, and the first-person view turned in steps. Rebuild it now? Saves and settings are kept. (Yes: rebuild, " + BuildTime.Minutes(BuildTime.Estimate(settings, d.GameName, false, out known)) + "; No: play anyway)",
+                                                        "このゲームは、ゲームのコードに入る2つの修正より前のビルドです：「カメラの上下を自由に」がオンのときオープニングムービー（北米版・日本版とも）が飛ばされる問題と、一人称視点の回転がカクつく問題。今すぐ再ビルドしますか？セーブと設定は残ります。（はい：再ビルド、" + BuildTime.Minutes(BuildTime.Estimate(settings, d.GameName, false, out known)) + "　いいえ：このままプレイ）"),
                                                  Program.AppName, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
                 if (m == DialogResult.Cancel) return;
                 if (m == DialogResult.Yes) { BuildDiscs(new List<DiscInfo>(new DiscInfo[] { d }), false); return; }
             }
             PlayInBackground(d.GameName, null, null);
+        }
+
+        // v0.10.24: a build of the US program's code (it has [Head follows camera]'s word, 0x323EA4) without [First-person look]'s (0x17694C)
+        bool LacksFirstLook(string game)
+        {
+            try
+            {
+                string file = Path.Combine(Games.Folder(settings, game), "patches.txt");
+                if (!File.Exists(file)) return false;
+                string text = File.ReadAllText(file).ToUpperInvariant();
+                return text.Contains("00323EA4") && !text.Contains("0017694C");
+            }
+            catch (Exception) { return false; }
         }
 
         // v0.10.23: the game's switch list (toggles.txt: address, patched word, variable, value) has the opening movie's words on 0x7F08,
@@ -1206,7 +1220,8 @@ namespace RawDangerLauncher
                 else if (s.StartsWith("Orbit camera", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: up / down circles the hero, a setting in the game (v0.9.0)
                 else if (s.StartsWith("Free camera everywhere", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: a setting in the game, off by default (v0.9.0)
                 else if (s.StartsWith("Head follows camera", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: a setting in the game, on by default (v0.9.4)
-                else if (s.StartsWith("Japanese subtitles", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: a setting in the game, English by default (v0.10.15)
+                else if (s.StartsWith("Japanese subtitles", StringComparison.OrdinalIgnoreCase)) list.Add(s);
+                else if (s.StartsWith("First-person look", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: the first-person view turns smoothly, the mouse straight in (v0.10.24)   // built in: a setting in the game, English by default (v0.10.15)
                 else if (s.StartsWith("Debug menu", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: the developers' menu answers Cross (v0.8.6)
                 else if (s.StartsWith("Widescreen", StringComparison.OrdinalIgnoreCase) && (wideBox.Checked || Enhanced.Is(d))) list.Add(s);
                 else if (s.IndexOf("post", StringComparison.OrdinalIgnoreCase) >= 0) list.Add(s);   // always built in: a switch (Original PS2 Post Processing Filter, on by default)

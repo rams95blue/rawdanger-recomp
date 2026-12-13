@@ -34,6 +34,15 @@ program's; the Japanese one has the same code elsewhere.
 Triangle switches to mode 1 (block 0x5FDC60) while held; it looks round with the LEFT stick (right turns right, up looks up),
 not the right one. The mouse pushes the left stick there (PS2_MOUSE_LOOK_FIRST="48F4E0=5FDC60", v0.9.1).
 
+The step (v0.10.24, `0x176860`): f22 = +0x2C (degrees a step) in radians; the stick's axes 3 (up / down) and 2 (left / right) are
+read with 0x2DAB80 into sp+0xB0 / sp+0xB4, multiplied by f22 and a sensitivity row (0x3A8490 + (gp-0x49A8 & 3) * 16) with VU0
+and stored back (`sqc2` at 0x176948): this step's pitch and yaw in radians (full tilt: 2 degrees a step; right and up are
+positive). The pitch is stopped so the view stays between +0x30 and +0x34 degrees (the present pitch from +0x1B4), the view
+direction (+0x190 / +0x1A0 / +0x1B0) is turned with 0x32A990 (axis and angle) and 0x32A490, the yaw is made again with atan2 from
++0x1B0 / +0x1B8 into +0xE4 (and +0x3DC), and the player's facing (character +0x94) takes it. Nothing eases the turn: the step's
+angle is the stick's, so the view starts and stops at full rate. [First-person look] (v0.10.24) makes the load at 0x17694C a host
+call (205) that eases the pad's angles over about a tenth of a second and adds the mouse's turn there, as far as it moved.
+
 ## What the PC version adds
 
 - Orbit camera (v0.9.0, `[Orbit camera]`, engine host call 200 at 0x177270, `PS2_CAMERA_ORBIT`): the step turns the camera round

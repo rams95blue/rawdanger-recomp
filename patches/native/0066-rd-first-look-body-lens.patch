@@ -1,0 +1,315 @@
+From: rams95blue <113950769+rams95blue@users.noreply.github.com>
+Subject: [PATCH] rd: smooth first-person look (host call 205), more body layers for everyone, out-of-focus lens drops (v0.10.24)
+
+---
+diff --git a/host/window.cpp b/host/window.cpp
+index 1020f25..da9db00 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -1526,6 +1526,14 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
+             // the turn straight into the camera when the build has the code for it (the stick's way round: right on the stick, 255,
+             // makes the game's turn smaller), else as a push of the stick
+             static double first_x = 0, first_y = 0;
++            if (ps2::first_look_active()) {
++                // v0.10.24: the build has the first-person look's call: the mouse's turn goes straight into the view, as far as the
++                // mouse moved (the follow camera's scale), no stick push in between (dx and dy are the stick's way round: right is -dx,
++                // up is +dy)
++                ps2::add_first_look(-dx * 0.0022 * speed, dy * 0.0022 * speed);
++                first_x = first_y = 0;
++                return;
++            }
+             if (g_look_first.set && ps2::ld32(g_look_first.word) == g_look_first.value) {
+                 // right on the left stick turns the view right, up looks up: the mouse the same way (dx and dy are the stick's way
+                 // round already, so their sign flips)
+diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
+index ab74955..2c4e92e 100644
+--- a/runtime/include/ps2/system.hpp
++++ b/runtime/include/ps2/system.hpp
+@@ -131,6 +131,11 @@ std::uint64_t frame_count();
+ // rawdanger-recomp: the orbit camera (PS2_CAMERA_ORBIT, system.cpp). True when the game has it; the setting (keys.ini camera_orbit)
+ // and the mouse's up / down turn (radians, + raises the camera) are handed in by the window.
+ bool camera_orbit_available();
++// v0.10.24: the first-person look (pnach [First-person look], host call 205): the mouse's turn straight into the view, the pad's eased
++bool first_look_available();
++bool first_look_active();
++void add_first_look(double right, double up);   // radians
++void set_first_look_ease(bool on);
+ void set_camera_orbit(bool on);
+ void add_camera_orbit_turn(float radians);
+ // rawdanger-recomp: the follow camera in the places that have a fixed one (PS2_FREE_CAMERA, system.cpp; keys.ini free_camera, off)
+diff --git a/runtime/src/gs/gpu/blit.wgsl b/runtime/src/gs/gpu/blit.wgsl
+index 2fc1432..9f34170 100644
+--- a/runtime/src/gs/gpu/blit.wgsl
++++ b/runtime/src/gs/gpu/blit.wgsl
+@@ -414,16 +414,31 @@ fn drops_over(uv: vec2<f32>, picture: vec3<f32>, on_ui: bool) -> vec3<f32> {
+         let h = sqrt(max(0.0, 1.0 - dist * dist));   // the bead's height: a dome
+         // the view through it: a small upside-down picture of what is around it (a bead is a tiny lens), squeezed at its edge
+         let through = d.xy - normal * vec2<f32>(r / aspect, r) * 2.2 * (1.0 - 0.45 * dist * dist);
+-        var view = scene(clamp(through, vec2<f32>(0.0), vec2<f32>(1.0)));
++        // v0.10.24: a drop on the lens is out of focus (the camera focuses on the scene), and so is what it shows: the view through
++        // it is spread over a fifth of the drop's size (five reads); toward its rim the colours part a little (water bends blue
++        // more than red), so the edge reads as glass-like rather than as a cut-out
++        let blur = vec2<f32>(r / aspect, r) * 0.2;
++        let at = clamp(through, vec2<f32>(0.0), vec2<f32>(1.0));
++        var view = (scene(at) * 2.0 +
++                    scene(clamp(at + vec2<f32>(blur.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0))) +
++                    scene(clamp(at - vec2<f32>(blur.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0))) +
++                    scene(clamp(at + vec2<f32>(0.0, blur.y), vec2<f32>(0.0), vec2<f32>(1.0))) +
++                    scene(clamp(at - vec2<f32>(0.0, blur.y), vec2<f32>(0.0), vec2<f32>(1.0)))) / 6.0;
++        let fringe = smoothstep(0.55, 0.95, dist) * 0.5;
++        if (fringe > 0.01) {
++            let shift = normal * vec2<f32>(r / aspect, r) * 0.12 * fringe;
++            view.r = mix(view.r, scene(clamp(at - shift, vec2<f32>(0.0), vec2<f32>(1.0))).r, fringe);
++            view.b = mix(view.b, scene(clamp(at + shift, vec2<f32>(0.0), vec2<f32>(1.0))).b, fringe);
++        }
+         view = view * (1.05 + 0.08 * h) + vec3<f32>(0.02);
+         // the edge: a little darker where the light leaves the water sideways, a light crescent at its bottom
+         let edge = smoothstep(0.72, 0.97, dist);
+         view = view * (1.0 - 0.3 * edge * (1.0 - 0.6 * max(normal.y, 0.0)));
+         view = view + vec3<f32>(edge * max(normal.y, 0.0) * max(normal.y, 0.0) * 0.12);
+         // one small highlight up and left, from the sky
+-        let spec = pow(max(dot(normalize(vec3<f32>(normal, h)), normalize(vec3<f32>(-0.45, -0.6, 0.66))), 0.0), 40.0);
+-        view = view + vec3<f32>(spec * 0.45);
+-        let alpha = d.w * (1.0 - smoothstep(0.82, 1.0, dist));
++        let spec = pow(max(dot(normalize(vec3<f32>(normal, h)), normalize(vec3<f32>(-0.45, -0.6, 0.66))), 0.0), 24.0);   // (v0.10.24: broader, softer)
++        view = view + vec3<f32>(spec * 0.32);
++        let alpha = d.w * (1.0 - smoothstep(0.74, 1.0, dist));   // (v0.10.24: a softer edge, out of focus as the rest)
+         c = mix(c, view, alpha);
+     }
+     return c;
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index 4c63766..e9a2c77 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -1278,6 +1278,82 @@ bool camera_orbit_available() {
+ }
+ void set_camera_orbit(bool on) { g_orbit_on = on; }
+ 
++// rawdanger-recomp (v0.10.24): the first-person view's look. Raw Danger's first-person step (0x176860, the camera block of mode 1)
++// reads the LEFT stick (0x2DAB80 axes 3 and 2), turns it into this step's pitch and yaw in radians (stick x the block's degrees a
++// step at +0x2C x a sensitivity, VU0 into sp+0xB0 / sp+0xB4: sqc2 at 0x176948), stops the pitch at +0x30 / +0x34, turns the view
++// direction (+0x1B0) by them and leaves the yaw at +0xE4 and in the player's facing. The mouse could only push that stick for a few
++// frames, so it turned in uneven bursts, and the pad turns at full rate from one step to the next with no ease: both read as
++// clunky beside the follow camera. PS2_FIRST_LOOK="CALL,AT,POINTER,MODE" (hex; pnach [First-person look]: "lw v1,-0x4990(gp)" at
++// 0x17694C is a call to the host, which does that load) adds the mouse's turn exactly as far as it moved, and eases the pad's
++// steps in and out (about a tenth of a second).
++constexpr double kFirstYawSign = 1.0, kFirstPitchSign = 1.0;   // measured: the stick right and up give positive steps (2 degrees a step each)
++namespace {
++float at_step_rate(float share20);   // (below, with the head's turn)
++struct FirstLook {
++    bool set = false;
++    std::uint32_t call = 0, at = 0, pointer = 0, mode = 0;
++};
++FirstLook g_first_look;
++std::mutex g_first_look_mutex;
++double g_first_right = 0.0, g_first_up = 0.0;   // the mouse's turn not taken yet (radians: right, up)
++std::atomic<bool> g_first_ease{true};
++void first_look_call(Cpu &c) {
++    c.r[3].sd[0] = static_cast<std::int32_t>(ld32(c.r[28].w[0] - 0x4990u));   // the load the call stands in for
++    const std::uint32_t sp = c.r[29].w[0];
++    const float pitch = word_float(ld32(sp + 0xB0u)), yaw = word_float(ld32(sp + 0xB4u));
++    if (!std::isfinite(pitch) || !std::isfinite(yaw)) return;
++    static float eased_pitch = 0.0f, eased_yaw = 0.0f;
++    static std::uint64_t last = 0;
++    const std::uint64_t now = frame_count();
++    if (now - last > 10) eased_pitch = eased_yaw = 0.0f;   // a new look: no turn carried over
++    last = now;
++    if (g_first_ease.load(std::memory_order_relaxed)) {
++        const float k = at_step_rate(0.55f);
++        eased_pitch += (pitch - eased_pitch) * k, eased_yaw += (yaw - eased_yaw) * k;
++        if (pitch == 0.0f && std::fabs(eased_pitch) < 1e-4f) eased_pitch = 0.0f;
++        if (yaw == 0.0f && std::fabs(eased_yaw) < 1e-4f) eased_yaw = 0.0f;
++    } else {
++        eased_pitch = pitch, eased_yaw = yaw;
++    }
++    double right = 0.0, up = 0.0;
++    {
++        std::lock_guard lock(g_first_look_mutex);
++        right = g_first_right, up = g_first_up;
++        g_first_right = g_first_up = 0.0;
++    }
++    static const bool log = std::getenv("PS2_FIRST_LOOK_LOG") != nullptr;
++    if (log && (pitch != 0.0f || yaw != 0.0f || right != 0.0 || up != 0.0))
++        std::fprintf(stderr, "[first-look] frame %llu: game pitch %.5f yaw %.5f, mouse right %.5f up %.5f\n", static_cast<unsigned long long>(now), pitch, yaw, right, up);
++    st32(sp + 0xB0u, float_word(eased_pitch + static_cast<float>(kFirstPitchSign * up)));
++    st32(sp + 0xB4u, float_word(eased_yaw + static_cast<float>(kFirstYawSign * right)));
++}
++struct FirstLookSetup {
++    FirstLookSetup() {
++        const char *v = std::getenv("PS2_FIRST_LOOK");
++        if (!v || !*v) v = "CD,17694C,48F4E0,3EC";   // Raw Danger (US): a build that has the call but was started without the launcher
++        unsigned long n = 0, at = 0, p = 0, m = 0;
++        if (std::sscanf(v, "%lx,%lx,%lx,%lx", &n, &at, &p, &m) != 4 || n >= kHostCalls) return;
++        g_first_look = {true, static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(p), static_cast<std::uint32_t>(m)};
++        register_host_call(g_first_look.call, &first_look_call);
++    }
++};
++FirstLookSetup g_first_look_setup;
++}  // namespace
++bool first_look_available() {
++    return g_first_look.set && ld32(g_first_look.at) == (0x0C000000u | (((kHostCallBase + 4u * g_first_look.call) >> 2) & 0x03FFFFFFu));
++}
++bool first_look_active() {
++    if (!first_look_available()) return false;
++    const std::uint32_t cam = ld32(g_first_look.pointer);
++    return cam >= 0x100000u && cam < 0x2000000u && ld32(cam + g_first_look.mode) == 1u;
++}
++void add_first_look(double right, double up) {
++    std::lock_guard lock(g_first_look_mutex);
++    g_first_right = std::clamp(g_first_right + right, -1.5, 1.5);
++    g_first_up = std::clamp(g_first_up + up, -1.0, 1.0);
++}
++void set_first_look_ease(bool on) { g_first_ease = on; }
++
+ // rawdanger-recomp: the follow camera everywhere. Raw Danger keeps one camera block per camera mode (0x5FD7D0 + mode * 0x490, the
+ // active one's address at POINTER, its mode at +MODE) and switches between them in one function (SETMODE, 0x17F610: a0 the mode,
+ // f12 the blend); the places that show the scene from a fixed spot use mode 10, set from the map's data, and so do the cutscenes'
+@@ -1795,6 +1871,9 @@ struct HeroBones {
+     float gaze = 0.0f, gaze_at[3] = {};                     // glancing at someone near (weight, eased; their head)
+     float idle_for = 0.0f;                                  // seconds standing
+     float drift_phase[2] = {0.0f, 1.7f};                    // the head's small wandering standing still
++    // v0.10.24: the body's soft parts follow the steps: the upper body gives a little with each footfall and landing (a spring
++    // pushed by the hips' up and down change of speed); the hands: a tremor when cold, hurt or out of breath, the fingers' fidget
++    float vy = 0.0f, bounce = 0.0f, bounce_spd = 0.0f, finger_phase = 0.0f, tremor_phase = 0.0f;
+ };
+ HeroBones g_hb;
+ std::atomic<float> g_anim_gain{[] { const char *v = std::getenv("PS2_ANIM_GAIN"); return v && *v ? static_cast<float>(std::atof(v)) : 1.0f; }()};   // debug (Settings > Debug): the layers made bigger to see them
+@@ -1928,6 +2007,19 @@ void anim_step() {
+             }
+         }
+     }
++    if (fresh) {
++        // v0.10.24: the hips' up and down (y down): a footfall or a landing pushes the upper body's spring
++        float vy = (hips[1] - g_hb.hips_prev[1]) / dt;
++        if (!std::isfinite(vy) || std::fabs(vy) > 15.0f) vy = 0.0f;
++        const float before = g_hb.vy;
++        g_hb.vy += (vy - g_hb.vy) * std::min(1.0f, dt * 10.0f);
++        const float ay = (g_hb.vy - before) / dt;
++        const float force = (std::clamp(0.0035f * ay, -0.05f, 0.05f) - g_hb.bounce) * 70.0f - g_hb.bounce_spd * 8.0f;
++        g_hb.bounce_spd += force * dt;
++        g_hb.bounce = std::clamp(g_hb.bounce + g_hb.bounce_spd * dt, -0.06f, 0.06f);
++    }
++    g_hb.finger_phase = std::fmod(g_hb.finger_phase + dt * 0.9f, 6.28318531f);
++    g_hb.tremor_phase = std::fmod(g_hb.tremor_phase + dt * 6.28318531f * 9.0f, 6.28318531f);
+     std::copy(hips, hips + 3, g_hb.hips_prev);
+     g_hb.yaw_prev = yaw;
+     if (!std::isfinite(speed) || speed > 20.0f) speed = 0.0f;
+@@ -2047,7 +2139,7 @@ void anim_layers(int i, std::uint32_t bone) {
+     } else if (i == 6) {   // the chest: breathing, the hunch, the shiver
+         const float breath = breath_now() * 0.018f;
+         const float shiver = g_hb.cold * 0.012f;
+-        body_turn(bone, (breath + 0.06f * g_hb.wet + 0.04f * g_hb.cold + 0.06f * g_hb.hurt) * g, shiver * g * std::sin(g_hb.shiver_phase * 1.7f),
++        body_turn(bone, (breath + g_hb.bounce + 0.06f * g_hb.wet + 0.04f * g_hb.cold + 0.06f * g_hb.hurt) * g, shiver * g * std::sin(g_hb.shiver_phase * 1.7f),
+                   shiver * g * std::sin(g_hb.shiver_phase));
+     } else if (i == 16 || i == 23) {   // the collarbones: the shoulders rise with each breath, and are drawn up when cold
+         float a[3], b[3];
+@@ -2056,6 +2148,27 @@ void anim_layers(int i, std::uint32_t bone) {
+         const float up[3] = {0.0f, -1.0f, 0.0f};   // (y down)
+         const float lift = (0.035f * std::max(0.0f, breath_now()) * (0.3f + g_hb.exertion) + 0.06f * g_hb.cold) * g;
+         turn_toward(bone, g_hb.forward, to, up, lift);
++    } else if (i == 19 || i == 26) {   // v0.10.24, the wrists: a fine tremor when cold, hurt or out of breath (about 9 a second)
++        const float amount = (0.02f * g_hb.cold + 0.012f * g_hb.hurt + 0.006f * g_hb.exertion) * g;
++        if (amount > 1e-4f) {
++            float axis[3] = {word_float(ld32(bone + 0x10)), word_float(ld32(bone + 0x14)), word_float(ld32(bone + 0x18))};
++            const float l = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
++            if (l > 0.5f && std::isfinite(l)) {
++                for (float &a : axis) a /= l;
++                rotate_rows(bone, axis, amount * std::sin(g_hb.tremor_phase + (i == 26 ? 1.3f : 0.0f)));
++            }
++        }
++    } else if (i == 20 || i == 27) {   // v0.10.24, the fingers: a slow fidget standing (a few degrees, each hand its own time)
++        const float amount = 0.07f * g_hb.idle * (1.0f - 0.7f * g_hb.cold) * g;
++        if (amount > 1e-4f) {
++            float axis[3] = {word_float(ld32(bone + 0x10)), word_float(ld32(bone + 0x14)), word_float(ld32(bone + 0x18))};
++            const float l = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
++            if (l > 0.5f && std::isfinite(l)) {
++                for (float &a : axis) a /= l;
++                const float t = g_hb.finger_phase + (i == 27 ? 2.1f : 0.0f);
++                rotate_rows(bone, axis, amount * (0.6f * std::sin(t) + 0.4f * std::sin(t * 2.3f + 0.7f)));
++            }
++        }
+     }
+ }
+ // rawdanger-recomp v0.10.22: Body language for every character near the player, the other heroes included when they are the player.
+@@ -2188,6 +2301,9 @@ struct Other {
+     float right[3] = {1, 0, 0}, forward[3] = {0, 0, -1};
+     float breath = 0.0f, shift = 0.0f, idle = 1.0f, gaze = 0.0f, yaw_prev = 0.0f, yaw_rate = 0.0f;
+     float ang[12][4][2] = {}, spd[12][4][2] = {};   // the chains' joints (up to 4 each): two angles, a spring each
++    // v0.10.24: as the hero: out of breath, hurt and cold (their own health and temperature), the shiver, the upper body giving with
++    // each footfall, the arms a little behind a turn
++    float exertion = 0.0f, hurt = 0.0f, cold = 0.0f, shiver = 0.0f, vy = 0.0f, bounce = 0.0f, bounce_spd = 0.0f, arm = 0.0f, arm_spd = 0.0f;
+     bool fresh = false;
+     std::uint64_t seen = 0;
+ };
+@@ -2257,11 +2373,33 @@ void others_step(float dt, const float player[3]) {
+             while (dy < -3.14159265f) dy += 6.28318531f;
+             o.yaw_rate += (std::clamp(dy / dt, -8.0f, 8.0f) - o.yaw_rate) * std::min(1.0f, dt * 6.0f);
+         }
++        if (o.fresh) {
++            float vy = (hips[1] - o.hips_prev[1]) / dt;
++            if (!std::isfinite(vy) || std::fabs(vy) > 15.0f) vy = 0.0f;
++            const float before = o.vy;
++            o.vy += (vy - o.vy) * std::min(1.0f, dt * 10.0f);
++            const float ay = (o.vy - before) / dt;
++            o.bounce_spd += ((std::clamp(0.0035f * ay, -0.05f, 0.05f) - o.bounce) * 70.0f - o.bounce_spd * 8.0f) * dt;
++            o.bounce = std::clamp(o.bounce + o.bounce_spd * dt, -0.06f, 0.06f);
++            o.arm_spd += ((std::clamp(-0.06f * o.yaw_rate, -0.25f, 0.25f) - o.arm) * 30.0f - o.arm_spd * 6.0f) * dt;
++            o.arm = std::clamp(o.arm + o.arm_spd * dt, -0.3f, 0.3f);
++        }
++        if (speed > 2.5f) o.exertion = std::min(1.0f, o.exertion + dt * 0.12f * std::min(speed / 4.0f, 1.5f));
++        else o.exertion = std::max(0.0f, o.exertion - dt / 12.0f);
++        {
++            const std::int32_t hp = static_cast<std::int32_t>(ld32(ch + 0x368)), most = static_cast<std::int32_t>(ld32(ch + 0x36C));
++            const float want = most > 0 && most < 1000000 && hp >= 0 && hp <= most ? std::clamp((0.5f - static_cast<float>(hp) / static_cast<float>(most)) / 0.4f, 0.0f, 1.0f) : 0.0f;
++            o.hurt += (want - o.hurt) * std::min(1.0f, dt * 0.7f);
++            const std::int32_t temp = static_cast<std::int32_t>(ld32(ch + 0x370));   // (0 where the game keeps none: warm)
++            const float cold = temp > 1000 && temp <= 30000 ? std::clamp((24000.0f - static_cast<float>(temp)) / 10000.0f, 0.0f, 1.0f) : 0.0f;
++            o.cold += (cold - o.cold) * std::min(1.0f, dt * 0.5f);
++        }
++        o.shiver = std::fmod(o.shiver + dt * 6.28318531f * 7.0f, 6.28318531f);
+         std::copy(hips, hips + 3, o.hips_prev);
+         o.yaw_prev = yaw;
+         o.seen = now;
+         o.idle += ((speed < 0.3f ? 1.0f : 0.0f) - o.idle) * std::min(1.0f, dt * 3.0f);
+-        o.breath = std::fmod(o.breath + dt * 6.28318531f / 4.0f, 6.28318531f);
++        o.breath = std::fmod(o.breath + dt * 6.28318531f / std::max(1.3f, 4.0f - 2.2f * o.exertion - 0.8f * o.hurt - 1.2f * o.cold), 6.28318531f);
+         o.shift = std::fmod(o.shift + dt * 6.28318531f / 8.0f, 6.28318531f);
+         // a glance at the player: close (2.5 m), in front, standing
+         {
+@@ -2293,7 +2431,7 @@ void others_step(float dt, const float player[3]) {
+                 g_other_bone[o.bones[r.chains[c][j]]] = (static_cast<std::uint32_t>(next.size()) << 8) | static_cast<std::uint32_t>(r.chains[c][j]);
+             }
+         }
+-        for (int part : {r.spine, r.chest, r.head})
++        for (int part : {r.spine, r.chest, r.head, r.arm_l, r.arm_r})
+             if (part >= 0) g_other_bone[o.bones[part]] = (static_cast<std::uint32_t>(next.size()) << 8) | static_cast<std::uint32_t>(part);
+         next.push_back(o);
+     }
+@@ -2311,11 +2449,16 @@ void other_layers(std::uint32_t bone, std::uint32_t where) {
+     const float g = g_anim_gain.load(std::memory_order_relaxed);
+     if (i == r.chest) {
+         // (a model with no spine bone between the hips and the chest takes the weight shift here as well)
+-        body_turn_axes(bone, o.right, o.forward, std::sin(o.breath) * 0.014f * (0.4f + 0.6f * o.idle) * g,
+-                       r.spine < 0 ? std::sin(o.shift) * 0.02f * o.idle * g : 0.0f, 0.0f);
++        const float shiver = 0.01f * o.cold * g;
++        body_turn_axes(bone, o.right, o.forward,
++                       (std::sin(o.breath) * (0.014f + 0.02f * o.exertion) * (0.4f + 0.6f * o.idle) + o.bounce + 0.05f * o.hurt + 0.03f * o.cold) * g,
++                       (r.spine < 0 ? std::sin(o.shift) * 0.02f * o.idle * g : 0.0f) + shiver * std::sin(o.shiver), shiver * std::sin(o.shiver * 1.7f));
++    } else if (i == r.arm_l || i == r.arm_r) {   // v0.10.24: the arms a little behind a turn
++        if (std::fabs(o.arm) > 1e-4f) body_turn_axes(bone, o.right, o.forward, 0.0f, 0.0f, o.arm * g);
+     } else if (i == r.spine) {
+         body_turn_axes(bone, o.right, o.forward, 0.0f, std::sin(o.shift) * 0.02f * o.idle * g, 0.0f);
+     } else if (i == r.head) {
++        if (o.hurt > 0.01f) body_turn_axes(bone, o.right, o.forward, 0.1f * o.hurt * g, 0.0f, 0.0f);   // v0.10.24: hurt, the head a little down
+         if (o.gaze > 0.01f) {
+             float pl[3];
+             bone_place(4, pl);   // (the player's hips)
+@@ -2457,7 +2600,7 @@ void head_follow_call(Cpu &c) {
+     call(c, g_head.fn, 1);
+     c.r[31].sd[0] = static_cast<std::int32_t>(back);
+     if (lively && idx == 4) anim_step();
+-    if (lively && !hero_hair_layer(idx, bone) && (idx == 5 || idx == 6 || idx == 16 || idx == 23 || (idx >= 30 && idx < 48))) anim_layers(idx, bone);
++    if (lively && !hero_hair_layer(idx, bone) && (idx == 5 || idx == 6 || idx == 16 || idx == 23 || idx == 19 || idx == 20 || idx == 26 || idx == 27 || (idx >= 30 && idx < 48))) anim_layers(idx, bone);
+     if (idx < 0 && bone && !g_other_bone.empty() && anim_live()) {   // v0.10.22: another character's bone
+         const auto it = g_other_bone.find(bone);
+         if (it != g_other_bone.end()) other_layers(bone, it->second);

@@ -125,6 +125,14 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.24: the first-person look
+
+- `PS2_FIRST_LOOK_LOG=1`: each first-person step that turns, `[first-look] frame N: game pitch P yaw Y, mouse right R up U` (the
+  game's own step from the stick, in radians, and the mouse's turn added). `PS2_FIRST_LOOK="CALL,AT,POINTER,MODE"` (hex) is set by
+  the launcher ("CD,17694C,48F4E0,3EC").
+- Settings > Debug > the body layers x4 shows this version's new layers too: the hands' tremor and the fingers, every character's
+  footfall bounce and arms behind a turn.
+
 ## v0.10.23: the body layers after a scene load, the film's switch
 
 - `PS2_BODY_COLD_TEST=1` (tests): every character's bones are put at one place before the first build after a state load, as a

@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.23";
+        public const string Version = "0.10.24";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 
@@ -621,6 +621,7 @@ namespace RawDangerLauncher
                     // v0.10.15: the voiced lines' subtitles in Japanese (pnach [Japanese subtitles]; keys.ini subtitles, English): host call 204 at 0x1D2A0C hands the
                     // text box the English line as spaces (16 places of 256 bytes at 0xFF000, memory the game leaves alone) and the engine draws the Japanese line;
                     // the windows' list at 0x629720. The text: subtitles_jp.bin, made with the Enhanced Edition from the US and the Japanese discs (tools\rd_subtitles.py)
+                    psi.EnvironmentVariables["PS2_FIRST_LOOK"] = "CD,17694C,48F4E0,3EC";   // v0.10.24: the first-person look (pnach [First-person look]): host call 205 at 0x17694C eases the pad's turn and adds the mouse's (the active camera block's pointer, its mode word)
                     psi.EnvironmentVariables["PS2_SUBTITLES_CALL"] = "CC,1D2A0C,197C30,629720,FF000";
                     foreach (string subsGame in new string[] { name, Enhanced.Name })
                     {

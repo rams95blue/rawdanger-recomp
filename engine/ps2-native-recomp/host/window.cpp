@@ -1526,6 +1526,14 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
             // the turn straight into the camera when the build has the code for it (the stick's way round: right on the stick, 255,
             // makes the game's turn smaller), else as a push of the stick
             static double first_x = 0, first_y = 0;
+            if (ps2::first_look_active()) {
+                // v0.10.24: the build has the first-person look's call: the mouse's turn goes straight into the view, as far as the
+                // mouse moved (the follow camera's scale), no stick push in between (dx and dy are the stick's way round: right is -dx,
+                // up is +dy)
+                ps2::add_first_look(-dx * 0.0022 * speed, dy * 0.0022 * speed);
+                first_x = first_y = 0;
+                return;
+            }
             if (g_look_first.set && ps2::ld32(g_look_first.word) == g_look_first.value) {
                 // right on the left stick turns the view right, up looks up: the mouse the same way (dx and dy are the stick's way
                 // round already, so their sign flips)

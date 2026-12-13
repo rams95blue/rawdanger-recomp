@@ -202,6 +202,11 @@
   with the one before on the writer thread, held back by memory (768 MB) rather than count. `ps2::smaa_quality()`.
   Settings: "smooth edges" says when the picture is bigger than the window (its reduction already smooths; the edge blend is
   not run then).
+- **0066-rd-first-look-body-lens** (rawdanger-recomp v0.10.24): **system.cpp**: host call 205 (PS2_FIRST_LOOK, pnach [First-person
+  look] at 0x17694C) eases the first-person step's pitch and yaw and adds the mouse's turn (first_look_available / active,
+  add_first_look); the hero's footfall bounce, wrist tremor and finger fidget; every character's exertion, hurt, cold, shiver,
+  footfall bounce and arm lag. **window.cpp**: the mouse straight into the first-person view when the build has the call.
+  **blit.wgsl**: the lens drops out of focus (the view through them softened), a colour fringe at the rim, a softer edge.
 - **0065-rd-body-layers-after-load-threads** (rawdanger-recomp v0.10.23): **system.cpp**: player_has_hero_layout reads the bones'
   parents (v0.10.22 read places and kept a wrong answer made before the first build: every layer off after a load);
   model_roles waits for built bones, reads again a model that found no head, keys its cache by the first bone too, takes the

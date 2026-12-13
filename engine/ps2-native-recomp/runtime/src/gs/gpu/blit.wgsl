@@ -414,16 +414,31 @@ fn drops_over(uv: vec2<f32>, picture: vec3<f32>, on_ui: bool) -> vec3<f32> {
         let h = sqrt(max(0.0, 1.0 - dist * dist));   // the bead's height: a dome
         // the view through it: a small upside-down picture of what is around it (a bead is a tiny lens), squeezed at its edge
         let through = d.xy - normal * vec2<f32>(r / aspect, r) * 2.2 * (1.0 - 0.45 * dist * dist);
-        var view = scene(clamp(through, vec2<f32>(0.0), vec2<f32>(1.0)));
+        // v0.10.24: a drop on the lens is out of focus (the camera focuses on the scene), and so is what it shows: the view through
+        // it is spread over a fifth of the drop's size (five reads); toward its rim the colours part a little (water bends blue
+        // more than red), so the edge reads as glass-like rather than as a cut-out
+        let blur = vec2<f32>(r / aspect, r) * 0.2;
+        let at = clamp(through, vec2<f32>(0.0), vec2<f32>(1.0));
+        var view = (scene(at) * 2.0 +
+                    scene(clamp(at + vec2<f32>(blur.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0))) +
+                    scene(clamp(at - vec2<f32>(blur.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0))) +
+                    scene(clamp(at + vec2<f32>(0.0, blur.y), vec2<f32>(0.0), vec2<f32>(1.0))) +
+                    scene(clamp(at - vec2<f32>(0.0, blur.y), vec2<f32>(0.0), vec2<f32>(1.0)))) / 6.0;
+        let fringe = smoothstep(0.55, 0.95, dist) * 0.5;
+        if (fringe > 0.01) {
+            let shift = normal * vec2<f32>(r / aspect, r) * 0.12 * fringe;
+            view.r = mix(view.r, scene(clamp(at - shift, vec2<f32>(0.0), vec2<f32>(1.0))).r, fringe);
+            view.b = mix(view.b, scene(clamp(at + shift, vec2<f32>(0.0), vec2<f32>(1.0))).b, fringe);
+        }
         view = view * (1.05 + 0.08 * h) + vec3<f32>(0.02);
         // the edge: a little darker where the light leaves the water sideways, a light crescent at its bottom
         let edge = smoothstep(0.72, 0.97, dist);
         view = view * (1.0 - 0.3 * edge * (1.0 - 0.6 * max(normal.y, 0.0)));
         view = view + vec3<f32>(edge * max(normal.y, 0.0) * max(normal.y, 0.0) * 0.12);
         // one small highlight up and left, from the sky
-        let spec = pow(max(dot(normalize(vec3<f32>(normal, h)), normalize(vec3<f32>(-0.45, -0.6, 0.66))), 0.0), 40.0);
-        view = view + vec3<f32>(spec * 0.45);
-        let alpha = d.w * (1.0 - smoothstep(0.82, 1.0, dist));
+        let spec = pow(max(dot(normalize(vec3<f32>(normal, h)), normalize(vec3<f32>(-0.45, -0.6, 0.66))), 0.0), 24.0);   // (v0.10.24: broader, softer)
+        view = view + vec3<f32>(spec * 0.32);
+        let alpha = d.w * (1.0 - smoothstep(0.74, 1.0, dist));   // (v0.10.24: a softer edge, out of focus as the rest)
         c = mix(c, view, alpha);
     }
     return c;

@@ -64,3 +64,10 @@
 0x00212BC0	fmv_player	plays a movie, waits for its end (0x212DC8)
 0x003CC754	documents_table	the documents' text pointers, one entry every 0x20 bytes (EU 0x3CC6D4)
 0x0043F170	pad_mask_table	the game's button mask table (0-15 DualShock2 bits)
+0x00176860	camera_first_person	mode 1's step: the LEFT stick (pad_axis 3 and 2) into this step's pitch and yaw (sp+0xB0 / sp+0xB4, +0x2C degrees a step), pitch stopped at +0x30 / +0x34, the view direction (+0x1B0) turned, yaw to +0xE4 and the player's facing (+0x94)
+0x0017694C	camera_first_person_call	[First-person look] calls the engine here (v0.10.24)
+0x0032A990	matrix_axis_angle	a0 the matrix out, a1 the axis (a vector), f12 the angle
+0x002C4628	atan2f	f12 x, f13 y (the first-person yaw from +0x1B0 / +0x1B8)
+0x0024B060	opmovie_setup	OPMOVIE (scene 9): starts the film (jal 0x213050 at 0x24B07C), its step 0x24B020 waits for the end or Start, then 0x24AFF0 (-> TITLE)
+0x00007F0C	skip_movie_switch	word: [Skip opening movie] (0 skips; 0x7F08 is [Free camera tilt]'s)
+0x005FDC60	camera_block_first	the first-person camera block (mode 1): +0xC0 the view direction, +0xD0 the eye, +0xE0 / +0xE4 pitch and yaw, +0x3DC the yaw at the switch
