@@ -11,7 +11,13 @@ echo  is untested and no voice pack is published. It can run for hours. Close th
 echo.
 choice /M "Run it anyway"
 if errorlevel 2 goto end
-"%~dp0.venv\Scripts\python.exe" "%~dp0dub.py" text %*
+echo.
+echo  Takes per line: 1 is the fastest (about half the time of 2: the one take is kept, a take that runs on is
+echo  still made again); 2 keeps the better of two; 3 the best of three. Lines already made are not made again.
+choice /C 123 /N /M "Takes per line [1, 2 or 3]: "
+set TAKES=%errorlevel%
+echo  %TAKES% take(s) per line.
+"%~dp0.venv\Scripts\python.exe" "%~dp0dub.py" text --takes %TAKES% %*
 if errorlevel 1 goto end
 "%~dp0.venv\Scripts\python.exe" "%~dp0dub.py" pack
 :end

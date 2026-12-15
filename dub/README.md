@@ -80,7 +80,8 @@ NPCs' talk. `UNVOICED_LINES.bat` (`dub.py text`) makes them in English and Japan
   Japanese program's names table, `names_jp.csv`; `dub.ini [names_ja]` can give readings, e.g. `PIF,1 = かずや`).
 - **The voice**: that speaker's own recorded lines in the same language. Two takes, the one whose length fits that speaker's
   pace kept; a take that runs on is made again. `dub\final_text\en|ja\KEY.wav`, `done.csv` lists what was kept.
-- It resumes: stop it any time, run it again. `UNVOICED_LINES.bat --lang en` (or `ja`) for one language, `--only M1_01_00` for one map.
+- It asks how many takes a line gets: **1** is the fastest (about half the time), 2 keeps the better of two, 3 the best of
+  three. It resumes: stop it any time, run it again. `UNVOICED_LINES.bat --lang en` (or `ja`) for one language, `--only M1_01_00` for one map.
 - At the end, `dub\dub_pack.zip`: `final\` (the picked silent lines) and `final_text\`. Put it on the project's GitHub release
   **dub-pack** as `dub_pack.zip`; the launcher's **Voice pack (AI dub)** button downloads it into `dub\`.
 
