@@ -166,9 +166,13 @@ def cmd_speakers(a):
 
     # who says each line: the game's message structures name the speaker (the audit's speaker column, a character's number)
     said_by = collections.defaultdict(list)
+    speaker_name = {}
     for n, r in lines.items():
-        for who in (r.get("speaker") or "").split():
+        for k, who in enumerate((r.get("speaker") or "").split()):
             said_by[who].append(n)
+            names_here = (r.get("speaker_name") or "").split(";")
+            if k < len(names_here) and names_here[k].strip():
+                speaker_name.setdefault(who, names_here[k].strip())
 
     out_refs = os.path.join(DATA, "references.csv")
     with open(out_refs, "w", newline="", encoding="utf-8-sig") as f:
@@ -184,21 +188,41 @@ def cmd_speakers(a):
             near = []
             if f"jp/{name}" in known:
                 v = known[f"jp/{name}"]
-                near = sorted(((float(known["jp/" + n] @ v), n) for n in jp_names if n != name and english_ok(n)), reverse=True)
-                # the structure's speaker is sometimes the one the scene is about: its Japanese voice says if it is the one talking
-                theirs = [known["jp/" + n] for n in said_by.get(who[0], []) if n != name and f"jp/{n}" in known] if who else []
-                if cand and theirs and near:
+                near = sorted(((float(known["jp/" + n] @ v), n) for n in jp_names if n != name), reverse=True)[:40]
+            # the structure's speaker is sometimes the one spoken to (Mr. Savage's lines to Paige carry Paige's number, Amber's
+            # line about the detective his): where the line has words and lasts 2 seconds or more, its Japanese voice decides.
+            # A name called, a breath, a cry: too little voice to tell, the game's speaker stands.
+            english = t.get("english") or lines.get(name, {}).get("english", "")
+            words = len(re.findall(r"[A-Za-z]{2,}", re.sub(r"\(.*?\)|\[[^\]]*\]", "", english)))
+            if not english:
+                words = len(re.sub(r"[\s…・。、！？!?.]+|\[[^\]]*\]", "", t.get("japanese") or "")) // 3
+            long_enough = float(t.get("seconds_of_the_other_language") or 0) >= 2.0 and words >= 2
+            vote = None
+            if near:
+                tally = collections.defaultdict(float)
+                for sim, n in near[:15]:
+                    for w2 in (lines[n].get("speaker") or "").split()[:1]:
+                        if sim >= 0.35:
+                            tally[w2] += sim
+                if tally:
+                    vote = max(tally, key=tally.get)
+            if who and near and long_enough:
+                theirs = [known["jp/" + n] for n in said_by.get(who[0], []) if n != name and f"jp/{n}" in known]
+                if theirs:
                     centre = np.mean(theirs, axis=0)
-                    mine = float(v @ (centre / (np.linalg.norm(centre) or 1)))
+                    mine = float(known[f"jp/{name}"] @ (centre / (np.linalg.norm(centre) or 1)))
                     nearest = float(np.mean([sim for sim, _ in near[:5]]))
-                    if mine < nearest - 0.15:
+                    if mine < nearest - 0.15 and vote and vote != who[0]:
                         cand = []
-                        how = f"nearest Japanese voices (the game names {label or who[0]}, whose voice it is not: {mine:.2f} against {nearest:.2f})"
-            # 2. no speaker (or not this voice): the lines whose Japanese voice is nearest the target's, recorded in English
+                        how = f"{vote} {speaker_name.get(vote, '')} (by voice; the game names {label or who[0]}: {mine:.2f} against {nearest:.2f})"
+                        cand = [n for n in said_by.get(vote, []) if n != name and english_ok(n)]
+            # 2. no speaker named: the speaker most of the nearest Japanese voices belong to, then those lines themselves
+            if not cand and not who and vote:
+                cand = [n for n in said_by.get(vote, []) if n != name and english_ok(n)]
+                how = f"{vote} {speaker_name.get(vote, '')} (by voice; the game names no speaker)"
             if not cand and near:
-                cand = [n for sim, n in near[:12] if sim >= 0.55]
-                if not how.startswith("nearest"):
-                    how = "nearest Japanese voices"
+                cand = [n for sim, n in near if sim >= 0.35 and english_ok(n)][:12]
+                how = (how + "; " if how else "") + "nearest Japanese voices"
             if not cand:
                 why = "(no Japanese recording to tell who says it: pick references by hand)" if f"jp/{name}" not in known else "(no English line of this voice: pick references by hand)"
                 w.writerow([name, how, 0, "", "", "", why])
