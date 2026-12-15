@@ -17,6 +17,11 @@ import configparser
 import collections
 import csv
 import os
+import warnings
+
+# known and harmless: speechbrain's note on symlinks on Windows (it copies instead), transformers' pad_token note once a take
+warnings.filterwarnings("ignore", message=".*symlinks on Windows.*")
+os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 import re
 import shutil
 import subprocess
@@ -115,7 +120,7 @@ def cmd_speakers(a):
     targets = rows(os.path.join(DATA, "dub_targets.csv"))
     device = "cuda" if torch.cuda.is_available() else "cpu"
     enc = EncoderClassifier.from_hparams(source="speechbrain/spkrec-ecapa-voxceleb", savedir=os.path.join(HERE, "models", "ecapa"),
-                                         run_opts={"device": device})
+                                         run_opts={"device": "cuda:0" if device == "cuda" else device})
     cache = os.path.join(DATA, "voices.npz")
     known = dict(np.load(cache, allow_pickle=True)) if os.path.exists(cache) else {}
 

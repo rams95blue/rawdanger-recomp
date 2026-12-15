@@ -56,3 +56,11 @@ A neutral call ("Hey...!") fits everyone; a name in `dub.ini` fits one hero.
 
 - Speech models can mispronounce or add sounds: listen to each take before picking it.
 - The voices belong to the game's actors. Keep the dub for your own game: share the tool, not the audio or a trained voice.
+
+## Messages that are not errors
+
+- `SoX could not be found!` (and Windows saying `sox` is not a command): qwen-tts looks for the SoX program at start; it is
+  not used for cloning. The takes are made without it.
+- `flash-attn is not installed`: an optional speed-up that does not install easily on Windows; the plain PyTorch path is used.
+- `Japanese voices: N groups`: the voice groups written to `speakers.csv`; the references come from each line's speaker
+  (`references.csv` says how each was chosen).
