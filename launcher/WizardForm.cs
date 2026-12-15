@@ -1361,6 +1361,7 @@ namespace RawDangerLauncher
                 s.AppendLine("Write-Output '== launcher: making the Enhanced Edition disc (US disc + Japanese voices + the European corrections)'");
                 s.AppendLine("& python -I " + Ps(Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_hybrid.py")) + " --us " + Ps(d.ImagePath) + " --jp " + Ps(jp.ImagePath)
                              + (eu != null ? " --eu " + Ps(eu.ImagePath) + (settings.Steps != "20" ? " --steps " + settings.Steps : "") : "")
+                             + (Enhanced.DubStamp() != "0 0" ? " --dub " + Ps(Enhanced.DubFolder()) : "")
                              + " --out " + Ps(job.Image) + " --version " + Ps(Program.Version) + " 2>&1 | ForEach-Object { \"$_\" }");
                 s.AppendLine("if ($LASTEXITCODE) { exit $LASTEXITCODE }");
                 side = true;

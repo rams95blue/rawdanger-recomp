@@ -1,0 +1,55 @@
+# The AI dub: voices for the lines the English release left silent
+
+The US disc has **30 voice lines that are silence** (1- or 2-second placeholders) where the Japanese disc has a real
+recording: a nurse, a guest, the restroom gag, and most often someone calling the hero's name. `tools/rd_voice_audit.py`
+found them (docs/VOICE_SWAP.md). This folder clones the English voice of each line's character from the game's own
+recordings and builds the result into the Enhanced Edition, in place of the silence.
+
+Everything runs on your computer, from your own discs; nothing of the discs or of the voices is in this project.
+
+## What you need
+
+- An NVIDIA graphics card with 8 GB or more (an RTX 3060 12 GB is fine). Without one it works on the processor, very slowly.
+- About 10 GB of disc space (Python, PyTorch, the models) and 2 GB for the exported voices.
+- The US and the Japanese disc images (the ones the launcher uses).
+
+## Steps
+
+1. **SETUP.bat** (once): installs [uv](https://docs.astral.sh/uv/) for your user, Python 3.12 in `dub\.venv`, PyTorch for
+   the graphics card, [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) (Apache 2.0) and a speaker encoder, and downloads
+   the models into `dub\models`. Nothing goes outside this folder but uv.
+2. Put the two disc images' paths in **dub\dub.ini** (it is made the first time `dub.py` runs): `[discs] us = ...`, `jp = ...`.
+   Optionally the names said for the name tags (`[names]`); left empty, a line that is only a name becomes a neutral call.
+3. **DUB.bat**, which runs, in order:
+   - `dub.py export`: every recorded line of both discs as a WAV in `dub\data\us` and `dub\data\jp`, with `lines.csv` (the
+     texts, the lengths) and `dub_targets.csv` (the lines to dub).
+   - `dub.py speakers`: who says what. Every line's voice is turned into a voice print; the Japanese lines are grouped by
+     voice. A silent English line is recorded in Japanese, so its Japanese voice says which character speaks it, and that
+     character's other lines that ARE recorded in English are the references to clone from (the English actor).
+     `dub\data\references.csv` lists them; `speakers.csv` is every line with its voice group (a database of the cast).
+   - `dub.py generate`: 4 takes of each line (`dub\takes\NAME\take1.wav` ...), as loud as the character's other lines, with
+     `original_jp.wav` (the Japanese performance, for the tone and the length) and `text.txt` (what was said, from which
+     references).
+4. Listen, and pick the best take of each line: `dub\.venv\Scripts\python dub\dub.py pick NAME 2` (or copy the WAV to
+   `dub\final\NAME.wav` yourself; any 16-bit WAV works, a recording of your own as well).
+5. In the launcher, build the Enhanced Edition again: it sees the new lines in `dub\final` and puts them in the English
+   voices (tools/rd_hybrid.py --dub). With Japanese voices on, nothing changes (those lines were never silent there).
+
+`dub.py status` says which lines are done. `dub.py generate --only NAME ...` makes takes again for some lines only;
+`--takes 8` makes more. If a line's references are wrong (two characters with one Japanese actor), put other line names
+in `references.csv` by hand (`dub\data\lines.csv` has every line's text, `speakers.csv` its voice group) and generate again.
+
+## The lines
+
+| Count | What |
+|---|---|
+| 30 | English recording is silence, Japanese is real: dubbed by default |
+| 11 | Japanese-only lines of a scene the US release rewrote (area 4): `generate --optional`; heard only if that scene is ever restored |
+
+Name calls: the game plays one file for whichever hero you play, which is likely why the English release left them silent.
+A neutral call ("Hey...!") fits everyone; a name in `dub.ini` fits one hero.
+
+## Good to know
+
+- Speech models can mispronounce or add sounds: listen to each take before picking it.
+- The voices belong to the game's actors. Keep the dub for your own game: share the tool, not the audio or a trained voice.

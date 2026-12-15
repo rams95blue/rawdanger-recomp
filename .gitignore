@@ -12,3 +12,11 @@ __pycache__/
 /recomp/game/rd_patch_table.inc
 !/tools/options_art.bin
 !/tools/title_art.bin
+
+# the AI dub (dub/README.md): its environment, the models, the voices and takes made from the discs
+/dub/.venv/
+/dub/models/
+/dub/data/
+/dub/takes/
+/dub/final/
+/dub/dub.ini

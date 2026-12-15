@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""The AI dub of Raw Danger's silent lines (dub/README.md).
+
+  python dub/dub.py export     every recorded line of both discs as WAV + lines.csv + dub_targets.csv (dub/data)
+  python dub/dub.py speakers   who says what: the voices grouped, and for each line to dub, the English lines of the same
+                               character to clone from (dub/data/references.csv)
+  python dub/dub.py generate   the takes: dub/takes/<NAME>/take1.wav ... (and original_jp.wav to compare with)
+  python dub/dub.py pick NAME N     use take N of a line: copied to dub/final/<NAME>.wav
+  python dub/dub.py status     what is done
+  python dub/dub.py all        export, speakers, generate
+
+The launcher builds every dub/final/<NAME>.wav into the Enhanced Edition's English voices in place of the line's silent
+recording (tools/rd_hybrid.py --dub): rebuild the game after picking. Settings: dub/dub.ini (the discs, the model, takes).
+"""
+import argparse
+import configparser
+import csv
+import os
+import re
+import shutil
+import subprocess
+import sys
+import wave
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+DATA = os.path.join(HERE, "data")
+os.environ.setdefault("HF_HOME", os.path.join(HERE, "models"))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+
+DEFAULT_INI = """; the AI dub's settings (dub/README.md)
+[discs]
+; your disc images (the same the launcher uses)
+us =
+jp =
+
+[model]
+; Qwen/Qwen3-TTS-12Hz-1.7B-Base (better, about 6 GB of video memory) or Qwen/Qwen3-TTS-12Hz-0.6B-Base (lighter)
+tts = Qwen/Qwen3-TTS-12Hz-1.7B-Base
+takes = 4
+; higher: more varied takes (0.6 ... 1.0)
+temperature = 0.8
+
+[names]
+; what the name tags in the texts are said as. [PL] is the hero being played, [PIF,n] / [PIL,n] the first / last name of
+; character n. Left empty, a line that is only a name is said as a neutral call ("Hey...!"), and a name inside a line is left out.
+PL =
+PIF,1 =
+PIL,1 =
+PIF,2 =
+PIL,2 =
+"""
+
+
+def settings():
+    path = os.path.join(HERE, "dub.ini")
+    if not os.path.exists(path):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(DEFAULT_INI)
+    ini = configparser.ConfigParser(delimiters=("=",))
+    ini.optionxform = str
+    ini.read(path, encoding="utf-8")
+    return ini, path
+
+
+def rows(path):
+    with open(path, encoding="utf-8-sig") as f:
+        return list(csv.DictReader(f))
+
+
+# ---- export --------------------------------------------------------------------------------------------------------------
+
+def cmd_export(a):
+    ini, path = settings()
+    us, jp = ini.get("discs", "us", fallback="").strip('" '), ini.get("discs", "jp", fallback="").strip('" ')
+    for label, value in (("US", us), ("Japanese", jp)):
+        if not value or not os.path.exists(value):
+            sys.exit(f"the {label} disc image is not set: put its path in {path} ([discs] us = / jp =)")
+    subprocess.check_call([sys.executable, os.path.join(ROOT, "tools", "rd_voice_export.py"), "--us", us, "--jp", jp, "--out", DATA])
+
+
+# ---- speakers ------------------------------------------------------------------------------------------------------------
+
+def load_wav(path):
+    import numpy as np
+    with wave.open(path, "rb") as w:
+        x = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype("float32") / 32768.0
+        ch, rate = w.getnchannels(), w.getframerate()
+    if ch > 1:
+        x = x.reshape(-1, ch).mean(axis=1)
+    return x, rate
+
+
+def cmd_speakers(a):
+    """Each line's voice as a vector (ECAPA speaker encoder); the Japanese lines grouped by voice. A line to dub is silent in
+    English but recorded in Japanese: its Japanese voice says which character it is, and that character's other lines that
+    are recorded in English are the references to clone from (the English actor's voice)."""
+    import numpy as np
+    import torch
+    import torchaudio
+    from sklearn.cluster import AgglomerativeClustering
+    from speechbrain.inference.speaker import EncoderClassifier
+
+    lines = {r["name"]: r for r in rows(os.path.join(DATA, "lines.csv")) if r["name"]}
+    targets = rows(os.path.join(DATA, "dub_targets.csv"))
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    enc = EncoderClassifier.from_hparams(source="speechbrain/spkrec-ecapa-voxceleb", savedir=os.path.join(HERE, "models", "ecapa"),
+                                         run_opts={"device": device})
+    cache = os.path.join(DATA, "voices.npz")
+    known = dict(np.load(cache, allow_pickle=True)) if os.path.exists(cache) else {}
+
+    def usable(r, lang):
+        s, loud = float(r["seconds_" + lang] or 0), int(r["loudest_" + lang] or 0)
+        return s >= 0.8 and loud >= 330
+
+    todo = [(lang, n) for n, r in lines.items() for lang in ("us", "jp")
+            if r["recorded_" + lang] == "1" and usable(r, lang) and f"{lang}/{n}" not in known
+            and not n[:1].isdigit()]   # (003_..., 190_TV_ONSEI...: sound effects kept with the voices)
+    print(f"voices to read: {len(todo)} (already read: {len(known)})", flush=True)
+    for i, (lang, n) in enumerate(todo, 1):
+        x, rate = load_wav(os.path.join(DATA, lang, n + ".wav"))
+        t = torch.from_numpy(x).unsqueeze(0)
+        if rate != 16000:
+            t = torchaudio.functional.resample(t, rate, 16000)
+        with torch.no_grad():
+            e = enc.encode_batch(t.to(device)).squeeze().cpu().numpy()
+        if np.isfinite(e).all() and np.linalg.norm(e) > 1e-6:   # (a clip with no voice in it gives no print: left out)
+            known[f"{lang}/{n}"] = e / np.linalg.norm(e)
+        if i % 250 == 0 or i == len(todo):
+            print(f"  {i}/{len(todo)}", flush=True)
+            np.savez(cache, **known)
+
+    # the Japanese voices in groups: one group, one character (an actor with two roles can share one; the English side splits them)
+    jp_names = sorted(k[3:] for k in known if k.startswith("jp/"))
+    J = np.stack([known["jp/" + n] for n in jp_names])
+    groups = AgglomerativeClustering(n_clusters=None, metric="cosine", linkage="average", distance_threshold=a.threshold).fit_predict(J)
+    group_of = dict(zip(jp_names, groups))
+    print(f"Japanese voices: {len(set(groups))} groups over {len(jp_names)} lines (threshold {a.threshold})")
+
+    out_refs = os.path.join(DATA, "references.csv")
+    with open(out_refs, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["target", "group", "candidates", "reference_1", "reference_2", "reference_3", "reference_texts"])
+        for t in targets:
+            name = t["voice_file"][6:-4]
+            g = group_of.get(name)
+            if g is None:
+                w.writerow([name, "", 0, "", "", "", "(no Japanese recording to tell who says it: pick references by hand)"])
+                continue
+            # the same character's lines recorded in English (and not silent), 1.5 to 12 seconds
+            cand = [n for n in jp_names if group_of[n] == g and f"us/{n}" in known
+                    and 1.5 <= float(lines[n]["seconds_us"]) <= 12.0 and lines[n]["english"]]
+            if not cand:
+                w.writerow([name, g, 0, "", "", "", "(no English line of this voice: pick references by hand)"])
+                continue
+            # the English voices of those lines: the biggest group of similar ones (one actor), its lines nearest its middle
+            E = np.stack([known["us/" + n] for n in cand])
+            if len(cand) >= 4:
+                sub = AgglomerativeClustering(n_clusters=None, metric="cosine", linkage="average", distance_threshold=a.threshold).fit_predict(E)
+                main = np.bincount(sub).argmax()
+                keep = [i for i, s in enumerate(sub) if s == main]
+            else:
+                keep = list(range(len(cand)))
+            centre = E[keep].mean(axis=0)
+            best = sorted(keep, key=lambda i: -float(E[i] @ centre))[:3]
+            refs = [cand[i] for i in best]
+            w.writerow([name, g, len(cand)] + refs + [""] * (3 - len(refs)) + [" | ".join(lines[r]["english"] for r in refs)])
+    with open(os.path.join(DATA, "speakers.csv"), "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["name", "voice_group", "english", "japanese"])
+        for n in jp_names:
+            w.writerow([n, group_of[n], lines[n]["english"], lines[n]["japanese"]])
+    print(f"wrote {out_refs} (listen to the references of a line before trusting them) and {os.path.join(DATA, 'speakers.csv')}")
+
+
+# ---- generate ------------------------------------------------------------------------------------------------------------
+
+TAG = re.compile(r"\[(PL|PIF,\d+|PIL,\d+)\]")
+CODES = re.compile(r"\[[A-Z]+(?:,[^\]]*)?\]")
+
+
+def say(text, names):
+    """the text as it is said: the name tags from dub.ini (or left out), the display codes ([C,5]...) dropped, line breaks spaces"""
+    def name(m):
+        return names.get(m.group(1), "").strip()
+    t = TAG.sub(name, text.replace(" / ", " "))
+    t = CODES.sub("", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"^,\s*", "", t)
+    if not re.search(r"[A-Za-z]", t):
+        # only a name was said: a neutral call in its tone
+        t = "Hey...!" if "!" in t else ("Hey..." if "." in t else "Hey!")
+    return t
+
+
+def cmd_generate(a):
+    import numpy as np
+    import soundfile as sf
+    import torch
+    from qwen_tts import Qwen3TTSModel
+
+    ini, _ = settings()
+    names = {k: v for k, v in ini.items("names")} if ini.has_section("names") else {}
+    model_id = ini.get("model", "tts", fallback="Qwen/Qwen3-TTS-12Hz-1.7B-Base")
+    takes = a.takes or ini.getint("model", "takes", fallback=4)
+    temperature = ini.getfloat("model", "temperature", fallback=0.8)
+    lines = {r["name"]: r for r in rows(os.path.join(DATA, "lines.csv")) if r["name"]}
+    refs = {r["target"]: r for r in rows(os.path.join(DATA, "references.csv"))}
+    targets = rows(os.path.join(DATA, "dub_targets.csv"))
+    if a.only:
+        targets = [t for t in targets if t["voice_file"][6:-4] in a.only]
+    if not a.optional:
+        targets = [t for t in targets if not t["language_to_dub"].endswith("(optional)")]
+
+    cuda = torch.cuda.is_available()
+    model = Qwen3TTSModel.from_pretrained(model_id, device_map="cuda:0" if cuda else "cpu", dtype=torch.bfloat16 if cuda else torch.float32)
+    for t in targets:
+        name = t["voice_file"][6:-4]
+        r = refs.get(name, {})
+        picks = [r.get(f"reference_{i}", "") for i in (1, 2, 3)]
+        picks = [p for p in picks if p]
+        if not picks:
+            print(f"{name}: no references (dub/data/references.csv): skipped")
+            continue
+        # the references joined (a quarter second between), at most about 15 seconds, and what they say
+        audio, said, rate = [], [], None
+        for p in picks:
+            x, rr = load_wav(os.path.join(DATA, "us", p + ".wav"))
+            rate = rate or rr
+            if rr != rate:
+                continue
+            if sum(len(y) for y in audio) / rate + len(x) / rate > 15.0 and audio:
+                break
+            audio += [x, np.zeros(int(rate * 0.25), dtype=np.float32)]
+            said.append(say(lines[p]["english"], names))
+        ref = np.concatenate(audio[:-1])
+        text = say(t["english"] or lines.get(name, {}).get("english", ""), names)
+        folder = os.path.join(HERE, "takes", name)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "text.txt"), "w", encoding="utf-8") as f:
+            f.write(f"said: {text}\nreferences: {', '.join(picks)}\nJapanese: {t['japanese']}\n")
+        jp = os.path.join(DATA, "jp", name + ".wav")
+        if os.path.exists(jp):
+            shutil.copyfile(jp, os.path.join(folder, "original_jp.wav"))
+        prompt = model.create_voice_clone_prompt(ref_audio=(ref, rate), ref_text=" ".join(said))
+        level = float(np.sqrt(np.mean(ref ** 2)) + 1e-9)
+        for k in range(1, takes + 1):
+            wavs, sr = model.generate_voice_clone(text=text, language="English", voice_clone_prompt=prompt,
+                                                  do_sample=True, temperature=temperature)
+            y = np.asarray(wavs[0], dtype=np.float32)
+            y *= level / float(np.sqrt(np.mean(y ** 2)) + 1e-9)          # as loud as the character's other lines
+            y = np.clip(y, -0.99, 0.99)
+            sf.write(os.path.join(folder, f"take{k}.wav"), y, sr, subtype="PCM_16")
+        print(f"{name}: {takes} takes of \"{text}\" -> {folder}", flush=True)
+    print("Listen, then: python dub/dub.py pick NAME N  (or copy the take to dub/final/NAME.wav yourself)")
+
+
+def cmd_pick(a):
+    src = os.path.join(HERE, "takes", a.name, f"take{a.take}.wav")
+    if not os.path.exists(src):
+        sys.exit(f"{src}: no such take")
+    os.makedirs(os.path.join(HERE, "final"), exist_ok=True)
+    shutil.copyfile(src, os.path.join(HERE, "final", a.name + ".wav"))
+    print(f"{a.name}: take {a.take} -> dub/final/{a.name}.wav (rebuild the Enhanced Edition in the launcher to hear it)")
+
+
+def cmd_status(a):
+    targets = rows(os.path.join(DATA, "dub_targets.csv")) if os.path.exists(os.path.join(DATA, "dub_targets.csv")) else []
+    final = os.path.join(HERE, "final")
+    done = set(f[:-4] for f in os.listdir(final)) if os.path.isdir(final) else set()
+    for t in targets:
+        n = t["voice_file"][6:-4]
+        takes = os.path.join(HERE, "takes", n)
+        state = "picked" if n in done else ("takes ready" if os.path.isdir(takes) else "to do")
+        print(f"{state:12} {n:28} {t['language_to_dub']:20} {t['english'][:60]}")
+    print(f"{len(done)} of {len(targets)} picked")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("export")
+    s = sub.add_parser("speakers")
+    s.add_argument("--threshold", type=float, default=0.45, help="how different two voices may be and still be one (cosine distance)")
+    g = sub.add_parser("generate")
+    g.add_argument("--takes", type=int, default=0)
+    g.add_argument("--only", nargs="*", help="these lines only (names)")
+    g.add_argument("--optional", action="store_true", help="also the Japanese-only scene's lines (heard only if that scene is restored)")
+    p = sub.add_parser("pick")
+    p.add_argument("name")
+    p.add_argument("take", type=int)
+    sub.add_parser("status")
+    al = sub.add_parser("all")
+    al.add_argument("--threshold", type=float, default=0.45)
+    al.add_argument("--takes", type=int, default=0)
+    al.add_argument("--only", nargs="*")
+    al.add_argument("--optional", action="store_true")
+    a = ap.parse_args()
+    if a.cmd == "all":
+        cmd_export(a)
+        cmd_speakers(a)
+        cmd_generate(a)
+    else:
+        {"export": cmd_export, "speakers": cmd_speakers, "generate": cmd_generate, "pick": cmd_pick, "status": cmd_status}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

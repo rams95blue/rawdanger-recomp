@@ -583,6 +583,24 @@ def step_subtitles(a):
         py("rd_subtitles.py", *a.paths)
 
 
+def step_voiceaudit(a):
+    """Every spoken line against both discs' voice archives (tools/rd_voice_audit.py): rd.py voiceaudit FOLDER --us-iso US.iso --jp-iso JP.iso
+    (writes FOLDER/voice_audit.csv and dub_targets.csv: the 30 English lines that are silence, the Japanese-only ones)."""
+    if not a.paths or not a.us_iso or not a.jp_iso:
+        sys.exit("rd.py voiceaudit FOLDER --us-iso US.iso --jp-iso JP.iso")
+    py("rd_voice_audit.py", "--us", a.us_iso, "--jp", a.jp_iso, "--out", a.paths[0])
+
+
+def step_dub(a):
+    """The AI dub of the silent English lines (dub/README.md): rd.py dub export|speakers|generate|pick NAME N|status|all, run with
+    dub\\.venv's Python (dub\\SETUP.bat makes it)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    venv = os.path.join(here, "dub", ".venv", "Scripts" if os.name == "nt" else "bin", "python.exe" if os.name == "nt" else "python")
+    if not os.path.exists(venv):
+        sys.exit("run dub\\SETUP.bat first (it makes dub\\.venv)")
+    sys.exit(subprocess.call([venv, os.path.join(here, "dub", "dub.py")] + (a.paths or ["status"])))
+
+
 def step_all(a):
     for fn in (step_setup, step_extract, step_compare, step_analyze, step_config, step_recomp, step_build):
         print(f"\n==== {fn.__name__[5:]} ====")
@@ -592,7 +610,7 @@ def step_all(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("step", choices=["setup", "extract", "compare", "analyze", "ghidra", "config", "recomp", "sync",
-                                     "build", "overlays", "voicepack", "demos", "engine-check", "ra-logic", "ra-port", "run", "framerate", "eu", "sym", "rec", "subtitles", "all"])
+                                     "build", "overlays", "voicepack", "demos", "engine-check", "ra-logic", "ra-port", "run", "framerate", "eu", "sym", "rec", "subtitles", "voiceaudit", "dub", "all"])
     ap.add_argument("paths", nargs="*", help="voicepack: disc paths to swap")
     ap.add_argument("--us-iso"); ap.add_argument("--jp-iso"); ap.add_argument("--force", action="store_true")
     ap.add_argument("--only", help="overlays: comma list of overlay names to recompile (default: all)")
@@ -617,7 +635,7 @@ def main(argv=None):
     {"setup": step_setup, "extract": step_extract, "compare": step_compare, "analyze": step_analyze,
      "ghidra": step_ghidra,
      "config": step_config, "recomp": step_recomp, "sync": step_sync, "build": step_build,
-     "overlays": step_overlays, "voicepack": step_voicepack, "demos": step_demos, "engine-check": step_engine_check, "ra-logic": step_ra_logic, "ra-port": step_ra_port, "run": step_run, "framerate": step_framerate, "eu": step_eu, "sym": step_sym, "rec": step_rec, "subtitles": step_subtitles, "all": step_all}[a.step](a)
+     "overlays": step_overlays, "voicepack": step_voicepack, "demos": step_demos, "engine-check": step_engine_check, "ra-logic": step_ra_logic, "ra-port": step_ra_port, "run": step_run, "framerate": step_framerate, "eu": step_eu, "sym": step_sym, "rec": step_rec, "subtitles": step_subtitles, "voiceaudit": step_voiceaudit, "dub": step_dub, "all": step_all}[a.step](a)
     return 0
 
 

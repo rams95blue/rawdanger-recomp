@@ -202,6 +202,9 @@
   with the one before on the writer thread, held back by memory (768 MB) rather than count. `ps2::smaa_quality()`.
   Settings: "smooth edges" says when the picture is bigger than the window (its reduction already smooths; the edge blend is
   not run then).
+- **0067-rd-emulation-waits** (rawdanger-recomp v0.10.25): drain_vu_thread(why) times the emulation thread's fences on the VU1
+  thread by cause (cop.cpp CMSAR1, dmac.cpp the VU window, memory.cpp VU1 memory), post_present times its wait for the window
+  thread; emulation_waits() and the window's Waits row / `[threads]` line.
 - **0066-rd-first-look-body-lens** (rawdanger-recomp v0.10.24): **system.cpp**: host call 205 (PS2_FIRST_LOOK, pnach [First-person
   look] at 0x17694C) eases the first-person step's pitch and yaw and adds the mouse's turn (first_look_available / active,
   add_first_look); the hero's footfall bounce, wrist tremor and finger fidget; every character's exertion, hurt, cold, shiver,

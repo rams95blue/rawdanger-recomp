@@ -172,7 +172,7 @@ Target resolve(std::uint32_t a) {
                 static const bool trace = std::getenv("PS2_TRACE_VU_ACCESS") != nullptr;
                 static int shown = 0;
                 if (trace && shown++ < 40) std::fprintf(stderr, "[vu1-ee] the EE touches VU1 memory at 0x%08X (pc 0x%08X, frame %llu)\n", p, g_cpu.pc, static_cast<unsigned long long>(frame_count()));
-                drain_vu_thread();
+                drain_vu_thread(3);
             }
             return {Region::Vu, host, p};
         }

@@ -2776,7 +2776,10 @@ void post_present() {
     const DisplayRegs regs = display_regs();
     queue::post(queue::kPresent, static_cast<std::uint32_t>(frame_count()), 0, &regs, sizeof regs);
     ++g_posted_presents;
+    if (g_posted_presents - g_presented.load() <= 2) return;
+    const auto t0 = std::chrono::steady_clock::now();
     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);
+    note_window_wait(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());   // v0.10.25: the [threads] line's "window"
 }
 
 // The end-of-run dumps (PS2_DUMP_VRAM, PS2_DUMP_VRAM_RAW) read the graphics card's memory. That is the drawing thread's: from the emulation

@@ -557,6 +557,7 @@ def both_endian32(v):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--us", required=True)
+    ap.add_argument("--dub", default="", help="a folder of dubbed lines: NAME.wav (English) / NAME.jp.wav (Japanese), for VOICE\\NAME.VOI (dub/README.md)")
     ap.add_argument("--jp", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--mute-us-only", action="store_true")
@@ -573,6 +574,23 @@ def main(argv=None):
     ap.add_argument("--jp-textures", default="", help="texture groups (faces, signs) that start switched on in the game; both "
                     "groups are always on the disc")
     a = ap.parse_args(argv)
+
+    # v0.10.25: the AI dub (dub/README.md): FOLDER/<NAME>.wav replaces VOICE\<NAME>.VOI's English recording (the 30 lines the US
+    # disc has as silence), FOLDER/<NAME>.jp.wav its Japanese one; a dubbed line with no Japanese recording is used in both areas
+    dub_en, dub_jp, dub_stamp = {}, {}, "0 0"
+    if a.dub and os.path.isdir(a.dub):
+        import rd_voice_export
+        wavs = sorted(f for f in os.listdir(a.dub) if f.lower().endswith(".wav"))
+        dub_stamp = f"{len(wavs)} {sum(os.path.getsize(os.path.join(a.dub, f)) for f in wavs)}"
+        for f in wavs:
+            pcm, rate = rd_voice_export.read_wav(os.path.join(a.dub, f))
+            voi = rd_voice_export.pcm_to_voi(rd_voice_export.resample(pcm, rate, 24000), 24000)
+            stem = f[:-4]
+            if stem.lower().endswith(".jp"):
+                dub_jp["VOICE\\" + stem[:-3].upper() + ".VOI"] = voi
+            else:
+                dub_en["VOICE\\" + stem.upper() + ".VOI"] = voi
+        print(f"dub: {len(dub_en)} English and {len(dub_jp)} Japanese lines from {a.dub}")
 
     us, jp = Iso(a.us), Iso(a.jp)
     us_fat_ext, us_fat_size, _ = us.find("/STR/STR.FAT")
@@ -633,7 +651,7 @@ def main(argv=None):
         u = us_by.get(name.upper())
         j = jp_by.get(name.upper())
         if src == "mute": u = None
-        biggest = max(u[1] if u else 0, jp_size[name.upper()] if j else 0)
+        biggest = max(u[1] if u else 0, jp_size[name.upper()] if j else 0, len(dub_en.get(name.upper(), b"")), len(dub_jp.get(name.upper(), b"")))
         slots.append((name, u, j, (biggest + SECTOR - 1) // SECTOR * SECTOR))
     area = sum(x[3] for x in slots)
 
@@ -691,6 +709,12 @@ def main(argv=None):
         def write_area(prefer_jp, label):
             done = 0
             for i, (name, u, j, slot) in enumerate(slots, 1):
+                dubbed = (dub_jp.get(name.upper()) or (None if j else dub_en.get(name.upper()))) if prefer_jp else dub_en.get(name.upper())
+                if dubbed:
+                    out.write(dubbed)
+                    if slot > len(dubbed): out.write(b"\0" * (slot - len(dubbed)))
+                    done += slot
+                    continue
                 pick = (j, jp, jp_dat_ext) if (prefer_jp and j) or not u else (u, us, us_dat_ext)
                 (off, size), iso, base = pick if pick[0] else ((0, 0), us, us_dat_ext)
                 iso.f.seek(base * SECTOR + off)
@@ -714,7 +738,7 @@ def main(argv=None):
         final, pos = [], 0
         for name, u, j, slot in slots:
             # the size: the bigger recording (each line's header says how many samples it has)
-            final.append((name, pos, max(u[1] if u else 0, jp_size[name.upper()] if j else 0)))
+            final.append((name, pos, max(u[1] if u else 0, jp_size[name.upper()] if j else 0, len(dub_en.get(name.upper(), b"")), len(dub_jp.get(name.upper(), b"")))))
             pos += slot
         fat = make_fat(final)
         fat_start = out.tell() // SECTOR
@@ -802,7 +826,7 @@ def main(argv=None):
         tex = "".join((f"sounds_jp_slots = {g['us_start']} {g['jp_start']} {g['sectors']} {g['count']}\n" if g["name"] == "sounds" else
                        f"textures_{g['name']} = {g['us_start']} {g['jp_start']} {g['sectors']} {g['count']}\n") for g in (swaps["groups"] if swaps else []))
         f.write(f"version = 4\nmedia = 2\ntitle_words = {a.version or '-'}\ntextures_start_on = {a.jp_textures}\n{tex}voices_jp_start = {jp_start}\nvoices_en_start = {en_start}\nvoices_sectors = {area // SECTOR}\n"
-                f"voices_converted = {len(convert)}\n" + ("eu = 1\n" if a.eu else "") + f"steps = {a.steps if a.eu else 20}\ntex_rows = 1\n")
+                f"voices_converted = {len(convert)}\n" + ("eu = 1\n" if a.eu else "") + f"steps = {a.steps if a.eu else 20}\ntex_rows = 1\ndub = {dub_stamp}\n")
     print(f"voice areas: Japanese at sector {jp_start} (STR.DAT), English at {en_start}, {area // SECTOR} sectors each")
     print(f"hybrid disc: {a.out}  ({total * SECTOR / 1e9:.2f} GB)")
 

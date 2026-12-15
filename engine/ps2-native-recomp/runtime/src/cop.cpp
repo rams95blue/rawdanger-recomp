@@ -118,7 +118,7 @@ std::uint32_t cfc2(Cpu &c, std::uint32_t reg) {
     // Neither unit is ever busy: a microprogram runs to its end inside the instruction that starts it.
     case 29: return 0;
     case 31:  // VU1's own register, which the vector unit thread writes
-        drain_vu_thread();
+        drain_vu_thread(1);
         return vu::regs(1).cmsar0;
     default: return 0;
     }

@@ -975,9 +975,29 @@ void init_graphics() { gs::init(); }
 void start_render_thread() { gs::start_thread(); }
 void start_vu_thread() { gs::queue::vu().start(32u << 20); }
 
-void drain_vu_thread() {
+namespace {
+std::mutex g_waits_mutex;
+EmulationWaits g_emu_waits;
+}  // namespace
+EmulationWaits emulation_waits() {
+    std::lock_guard lock(g_waits_mutex);
+    return g_emu_waits;
+}
+void note_window_wait(double ms) {
+    std::lock_guard lock(g_waits_mutex);
+    g_emu_waits.window_ms += ms;
+    ++g_emu_waits.window_times;
+}
+
+void drain_vu_thread(int why) {
     if (gs::queue::role() != gs::queue::Role::Emulation || !gs::queue::vu_active() || gs::queue::vu().empty()) return;
+    const auto t0 = std::chrono::steady_clock::now();
     sync_vu_thread();
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::lock_guard lock(g_waits_mutex);
+    const int w = why >= 0 && why < 4 ? why : 0;
+    g_emu_waits.vu_ms[w] += ms;
+    ++g_emu_waits.vu_times[w];
 }
 
 std::atomic<double> g_vu_idle_ms{0.0};

@@ -61,7 +61,7 @@ bool tag_data_in_ring(std::uint32_t chcr) {
 std::uint8_t *vu_window(std::uint32_t address, bool write) {
     if ((address & 0x7FFF0000u) != 0x11000000u) return nullptr;
     const std::uint32_t area = (address >> 12) & 0xFu;
-    if (area >= 0x8u) drain_vu_thread();  // VU1 runs on its own thread: what it was sent must have landed (memory.cpp does the same)
+    if (area >= 0x8u) drain_vu_thread(2);  // VU1 runs on its own thread: what it was sent must have landed (memory.cpp does the same)
     switch (area) {
     case 0x0: if (write) vu::code_changed(0); return g_vu0_code + (address & 0xFF0u);
     case 0x4: return g_vu0_mem + (address & 0xFF0u);

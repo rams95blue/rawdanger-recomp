@@ -4070,6 +4070,23 @@ double resident_mb() {
 #endif
 }
 
+// v0.10.25: what the emulation thread waited for in the last second, per picture shown: the VU1 thread (as a whole, then by why: the
+// VU1 register CMSAR1, a DMA into the VU window, the EE touching VU1 memory) and the window thread (two pictures already waiting)
+std::string emulation_waits_text(std::uint64_t frames) {
+    static ps2::EmulationWaits before;
+    const ps2::EmulationWaits now = ps2::emulation_waits();
+    const double f = static_cast<double>(std::max<std::uint64_t>(frames, 1));
+    double vu = 0.0;
+    std::uint64_t vu_n = 0;
+    for (int i = 0; i < 4; ++i) vu += now.vu_ms[i] - before.vu_ms[i], vu_n += now.vu_times[i] - before.vu_times[i];
+    char text[200];
+    std::snprintf(text, sizeof text, "waited a picture: VU1 %.2f ms (%.1f times: reg %.2f, dma %.2f, memory %.2f ms), window %.2f ms",
+                  vu / f, static_cast<double>(vu_n) / f, (now.vu_ms[1] - before.vu_ms[1]) / f, (now.vu_ms[2] - before.vu_ms[2]) / f,
+                  (now.vu_ms[3] - before.vu_ms[3]) / f, (now.window_ms - before.window_ms) / f);
+    before = now;
+    return text;
+}
+
 void show_speed() {
     static std::uint64_t start = 0, frames = 0;
     static double cpu_start = 0.0, gpu_start = 0.0;
@@ -4148,12 +4165,16 @@ void show_speed() {
             std::string shown = loads;
             if (shown.size() > 60) shown = shown.substr(0, shown.rfind(',', 60));
             g_stats_rows.push_back({"Threads", shown});
-            std::fprintf(stderr, "[threads] frame %llu: %s\n", static_cast<unsigned long long>(ps2::frame_count()), loads.c_str());
+            const std::string waits = emulation_waits_text(frames);
+            g_stats_rows.push_back({"Waits", waits.substr(waits.find(':') + 2, 60)});
+            std::fprintf(stderr, "[threads] frame %llu: %s; %s\n", static_cast<unsigned long long>(ps2::frame_count()), loads.c_str(), waits.c_str());
         }
         menu_paint(true);
     } else if (static const bool log = std::getenv("PS2_THREADS_LOG") != nullptr; log || ps2::report_recording()) {   // (and in F9's log)
         const std::string loads = ps2::os::thread_loads();
-        if (!loads.empty()) std::fprintf(stderr, "[threads] frame %llu: %.1f fps, %s\n", static_cast<unsigned long long>(ps2::frame_count()), static_cast<double>(frames) / seconds, loads.c_str());
+        if (!loads.empty())
+            std::fprintf(stderr, "[threads] frame %llu: %.1f fps, %s; %s\n", static_cast<unsigned long long>(ps2::frame_count()), static_cast<double>(frames) / seconds, loads.c_str(),
+                         emulation_waits_text(frames).c_str());
     }
     start = now;
     frames = 0;

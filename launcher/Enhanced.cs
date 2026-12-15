@@ -24,7 +24,27 @@ namespace RawDangerLauncher
         // Japanese with the English copies switched with the voices: a disc without them is made again.
         // v0.8.1 adds the Japanese logo and opening film (textures_logos, textures_movies): a disc without them is made again.
         // v0.10.1 adds the European corrections (eu = 1, and hybrid.iso.eu.pnach next to it): a disc without them is made again.
-        public static bool CurrentDisc(Settings s) { return Layout(s).Contains("version = 4") && HasTextures(s) && Layout(s).Contains("sounds_jp_slots") && Layout(s).Contains("textures_movies") && Layout(s).Contains("media = 2") && Layout(s).Contains("eu = 1") && File.Exists(EuPnach(s)) && BuiltSteps(s) == s.Steps; }
+        // v0.10.25: the AI dub's picked lines (dub\final\*.wav next to RawDangerPC.exe, dub\README.md) are in the disc: a disc made
+        // with other ones (or none) is made again. The stamp is "count total-bytes", as tools\rd_hybrid.py --dub writes it.
+        public static string DubFolder() { return Path.Combine(Path.Combine(Settings.ExeDir, "dub"), "final"); }
+        public static string DubStamp()
+        {
+            try
+            {
+                if (!Directory.Exists(DubFolder())) return "0 0";
+                long bytes = 0; int count = 0;
+                foreach (string f in Directory.GetFiles(DubFolder(), "*.wav")) { bytes += new FileInfo(f).Length; count++; }
+                return count + " " + bytes;
+            }
+            catch (Exception) { return "0 0"; }
+        }
+        static string BuiltDub(Settings s)
+        {
+            foreach (string line in Layout(s).Split('\n'))
+                if (line.Trim().StartsWith("dub = ")) return line.Trim().Substring(6).Trim();
+            return "0 0";
+        }
+        public static bool CurrentDisc(Settings s) { return BuiltDub(s) == DubStamp() && Layout(s).Contains("version = 4") && HasTextures(s) && Layout(s).Contains("sounds_jp_slots") && Layout(s).Contains("textures_movies") && Layout(s).Contains("media = 2") && Layout(s).Contains("eu = 1") && File.Exists(EuPnach(s)) && BuiltSteps(s) == s.Steps; }
         // v0.10.2: the game steps a second the disc was made for (its code overlays' frame-rate constants, tools\rd_framerate.py)
         public static string BuiltSteps(Settings s)
         {

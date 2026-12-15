@@ -1,0 +1,164 @@
+From: rams95blue <113950769+rams95blue@users.noreply.github.com>
+Subject: [PATCH] rd: what the emulation thread waits for (VU1 fences by cause, the window), the Waits row (v0.10.25)
+
+---
+diff --git a/host/window.cpp b/host/window.cpp
+index da9db00..95063b2 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -4070,6 +4070,23 @@ double resident_mb() {
+ #endif
+ }
+ 
++// v0.10.25: what the emulation thread waited for in the last second, per picture shown: the VU1 thread (as a whole, then by why: the
++// VU1 register CMSAR1, a DMA into the VU window, the EE touching VU1 memory) and the window thread (two pictures already waiting)
++std::string emulation_waits_text(std::uint64_t frames) {
++    static ps2::EmulationWaits before;
++    const ps2::EmulationWaits now = ps2::emulation_waits();
++    const double f = static_cast<double>(std::max<std::uint64_t>(frames, 1));
++    double vu = 0.0;
++    std::uint64_t vu_n = 0;
++    for (int i = 0; i < 4; ++i) vu += now.vu_ms[i] - before.vu_ms[i], vu_n += now.vu_times[i] - before.vu_times[i];
++    char text[200];
++    std::snprintf(text, sizeof text, "waited a picture: VU1 %.2f ms (%.1f times: reg %.2f, dma %.2f, memory %.2f ms), window %.2f ms",
++                  vu / f, static_cast<double>(vu_n) / f, (now.vu_ms[1] - before.vu_ms[1]) / f, (now.vu_ms[2] - before.vu_ms[2]) / f,
++                  (now.vu_ms[3] - before.vu_ms[3]) / f, (now.window_ms - before.window_ms) / f);
++    before = now;
++    return text;
++}
++
+ void show_speed() {
+     static std::uint64_t start = 0, frames = 0;
+     static double cpu_start = 0.0, gpu_start = 0.0;
+@@ -4148,12 +4165,16 @@ void show_speed() {
+             std::string shown = loads;
+             if (shown.size() > 60) shown = shown.substr(0, shown.rfind(',', 60));
+             g_stats_rows.push_back({"Threads", shown});
+-            std::fprintf(stderr, "[threads] frame %llu: %s\n", static_cast<unsigned long long>(ps2::frame_count()), loads.c_str());
++            const std::string waits = emulation_waits_text(frames);
++            g_stats_rows.push_back({"Waits", waits.substr(waits.find(':') + 2, 60)});
++            std::fprintf(stderr, "[threads] frame %llu: %s; %s\n", static_cast<unsigned long long>(ps2::frame_count()), loads.c_str(), waits.c_str());
+         }
+         menu_paint(true);
+     } else if (static const bool log = std::getenv("PS2_THREADS_LOG") != nullptr; log || ps2::report_recording()) {   // (and in F9's log)
+         const std::string loads = ps2::os::thread_loads();
+-        if (!loads.empty()) std::fprintf(stderr, "[threads] frame %llu: %.1f fps, %s\n", static_cast<unsigned long long>(ps2::frame_count()), static_cast<double>(frames) / seconds, loads.c_str());
++        if (!loads.empty())
++            std::fprintf(stderr, "[threads] frame %llu: %.1f fps, %s; %s\n", static_cast<unsigned long long>(ps2::frame_count()), static_cast<double>(frames) / seconds, loads.c_str(),
++                         emulation_waits_text(frames).c_str());
+     }
+     start = now;
+     frames = 0;
+diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
+index 2c4e92e..b0fed1c 100644
+--- a/runtime/include/ps2/system.hpp
++++ b/runtime/include/ps2/system.hpp
+@@ -192,7 +192,18 @@ void start_render_thread();
+ void start_vu_thread();
+ // The emulation thread is about to read or write the memory of VU1 itself: wait until the vector unit thread has done what was posted
+ // to it (VIF1 packets, programs), as the console would have by then. Nothing happens without that thread or when it has nothing to do.
+-void drain_vu_thread();
++// why: 0 other, 1 the VU1 register CMSAR1 (cop.cpp), 2 a DMA in the VU window (dmac.cpp), 3 the EE touching VU1 memory (memory.cpp)
++void drain_vu_thread(int why = 0);
++// v0.10.25: what the emulation thread waited for, since the start (ms and times): the VU1 thread (by why, as above) and the window
++// thread (a third picture not taken yet). The stats' and F9's [threads] line shows it a second at a time.
++struct EmulationWaits {
++    double vu_ms[4] = {};
++    std::uint64_t vu_times[4] = {};
++    double window_ms = 0.0;
++    std::uint64_t window_times = 0;
++};
++EmulationWaits emulation_waits();
++void note_window_wait(double ms);
+ void run_vu_thread();
+ double vu_thread_idle_ms();
+ std::uint64_t vu1_interpreted_calls();
+diff --git a/runtime/src/cop.cpp b/runtime/src/cop.cpp
+index 8f6dcbc..47115b3 100644
+--- a/runtime/src/cop.cpp
++++ b/runtime/src/cop.cpp
+@@ -118,7 +118,7 @@ std::uint32_t cfc2(Cpu &c, std::uint32_t reg) {
+     // Neither unit is ever busy: a microprogram runs to its end inside the instruction that starts it.
+     case 29: return 0;
+     case 31:  // VU1's own register, which the vector unit thread writes
+-        drain_vu_thread();
++        drain_vu_thread(1);
+         return vu::regs(1).cmsar0;
+     default: return 0;
+     }
+diff --git a/runtime/src/dmac.cpp b/runtime/src/dmac.cpp
+index d1ef745..e5f38d5 100644
+--- a/runtime/src/dmac.cpp
++++ b/runtime/src/dmac.cpp
+@@ -61,7 +61,7 @@ bool tag_data_in_ring(std::uint32_t chcr) {
+ std::uint8_t *vu_window(std::uint32_t address, bool write) {
+     if ((address & 0x7FFF0000u) != 0x11000000u) return nullptr;
+     const std::uint32_t area = (address >> 12) & 0xFu;
+-    if (area >= 0x8u) drain_vu_thread();  // VU1 runs on its own thread: what it was sent must have landed (memory.cpp does the same)
++    if (area >= 0x8u) drain_vu_thread(2);  // VU1 runs on its own thread: what it was sent must have landed (memory.cpp does the same)
+     switch (area) {
+     case 0x0: if (write) vu::code_changed(0); return g_vu0_code + (address & 0xFF0u);
+     case 0x4: return g_vu0_mem + (address & 0xFF0u);
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+index 14d98b8..ef9bedb 100644
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -2776,7 +2776,10 @@ void post_present() {
+     const DisplayRegs regs = display_regs();
+     queue::post(queue::kPresent, static_cast<std::uint32_t>(frame_count()), 0, &regs, sizeof regs);
+     ++g_posted_presents;
++    if (g_posted_presents - g_presented.load() <= 2) return;
++    const auto t0 = std::chrono::steady_clock::now();
+     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);
++    note_window_wait(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());   // v0.10.25: the [threads] line's "window"
+ }
+ 
+ // The end-of-run dumps (PS2_DUMP_VRAM, PS2_DUMP_VRAM_RAW) read the graphics card's memory. That is the drawing thread's: from the emulation
+diff --git a/runtime/src/memory.cpp b/runtime/src/memory.cpp
+index 2905a4d..50b772c 100644
+--- a/runtime/src/memory.cpp
++++ b/runtime/src/memory.cpp
+@@ -172,7 +172,7 @@ Target resolve(std::uint32_t a) {
+                 static const bool trace = std::getenv("PS2_TRACE_VU_ACCESS") != nullptr;
+                 static int shown = 0;
+                 if (trace && shown++ < 40) std::fprintf(stderr, "[vu1-ee] the EE touches VU1 memory at 0x%08X (pc 0x%08X, frame %llu)\n", p, g_cpu.pc, static_cast<unsigned long long>(frame_count()));
+-                drain_vu_thread();
++                drain_vu_thread(3);
+             }
+             return {Region::Vu, host, p};
+         }
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index e9a2c77..45f06a5 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -975,9 +975,29 @@ void init_graphics() { gs::init(); }
+ void start_render_thread() { gs::start_thread(); }
+ void start_vu_thread() { gs::queue::vu().start(32u << 20); }
+ 
+-void drain_vu_thread() {
++namespace {
++std::mutex g_waits_mutex;
++EmulationWaits g_emu_waits;
++}  // namespace
++EmulationWaits emulation_waits() {
++    std::lock_guard lock(g_waits_mutex);
++    return g_emu_waits;
++}
++void note_window_wait(double ms) {
++    std::lock_guard lock(g_waits_mutex);
++    g_emu_waits.window_ms += ms;
++    ++g_emu_waits.window_times;
++}
++
++void drain_vu_thread(int why) {
+     if (gs::queue::role() != gs::queue::Role::Emulation || !gs::queue::vu_active() || gs::queue::vu().empty()) return;
++    const auto t0 = std::chrono::steady_clock::now();
+     sync_vu_thread();
++    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
++    std::lock_guard lock(g_waits_mutex);
++    const int w = why >= 0 && why < 4 ? why : 0;
++    g_emu_waits.vu_ms[w] += ms;
++    ++g_emu_waits.vu_times[w];
+ }
+ 
+ std::atomic<double> g_vu_idle_ms{0.0};

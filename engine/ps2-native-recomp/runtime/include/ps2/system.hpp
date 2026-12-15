@@ -192,7 +192,18 @@ void start_render_thread();
 void start_vu_thread();
 // The emulation thread is about to read or write the memory of VU1 itself: wait until the vector unit thread has done what was posted
 // to it (VIF1 packets, programs), as the console would have by then. Nothing happens without that thread or when it has nothing to do.
-void drain_vu_thread();
+// why: 0 other, 1 the VU1 register CMSAR1 (cop.cpp), 2 a DMA in the VU window (dmac.cpp), 3 the EE touching VU1 memory (memory.cpp)
+void drain_vu_thread(int why = 0);
+// v0.10.25: what the emulation thread waited for, since the start (ms and times): the VU1 thread (by why, as above) and the window
+// thread (a third picture not taken yet). The stats' and F9's [threads] line shows it a second at a time.
+struct EmulationWaits {
+    double vu_ms[4] = {};
+    std::uint64_t vu_times[4] = {};
+    double window_ms = 0.0;
+    std::uint64_t window_times = 0;
+};
+EmulationWaits emulation_waits();
+void note_window_wait(double ms);
 void run_vu_thread();
 double vu_thread_idle_ms();
 std::uint64_t vu1_interpreted_calls();

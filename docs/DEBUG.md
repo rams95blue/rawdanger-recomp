@@ -125,6 +125,14 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.25: what the emulation waits for
+
+- The stats (F2) get a **Waits** row, and the `[threads]` line (F9 recordings, `PS2_THREADS_LOG=1`) ends with
+  `waited a picture: VU1 X ms (N times: reg, dma, memory), window Y ms`: per picture shown, how long the emulation thread
+  stood still waiting for the VU1 thread (split by why: the VU1 register CMSAR1, a DMA into the VU window, the EE touching VU1
+  memory; each a full fence: the VU1 thread must finish all it was sent) and for the window thread (two pictures already
+  waiting to be shown). The last recordings' dips came with VU1 busy and no thread full: this says which wait it is.
+
 ## v0.10.24: the first-person look
 
 - `PS2_FIRST_LOOK_LOG=1`: each first-person step that turns, `[first-look] frame N: game pitch P yaw Y, mouse right R up U` (the
