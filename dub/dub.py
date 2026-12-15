@@ -10,6 +10,7 @@
   python dub/dub.py all        export, speakers, generate
   python dub/dub.py text       (NOT READY YET: UNVOICED_LINES.bat) the unvoiced text lines (tools/rd_text_lines.py: who says each one) in English and Japanese,
                                two takes each, the better kept: dub/final_text/en|ja/KEY.wav (resumes where it stopped)
+  python dub/dub.py wizard     (PACK_WIZARD.bat) listen and pick each line's take, build the pack, open GitHub to publish it
   python dub/dub.py pack       dub/dub_pack.zip: every picked line (final, final_text) for the launcher to download
 
 The launcher builds every dub/final/<NAME>.wav into the Enhanced Edition's English voices in place of the line's silent
@@ -501,7 +502,7 @@ def cmd_pack(a):
     out = os.path.join(HERE, "dub_pack.zip")
     entries = []
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for folder in ("final", "final_text"):
+        for folder in ("final",) if getattr(a, "silent_only", False) else ("final", "final_text"):
             base = os.path.join(HERE, folder)
             for root, _, files in os.walk(base):
                 for f in sorted(files):
@@ -525,6 +526,155 @@ def cmd_pick(a):
     os.makedirs(os.path.join(HERE, "final"), exist_ok=True)
     shutil.copyfile(src, os.path.join(HERE, "final", a.name + ".wav"))
     print(f"{a.name}: take {a.take} -> dub/final/{a.name}.wav (rebuild the Enhanced Edition in the launcher to hear it)")
+
+
+# ---- the pack wizard (PACK_WIZARD.bat) ------------------------------------------------------------------------------------
+
+REPO = "rams95blue/rawdanger-recomp"
+
+
+def cmd_wizard(a):
+    """Step by step: listen to each silent line's takes and keep one (dub/final), build dub/dub_pack.zip, open GitHub on the
+    release "dub-pack" (made as a pre-release, so the game's own release stays the latest) and the zip's folder, to attach it.
+    Keys: 1-4 listen to a take, J the Japanese original, Enter keep the take last heard, S skip, B back, Q stop and go to the pack."""
+    import json
+    import urllib.request
+    import webbrowser
+    try:
+        import winsound
+    except ImportError:
+        winsound = None
+    try:
+        import msvcrt
+        def key():
+            k = msvcrt.getwch()
+            return "\r" if k in "\r\n" else k.lower()
+    except ImportError:
+        def key():
+            t = input("> ").strip().lower()
+            return t[:1] if t else "\r"
+
+    def play(path):
+        if winsound:
+            winsound.PlaySound(None, 0)
+            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+        else:
+            print(f"   (play {path})")
+
+    def stop():
+        if winsound:
+            winsound.PlaySound(None, 0)
+
+    def line(text=""):
+        print(text, flush=True)
+
+    takes_root, final = os.path.join(HERE, "takes"), os.path.join(HERE, "final")
+    names = sorted(n for n in os.listdir(takes_root) if os.path.isdir(os.path.join(takes_root, n))) if os.path.isdir(takes_root) else []
+    picked = [n for n in names if os.path.exists(os.path.join(final, n + ".wav"))]
+    unvoiced_en = len(os.listdir(os.path.join(HERE, "final_text", "en"))) if os.path.isdir(os.path.join(HERE, "final_text", "en")) else 0
+    unvoiced_ja = len(os.listdir(os.path.join(HERE, "final_text", "ja"))) if os.path.isdir(os.path.join(HERE, "final_text", "ja")) else 0
+    line("=" * 78)
+    line(" VOICE PACK WIZARD")
+    line("=" * 78)
+    line(f" Silent English lines with takes: {len(names)}   picked: {len(picked)}")
+    line(f" Unvoiced lines made (not ready yet): {unvoiced_en} English, {unvoiced_ja} Japanese")
+    line()
+    if not names:
+        line(" No takes yet: run DUB.bat first.")
+    else:
+        todo = [n for n in names if n not in picked]
+        if picked:
+            line(f" Listen again to the {len(picked)} already picked too? (Y / N)")
+            if key() == "y":
+                todo = names
+        line()
+        line(" For each line: 1-4 listen to a take, J the Japanese original, Enter keep the take you heard last,")
+        line("               S skip it, B back to the line before, Q stop picking and go on to the pack.")
+        i = 0
+        while 0 <= i < len(todo):
+            n = todo[i]
+            folder = os.path.join(takes_root, n)
+            takes = sorted(f for f in os.listdir(folder) if re.fullmatch(r"take\d+\.wav", f))
+            info = open(os.path.join(folder, "text.txt"), encoding="utf-8").read().strip() if os.path.exists(os.path.join(folder, "text.txt")) else ""
+            line()
+            line(f"[{i + 1}/{len(todo)}] {n}" + ("   (picked before)" if os.path.exists(os.path.join(final, n + ".wav")) else ""))
+            for t in info.splitlines():
+                if t.startswith(("said:", "Japanese:")):
+                    line("   " + t)
+            line(f"   takes: {' '.join(str(k + 1) for k in range(len(takes)))}" + ("   J: Japanese original" if os.path.exists(os.path.join(folder, "original_jp.wav")) else ""))
+            heard = None
+            if takes:
+                play(os.path.join(folder, takes[0]))
+                heard = 1
+                line("   playing take 1")
+            while True:
+                k = key()
+                if k.isdigit() and 1 <= int(k) <= len(takes):
+                    heard = int(k)
+                    play(os.path.join(folder, takes[heard - 1]))
+                    line(f"   playing take {heard}")
+                elif k == "j" and os.path.exists(os.path.join(folder, "original_jp.wav")):
+                    play(os.path.join(folder, "original_jp.wav"))
+                    line("   playing the Japanese original")
+                elif k == "\r" and heard:
+                    stop()
+                    os.makedirs(final, exist_ok=True)
+                    shutil.copyfile(os.path.join(folder, takes[heard - 1]), os.path.join(final, n + ".wav"))
+                    line(f"   kept take {heard}")
+                    i += 1
+                    break
+                elif k == "s":
+                    stop()
+                    line("   skipped")
+                    i += 1
+                    break
+                elif k == "b":
+                    stop()
+                    i = max(0, i - 1)
+                    break
+                elif k == "q":
+                    stop()
+                    i = len(todo)
+                    break
+    picked = [n for n in names if os.path.exists(os.path.join(final, n + ".wav"))]
+    line()
+    line("=" * 78)
+    line(f" Picked: {len(picked)} of {len(names)} silent lines.")
+    if not picked and not (unvoiced_en or unvoiced_ja):
+        line(" Nothing to pack yet.")
+        return
+    a.silent_only = True
+    if unvoiced_en or unvoiced_ja:
+        line(f" Put the unvoiced lines ({unvoiced_en} English, {unvoiced_ja} Japanese: NOT READY YET) in the pack too? (Y / N)")
+        a.silent_only = key() != "y"
+    line(" Build dub\\dub_pack.zip now? (Y / N)")
+    if key() != "y":
+        return
+    cmd_pack(a)
+    zip_path = os.path.join(HERE, "dub_pack.zip")
+    line()
+    line(" Publish it on GitHub, where the launcher's Voice pack button looks for it:")
+    line("   the release with the tag  dub-pack , the file named  dub_pack.zip , as a pre-release")
+    line("   (so the game's own release stays the latest). The page opens in your browser and the zip's folder")
+    line("   next to it: drag dub_pack.zip into the page's attachments box, then Publish (or Update) release.")
+    line(" Open them now? (Y / N)")
+    if key() != "y":
+        return
+    exists = False
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/tags/dub-pack",
+                                                           headers={"User-Agent": "rawdanger-recomp dub wizard"}), timeout=10) as r:
+            exists = r.status == 200
+    except Exception:
+        exists = False
+    if exists:
+        line(" The release dub-pack is there: its edit page opens (delete the old dub_pack.zip there, attach the new one).")
+        webbrowser.open(f"https://github.com/{REPO}/releases/edit/dub-pack")
+    else:
+        webbrowser.open(f"https://github.com/{REPO}/releases/new?tag=dub-pack&title=Voice%20pack%20(AI%20dub)&prerelease=1")
+    if os.name == "nt":
+        subprocess.Popen(["explorer", "/select,", zip_path])
+    line(" Done here. After publishing, the launcher's Voice pack button downloads it.")
 
 
 def cmd_status(a):
@@ -559,6 +709,7 @@ def main():
     tx.add_argument("--only", nargs="*", help="these keys or maps only")
     tx.add_argument("--refresh", action="store_true", help="read the discs' unvoiced lines again (text_lines.csv)")
     sub.add_parser("pack")
+    sub.add_parser("wizard")
     al = sub.add_parser("all")
     al.add_argument("--threshold", type=float, default=0.45)
     al.add_argument("--takes", type=int, default=0)
@@ -571,7 +722,7 @@ def main():
         cmd_generate(a)
     else:
         {"export": cmd_export, "speakers": cmd_speakers, "generate": cmd_generate, "pick": cmd_pick, "status": cmd_status,
-         "text": cmd_text, "pack": cmd_pack}[a.cmd](a)
+         "text": cmd_text, "pack": cmd_pack, "wizard": cmd_wizard}[a.cmd](a)
 
 
 if __name__ == "__main__":

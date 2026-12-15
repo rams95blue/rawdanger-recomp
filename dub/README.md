@@ -86,3 +86,18 @@ NPCs' talk. `UNVOICED_LINES.bat` (`dub.py text`) makes them in English and Japan
 
 In the game the engine plays `final_text` when a line with no voice opens its box (the English or Japanese file, as the voices
 are set). Settings > Debug: the dub of unvoiced lines on / off, and each line's key in the log.
+
+## Publishing the voice pack (PACK_WIZARD.bat)
+
+`PACK_WIZARD.bat` does it step by step:
+
+1. Each silent line with takes: the takes play one by one as you press **1-4** (**J** the Japanese original), **Enter** keeps the
+   one you heard last (copied to `dub\final`), **S** skips, **B** goes back, **Q** stops picking.
+2. It asks whether the unvoiced lines go in too (not ready yet: No by default), then builds `dub\dub_pack.zip`.
+3. It opens GitHub on the release **dub-pack** (a new one, made as a pre-release so the game's own release stays the latest,
+   or the existing one's edit page) and the zip's folder: drag `dub_pack.zip` into the attachments, then Publish / Update.
+
+The launcher's **Voice pack** button (in its header) downloads it from
+`https://github.com/rams95blue/rawdanger-recomp/releases/download/dub-pack/dub_pack.zip` into `dub\`. The zip holds
+`final\NAME.wav` (the silent lines, NAME the game's voice file; `NAME.jp.wav` a Japanese one), `final_text\en|ja\KEY.wav` (the
+unvoiced lines, keys in `dub\data\text_lines.csv`) and `dub_pack.json`; any 16-bit PCM WAV works.
