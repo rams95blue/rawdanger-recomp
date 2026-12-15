@@ -318,10 +318,19 @@ def cmd_generate(a):
             shutil.copyfile(jp, os.path.join(folder, "original_jp.wav"))
         prompt = model.create_voice_clone_prompt(ref_audio=(ref, rate), ref_text=" ".join(said))
         level = float(np.sqrt(np.mean(ref ** 2)) + 1e-9)
+        # how long a take may be: the Japanese line's length and a half and a second (a short line, a name, can make the model
+        # run on, up to its own limit of 2048 steps, about 170 s); 12 steps a second (the 12 Hz model)
+        jp_seconds = float(t.get("seconds_of_the_other_language") or 0)
+        limit = jp_seconds * 1.5 + 1.0 if jp_seconds > 0 else 1.5 + 0.45 * len(text.split())
+        limit = min(max(limit, 1.5), 25.0)
         for k in range(1, takes + 1):
-            wavs, sr = model.generate_voice_clone(text=text, language="English", voice_clone_prompt=prompt,
-                                                  do_sample=True, temperature=temperature)
-            y = np.asarray(wavs[0], dtype=np.float32)
+            for attempt in range(3):
+                wavs, sr = model.generate_voice_clone(text=text, language="English", voice_clone_prompt=prompt,
+                                                      do_sample=True, temperature=temperature, max_new_tokens=int(limit * 12.5) + 4)
+                y = np.asarray(wavs[0], dtype=np.float32)
+                if len(y) / sr < limit * 0.97:
+                    break   # (a take that ran to the limit did not end by itself: made again, at most twice)
+                print(f"  take {k} ran on past {limit:.1f} s: again", flush=True)
             y *= level / float(np.sqrt(np.mean(y ** 2)) + 1e-9)          # as loud as the character's other lines
             y = np.clip(y, -0.99, 0.99)
             sf.write(os.path.join(folder, f"take{k}.wav"), y, sr, subtype="PCM_16")
