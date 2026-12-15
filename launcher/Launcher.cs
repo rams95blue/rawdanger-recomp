@@ -354,13 +354,19 @@ namespace RawDangerLauncher
             string tag = "";
             if (file.IndexOf("Type-A", StringComparison.OrdinalIgnoreCase) >= 0) tag = "A";
             else if (file.IndexOf("Type-B", StringComparison.OrdinalIgnoreCase) >= 0) tag = "B";
+            // the two demos by their serials (docs/DEMOS.md); a file name with "demo" in it is a demo only with a demo's serial
+            // (another game's demo disc in the same folder was taken for one)
+            if (d.Serial == "SLPM-60254") { demo = true; tag = "A"; }
+            else if (d.Serial == "SLPM-60273") { demo = true; tag = "B"; }
+            else if (!d.Serial.StartsWith("SLPM-602") && d.Serial != "SLPS-25606") demo = false;
             if (d.Serial == "SLUS-21501") { d.Region = "US"; d.Title = Lang.L("Raw Danger! (USA)", "Raw Danger!（北米版）"); d.GameName = "RawDanger-US"; }
             else if (d.Serial == "SLPS-25606" && !demo) { d.Region = "JP"; d.Title = Lang.L("Zettai Zetsumei Toshi 2 (Japan)", "絶体絶命都市2 -凍てついた記憶たち-（日本版）"); d.GameName = "ZZT2-JP"; }
             else if (d.Serial == "SLES-54587") { d.Region = "EU"; d.Title = Lang.L("Raw Danger! (Europe)", "Raw Danger!（欧州版）"); d.GameName = "RawDanger-EU"; }
-            else if (d.Serial.StartsWith("SLE")) { d.Region = "EU"; d.Title = file; d.GameName = "RawDanger-EU"; }
+            // (v0.10.27: only SLES-54587 is Raw Danger's European release. Every SLE... disc was taken for it before, so another
+            // European game in the discs' folder was used to build the Enhanced Edition and the build failed: issue #4)
             else
             {
-                d.Region = demo ? "JP demo" : (d.Serial.StartsWith("SLU") ? "US" : "JP");
+                d.Region = demo ? "JP demo" : d.Serial.StartsWith("SLU") || d.Serial.StartsWith("SCU") ? "US" : d.Serial.StartsWith("SLE") || d.Serial.StartsWith("SCE") ? "EU" : "JP";
                 d.Title = demo ? Lang.L("Zettai Zetsumei Toshi 2 demo", "絶体絶命都市2 体験版") + (tag != "" ? " Type-" + tag : "") + Lang.L(" (Japan)", "（日本）") : file;
                 d.GameName = demo ? "ZZT2-Demo" + (tag != "" ? tag : "-" + d.Serial.Replace("-", "")) : d.Serial;
             }

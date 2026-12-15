@@ -168,6 +168,12 @@ of the same engine: boot or a save state, frames captured every N frames, compar
 
 ## Pending (as of v0.10.26)
 
+Fixed from the GitHub issues (after v0.10.26): **#3** the portable toolchain failed to unpack Ninja on an F: drive ("Can't
+restore time: Invalid argument"): tar.exe no longer restores the zip's file times, and a failed tar.exe falls back to .NET's
+unzip. **#4** any European disc (an SLE... serial) was taken for Raw Danger's EU release, so another game's disc was used for the
+Enhanced Edition and its build failed: only SLES-54587 is, and the JP demos are told by their serials (SLPM-60254, SLPM-60273), not
+by a file name with "demo" in it.
+
 Bugs reported and still open, first: **a crash at f9147 in scene 21** after the in-game menu, on the 60 steps build (the game
 returned to 0x3DFD3192, a float: a return address written over; v0.10.13 prints the stack when it happens, so the next report
 shows whose); **a crash after loading a map from the debug select** (22a; not seen in v0.10.13: three maps of AREA 01 loaded from it, 1,000 frames each, no stop: an F9 recording of the map that stops would show it); **black spots on the ground in the rain** (22b);

@@ -220,6 +220,9 @@ function Test-AnsiSafe([string]$text) {
     $ansi.GetString($ansi.GetBytes($text)) -ceq $text
 }
 
+# -m: the files get the time they are unpacked at, not the zip's. Some drives refuse a zip's time ("Can't restore time: Invalid
+# argument": an exFAT or FAT32 drive given a time it cannot hold, seen with Ninja's zip on an F: drive, issue #3); the tools do not
+# need it. If tar.exe still fails, the zip is unpacked again with .NET.
 function Unpack-Zip([string]$zip, [string]$into) {
     $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
     $dir = Split-Path -Parent $zip
@@ -228,15 +231,19 @@ function Unpack-Zip([string]$zip, [string]$into) {
     if ((Test-Path -LiteralPath $tar) -and -not $NoTar -and $relative -and (Test-AnsiSafe $name) -and (Test-AnsiSafe $relative)) {
         Push-Location -LiteralPath $dir
         try {
-            & $tar -xf $name -C $relative
-            if ($LASTEXITCODE -ne 0) { Fail "tar.exe could not unpack $zip (exit code $LASTEXITCODE)." }
+            & $tar -x -m -f $name -C $relative
+            $code = $LASTEXITCODE
         }
         finally { Pop-Location }
+        if ($code -eq 0) { return }
+        Say "  tar.exe could not unpack it (exit code $code): unpacking with .NET instead"
+        Get-ChildItem -LiteralPath $into -Force | Remove-Item -Recurse -Force
     }
-    else {
+    try {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [IO.Compression.ZipFile]::ExtractToDirectory($zip, $into)
     }
+    catch { Fail "$zip could not be unpacked: $($_.Exception.Message)" }
 }
 
 function Install-Tool($tool) {
