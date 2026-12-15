@@ -99,6 +99,11 @@ for each character within 20 m:
   batch's vertex count and position scale (one mesh in several sizes gives several signatures). The log line
   (`PS2_SOFT_LOG=1`, or Settings > Debug) names it: `[soft] character 17109A0 model AD8990: 1783 vertices, 1.58 m, chest front:
   sternum 0.083 sides 0.088 (lobes 0.005), a bust, signature 960483D4F1220964`.
+- **Who the character is** (v0.10.27): the game's names table (docs/CHARACTERS.md, `PS2_SOFT_NAMES`) decides first. A minor
+  (Paige Meyer, 16; her classmate Emily Rose; every Student and Kid; two whose ages the game leaves open) never gets a bust: not by
+  shape, list or test. An adult woman by the game's label (Woman, Waitress, Female Customer, Old Lady, Information Clerk) or name
+  (Stephanie, Amber, Kelly) gets one, whatever her model's size (the waitresses' meshes measure 1.40 m). A man or a crowd label
+  only by hand. Characters with no entry (some never speak) fall back to the rules below.
 - **A bust** where the chest's front, in a band from 14 cm above the chest bone to 8 cm below, stands out at the sides
   (|x| 5-12 cm) 3 cm or more beyond the middle (|x| < 2.5 cm): two lobes. Measured on the models seen: the banquet hall's
   48-bone woman 8.1 cm; every other model between -2.2 and +1.5 cm, women in jackets included (these meshes are flat there), so

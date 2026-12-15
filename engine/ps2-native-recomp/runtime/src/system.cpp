@@ -2655,6 +2655,59 @@ std::uint32_t soft_alloc(std::uint32_t bytes) {
     return at;
 }
 
+// Who a character is, from the game's own table of names (PS2_SOFT_NAMES="TABLE,STRIDE", US program: 0x406628, 0x14 bytes an
+// entry: the label shown before the name is known ("Man", "Woman", "Waitress"...), the surname, the first name, flags, and the
+// character's number + 1; docs/CHARACTERS.md). Character 92 is "Woman / Information Clerk", 6 is Stephanie McMurrough, the banquet
+// hall's four shared models are the waiters, the waitresses and the guards. A minor never gets a bust, whatever the model, a list
+// or a test says: Paige Meyer (16) and her classmate Emily Rose, every student and kid, and the few named women whose age the
+// game leaves open (Maya Randall, Beth Callaway). Adult women: the labels Woman, Waitress, Female Customer, Old Lady,
+// Information Clerk, and Stephanie, Amber, Kelly (a student teacher).
+enum SoftWho { kWhoUnknown = 0, kWhoWoman = 1, kWhoOther = 2, kWhoMinor = 3 };
+struct SoftName { int who = kWhoUnknown; std::string label; };
+const SoftName &soft_name(std::uint32_t index) {
+    static std::unordered_map<std::uint32_t, SoftName> names;
+    static bool read = false;
+    static const SoftName none;
+    if (!read) {
+        read = true;
+        unsigned long table = 0, stride = 0;
+        const char *v = std::getenv("PS2_SOFT_NAMES");
+        if (v && std::sscanf(v, "%lx,%lx", &table, &stride) == 2 && stride >= 20)
+            for (std::uint32_t a = static_cast<std::uint32_t>(table), n = 0; n < 400 && in_ram(ld32(a)); a += static_cast<std::uint32_t>(stride), ++n) {
+                const auto text = [](std::uint32_t p) {
+                    std::string t;
+                    for (std::uint32_t k = 0; k < 48 && in_ram(p + k); ++k) {
+                        const char c = static_cast<char>(ld8(p + k));
+                        if (!c) break;
+                        t += c;
+                    }
+                    while (!t.empty() && t.back() == ' ') t.pop_back();
+                    return t;
+                };
+                const std::string label = text(ld32(a)), surname = text(ld32(a + 4)), first = text(ld32(a + 8));
+                const std::uint32_t id = ld32(a + 16);
+                if (!id || id > 1000) continue;
+                const auto any = [&](const char *word) { return label.find(word) != std::string::npos || surname.find(word) != std::string::npos || first.find(word) != std::string::npos; };
+                const auto first_is = [&](std::initializer_list<const char *> list) {
+                    for (const char *x : list) if (first == x) return true;
+                    return false;
+                };
+                SoftName e;
+                e.label = first == surname || first.empty() ? surname : first + " " + surname;   // ("Waitress"; "Sophia Briggs")
+                if (label != surname && !label.empty()) e.label += " / " + label;                  // ("Sophia Briggs / Woman")
+                if (any("Student") || any("Kid") || any("Girl") || any("Boy") || first_is({"Paige", "Emily", "Maya", "Beth"}) || surname == "Beth Callaway")
+                    e.who = kWhoMinor;
+                else if (label == "Woman" || any("Waitress") || any("Female") || any("Old Lady") || any("Information Clerk") || first_is({"Stephanie", "Amber", "Kelly"}))
+                    e.who = kWhoWoman;
+                else
+                    e.who = kWhoOther;
+                names[id - 1] = e;
+            }
+    }
+    const auto it = names.find(index);
+    return it == names.end() ? none : it->second;
+}
+
 std::uint64_t soft_signature(std::uint32_t file, std::uint32_t span) {
     // the model by its pieces' headers (bones, counts), lengths and first batches (vertex count, position scale): not the vertices
     // themselves, which are what moves. A body's sizes made from one mesh differ in their lengths and scales.
@@ -2774,6 +2827,9 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
         }
         const std::uint64_t sig = soft_signature(file, span);
         const bool listed = std::find(g_soft_listed.begin(), g_soft_listed.end(), sig) != g_soft_listed.end();
+        std::uint32_t index = 0xFFFFFFFFu;
+        for (std::uint32_t c = 0; c < 235 && index == 0xFFFFFFFFu; ++c) if (ld32(g_head.table + 4u * c) == ch) index = c;
+        const SoftName &who = soft_name(index);
         bool tested = g_soft_test == 999 || (g_soft_test == -2 && ch == g_soft_nearest);
         if (const char *v = std::getenv("PS2_SOFT_FORCE"); v && *v)   // (tests: these characters' numbers get a bust, moving as usual)
             for (const char *at = v; *at;) {
@@ -2784,7 +2840,11 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
                 at = *end ? end + 1 : end;
             }   // (PS2_SOFT_TEST: that character gets a bust whatever its shape, to see the region)
         for (std::uint32_t c = 0; c < 235 && !tested; ++c) tested = ld32(g_head.table + 4u * c) == ch && g_soft_test == static_cast<int>(c);
-        bust = height >= 1.5f && ((sternum > -1e8f && side > -1e8f && side - sternum >= 0.03f) || listed || tested);
+        const bool lobes = sternum > -1e8f && side > -1e8f && side - sternum >= 0.03f;
+        if (who.who == kWhoMinor) bust = false;                                   // (never: not a list, not a test)
+        else if (who.who == kWhoWoman) bust = true;                               // (the game says so; its models' sizes vary: no height test)
+        else if (who.who == kWhoOther) bust = height >= 1.5f && (listed || tested);   // (a man or a crowd label: only by hand)
+        else bust = height >= 1.5f && (lobes || listed || tested);                // (no name: the shape or a list, adults' sizes only)
         if (bust) {
             for (const V &v : all) {
                 if (v.wc < 0.6f || v.p[1] < chest[1] - 0.14f || v.p[1] > chest[1] + 0.08f) continue;
@@ -2796,8 +2856,10 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
             }
         }
         if (log)
-            std::fprintf(stderr, "[soft] character %06X model %06X: %zu vertices, %.2f m, chest front: sternum %.3f sides %.3f (lobes %.3f)%s, signature %016llX\n",
-                         ch, model, all.size(), height, sternum, side, side - sternum, bust ? ", a bust" : "", static_cast<unsigned long long>(sig));
+            std::fprintf(stderr, "[soft] character %u (%06X, %s%s) model %06X: %zu vertices, %.2f m, chest front: sternum %.3f sides %.3f (lobes %.3f)%s, signature %016llX\n",
+                         index, ch, who.label.empty() ? "no name" : who.label.c_str(),
+                         who.who == kWhoWoman ? ", a woman" : who.who == kWhoMinor ? ", a minor" : "", model, all.size(), height, sternum, side, side - sternum,
+                         bust ? ", a bust" : "", static_cast<unsigned long long>(sig));
     }
     for (int s = 0; s < 2 && bust; ++s) {
         if (side_n[s] < 2.0f) continue;

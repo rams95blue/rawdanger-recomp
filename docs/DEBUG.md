@@ -125,6 +125,13 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.27 (in progress): who the characters are
+
+- The soft regions' log names each character from the game's names table: `[soft] character 92 (17109A0, Information Clerk /
+  Woman, a woman) model ...`, `character 44 (..., Waitress, a woman)`, `character 61 (..., Janitor)`; `a minor` where the game
+  says so (never a bust, not even with the test rows). `PS2_SOFT_NAMES="TABLE,STRIDE"` (set by the launcher for US builds:
+  "406628,14"); without it, the shape, the list and the 1.5 m height decide as in v0.10.26.
+
 ## v0.10.26: soft regions, decomp switches
 
 - **Settings > Debug > Soft regions** (with Body language): `off` / `on` / `the nearest held up` (the nearest character within 20 m
