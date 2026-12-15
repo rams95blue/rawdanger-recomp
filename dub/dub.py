@@ -276,6 +276,54 @@ def names_for(names, line):
     return here
 
 
+class VoiceJudge:
+    """Who a take sounds like: the ECAPA voice print (the one `speakers` uses) of a take against its speaker's own recordings.
+    A cloned take can drift (another gender, another age, a flat or a shouted tone where the speaker never is): its print is
+    then far from the speaker's. `bar` is what a take must reach to count as that person: the speaker's own lines' match to
+    their middle, less 0.25 (some speakers vary more), never under 0.35. Same person: about 0.6-0.85; another gender: under 0.3."""
+
+    def __init__(self, known):
+        import numpy as np
+        import torch
+        import torchaudio
+        from speechbrain.inference.speaker import EncoderClassifier
+        self.np, self.torch, self.ta = np, torch, torchaudio
+        device = "cuda:0" if torch.cuda.is_available() else "cpu"
+        self.device = device
+        self.enc = EncoderClassifier.from_hparams(source="speechbrain/spkrec-ecapa-voxceleb", savedir=os.path.join(HERE, "models", "ecapa"),
+                                                  run_opts={"device": device})
+        self.known = known
+
+    def target(self, names, side):
+        """the speaker's middle and the bar, from the prints of their recorded lines (names: line names, side: us / jp)"""
+        np = self.np
+        prints = [self.known[f"{side}/{n}"] for n in names if f"{side}/{n}" in self.known]
+        if not prints:
+            return None
+        E = np.stack(prints)
+        centre = E.mean(axis=0)
+        centre /= np.linalg.norm(centre) or 1.0
+        own = float(np.mean(E @ centre)) if len(prints) > 1 else 0.75
+        return centre, max(0.35, own - 0.25)
+
+    def match(self, y, sr, target):
+        if target is None:
+            return None
+        t = self.torch.from_numpy(self.np.asarray(y, dtype="float32")).unsqueeze(0)
+        if sr != 16000:
+            t = self.ta.functional.resample(t, sr, 16000)
+        with self.torch.no_grad():
+            e = self.enc.encode_batch(t.to(self.device)).squeeze().cpu().numpy()
+        n = self.np.linalg.norm(e)
+        return float(e @ target[0] / n) if n > 1e-6 else 0.0
+
+
+def speaker_lines(lines, speaker, side):
+    """a speaker's recorded lines in one language (the audit's speaker column)"""
+    col = "recorded_us" if side == "us" else "recorded_jp"
+    return [n for n, r in lines.items() if speaker in (r.get("speaker") or "").split()[:1] and r.get(col) == "1" and not n[:1].isdigit()]
+
+
 def cmd_generate(a):
     import numpy as np
     import soundfile as sf
@@ -297,9 +345,17 @@ def cmd_generate(a):
 
     cuda = torch.cuda.is_available()
     model = Qwen3TTSModel.from_pretrained(model_id, device_map="cuda:0" if cuda else "cpu", dtype=torch.bfloat16 if cuda else torch.float32)
+    known = dict(np.load(os.path.join(DATA, "voices.npz"), allow_pickle=True)) if os.path.exists(os.path.join(DATA, "voices.npz")) else {}
+    judge = VoiceJudge(known)
+    tries = ini.getint("model", "voice_tries", fallback=4)
     for t in targets:
         name = t["voice_file"][6:-4]
         r = refs.get(name, {})
+        # who says it (references.csv: the speaker the game names, or the one its voice belongs to) and what they sound like
+        who = re.match(r"(\d+)\s*(.*?)\s*(\(.*)?$", r.get("speaker", "") or "")
+        speaker_id, speaker_name = (who.group(1), who.group(2).split(";")[0].strip()) if who else ("", r.get("speaker", "") or "nearest voices")
+        if "nearest" in (r.get("speaker", "") or ""):
+            speaker_id = ""   # (the references are the nearest voices, not a named speaker's lines: they are what it must sound like)
         picks = [r.get(f"reference_{i}", "") for i in (1, 2, 3)]
         picks = [p for p in picks if p]
         if not picks:
@@ -320,8 +376,7 @@ def cmd_generate(a):
         text = say(t["english"] or lines.get(name, {}).get("english", ""), names_for(names, name))
         folder = os.path.join(HERE, "takes", name)
         os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, "text.txt"), "w", encoding="utf-8") as f:
-            f.write(f"said: {text}\nreferences: {', '.join(picks)}\nJapanese: {t['japanese']}\n")
+        target = judge.target(speaker_lines(lines, speaker_id, "us") if speaker_id else picks, "us")
         jp = os.path.join(DATA, "jp", name + ".wav")
         if os.path.exists(jp):
             shutil.copyfile(jp, os.path.join(folder, "original_jp.wav"))
@@ -332,18 +387,39 @@ def cmd_generate(a):
         jp_seconds = float(t.get("seconds_of_the_other_language") or 0)
         limit = jp_seconds * 1.5 + 1.0 if jp_seconds > 0 else 1.5 + 0.45 * len(text.split())
         limit = min(max(limit, 1.5), 25.0)
+        made = []
         for k in range(1, takes + 1):
-            for attempt in range(3):
+            best = None
+            for attempt in range(tries + 1):
                 wavs, sr = model.generate_voice_clone(text=text, language="English", voice_clone_prompt=prompt,
                                                       do_sample=True, temperature=temperature, max_new_tokens=int(limit * 12.5) + 4)
                 y = np.asarray(wavs[0], dtype=np.float32)
-                if len(y) / sr < limit * 0.97:
-                    break   # (a take that ran to the limit did not end by itself: made again, at most twice)
-                print(f"  take {k} ran on past {limit:.1f} s: again", flush=True)
-            y *= level / float(np.sqrt(np.mean(y ** 2)) + 1e-9)          # as loud as the character's other lines
-            y = np.clip(y, -0.99, 0.99)
+                if len(y) / sr >= limit * 0.97:
+                    print(f"  take {k} ran on past {limit:.1f} s: again", flush=True)   # (it did not end by itself)
+                    continue
+                m = judge.match(y, sr, target)
+                if best is None or (m or 0) > (best[0] or 0):
+                    best = (m, y, sr)
+                if m is None or m >= target[1]:
+                    break
+                print(f"  take {k}: does not sound like {speaker_name} (voice {m:.2f}, needs {target[1]:.2f}): again", flush=True)
+            if best is None:
+                continue
+            m, y, sr = best
+            y = np.clip(y * (level / float(np.sqrt(np.mean(y ** 2)) + 1e-9)), -0.99, 0.99)   # as loud as the speaker's lines
+            made.append((m, y, sr))
+        # the takes in order of how much they sound like the speaker: take1 the closest
+        made.sort(key=lambda x: -(x[0] or 0))
+        for old_take in [f for f in os.listdir(folder) if re.fullmatch(r"take\d+\.wav", f)]:
+            os.remove(os.path.join(folder, old_take))
+        for k, (m, y, sr) in enumerate(made, 1):
             sf.write(os.path.join(folder, f"take{k}.wav"), y, sr, subtype="PCM_16")
-        print(f"{name}: {takes} takes of \"{text}\" -> {folder}", flush=True)
+        matches = " ".join(f"{k}:{m:.2f}" if m is not None else f"{k}:?" for k, (m, _, _) in enumerate(made, 1))
+        with open(os.path.join(folder, "text.txt"), "w", encoding="utf-8") as f:
+            f.write(f"speaker: {speaker_name}" + (f" ({speaker_id})" if speaker_id else "") + "\n"
+                    f"said: {text}\nvoice match: {matches}" + (f" (the speaker's own lines: {target[1] + 0.25:.2f})" if target else "") + "\n"
+                    f"references: {', '.join(picks)}\nJapanese: {t['japanese']}\n")
+        print(f"{name}: {speaker_name}: {len(made)} takes of \"{text}\" (voice match {matches}) -> {folder}", flush=True)
     print("Listen, then: python dub/dub.py pick NAME N  (or copy the take to dub/final/NAME.wav yourself)")
 
 
@@ -413,16 +489,29 @@ def cmd_text(a):
     out_root = os.path.join(HERE, "final_text")
     done_path = os.path.join(out_root, "done.csv")
     os.makedirs(out_root, exist_ok=True)
+    if os.path.exists(done_path):
+        with open(done_path, encoding="utf-8-sig") as f:
+            if "speaker_name" not in f.readline():
+                f.close()
+                os.replace(done_path, os.path.join(out_root, "done_before_voice_check.csv"))   # (an older list's columns)
     new_log = not os.path.exists(done_path)
     log = open(done_path, "a", newline="", encoding="utf-8-sig")
     logw = csv.writer(log)
     if new_log:
-        logw.writerow(["key", "lang", "speaker", "kept_take", "seconds", "expected", "said", "references"])
+        logw.writerow(["key", "lang", "speaker", "speaker_name", "voice_match", "sounds_like_them", "seconds", "expected", "said", "references"])
 
     cuda = torch.cuda.is_available()
     model_id = ini.get("model", "tts", fallback="Qwen/Qwen3-TTS-12Hz-1.7B-Base")
     temperature = ini.getfloat("model", "temperature", fallback=0.8)
     model = Qwen3TTSModel.from_pretrained(model_id, device_map="cuda:0" if cuda else "cpu", dtype=torch.bfloat16 if cuda else torch.float32)
+    judge = VoiceJudge(known)
+    tries = ini.getint("model", "voice_tries", fallback=4)
+    speaker_name = {}
+    for n, r in voiced.items():
+        for k, w in enumerate((r.get("speaker") or "").split()):
+            nm = (r.get("speaker_name") or "").split(";")
+            if k < len(nm) and nm[k].strip():
+                speaker_name.setdefault(w, nm[k].strip())
     prompts = {}
     total = sum(1 for r in todo for lang in langs)
     made = skipped = 0
@@ -462,34 +551,54 @@ def cmd_text(a):
                             said.append(say(voiced[n][col], names_en) if lang == "en" else say_ja(voiced[n][col], names_ja))
                     ref = np.concatenate(audio[:-1])
                     prompts[(speaker, lang)] = (model.create_voice_clone_prompt(ref_audio=(ref, rate), ref_text=" ".join(said)),
-                                                float(np.sqrt(np.mean(ref ** 2)) + 1e-9), pace, refs)
+                                                float(np.sqrt(np.mean(ref ** 2)) + 1e-9), pace, refs,
+                                                judge.target(speaker_lines(voiced, speaker, side), side))
             p = prompts[(speaker, lang)]
             if p is None:
                 skipped += 1
                 continue
-            prompt, level, pace, refs = p
+            prompt, level, pace, refs, target = p
+            who = speaker_name.get(speaker, f"character {speaker}")
             expected = max(0.6, pace * len(re.sub(r"\W", "", text)))
             limit = min(max(expected * 1.8 + 1.0, 1.5), 25.0)
             takes = []
             for k in range(a.takes):
-                for attempt in range(3):
+                # a take must sound like the speaker (VoiceJudge): one that drifts (gender, tone) is made again
+                best = None
+                for attempt in range(tries + 1):
                     wavs, sr = model.generate_voice_clone(text=text, language="English" if lang == "en" else "Japanese", voice_clone_prompt=prompt,
                                                           do_sample=True, temperature=temperature, max_new_tokens=int(limit * 12.5) + 4)
                     y = np.asarray(wavs[0], dtype=np.float32)
-                    if len(y) / sr < limit * 0.97:
+                    if len(y) / sr >= limit * 0.97:
+                        continue
+                    m = judge.match(y, sr, target)
+                    if best is None or (m or 0) > (best[0] or 0):
+                        best = (m, y, sr)
+                    if m is None or m >= target[1]:
                         break
-                takes.append((abs(np.log((len(y) / sr) / expected)), y, sr))
-            score, y, sr = min(takes, key=lambda x: x[0])
+                if best is not None:
+                    takes.append(best)
+            if not takes:
+                skipped += 1
+                continue
+            # kept: of the takes that sound like the speaker, the one whose length fits their pace; else the closest voice
+            good = [t for t in takes if t[0] is None or target is None or t[0] >= target[1]]
+            pool = good or [max(takes, key=lambda t: t[0] or 0)]
+            m, y, sr = min(pool, key=lambda t: abs(np.log((len(t[1]) / t[2]) / expected)))
             y = np.clip(y * (level / float(np.sqrt(np.mean(y ** 2)) + 1e-9)), -0.99, 0.99)
             os.makedirs(os.path.dirname(out), exist_ok=True)
             sf.write(out, y, sr, subtype="PCM_16")
-            logw.writerow([r["key"], lang, speaker, [t[0] for t in takes].index(score) + 1, "%.2f" % (len(y) / sr), "%.2f" % expected, text, " ".join(refs)])
+            logw.writerow([r["key"], lang, speaker, who, "%.2f" % m if m is not None else "", "yes" if good else "NO: check it",
+                           "%.2f" % (len(y) / sr), "%.2f" % expected, text, " ".join(refs)])
+            if not good:
+                print(f"  {r['key']} {lang}: no take sounded like {who} (best {m:.2f}): kept, marked in done.csv", flush=True)
             log.flush()
             made += 1
             if made % 10 == 0 or made == 1:
                 rate_s = (time.time() - started) / made
                 left = total - made - skipped
-                print(f"  {made + skipped}/{total} ({made} made, {skipped} skipped or done); about {left * rate_s / 3600:.1f} h left", flush=True)
+                print(f"  {made + skipped}/{total} ({made} made, {skipped} skipped or done); about {left * rate_s / 3600:.1f} h left;"
+                      f" last: {who} ({lang}) \"{text[:50]}\"", flush=True)
     log.close()
     print(f"text lines: {made} made, {skipped} skipped or already done -> {out_root}")
 
@@ -536,7 +645,8 @@ REPO = "rams95blue/rawdanger-recomp"
 def cmd_wizard(a):
     """Step by step: listen to each silent line's takes and keep one (dub/final), build dub/dub_pack.zip, open GitHub on the
     release "dub-pack" (made as a pre-release, so the game's own release stays the latest) and the zip's folder, to attach it.
-    Keys: 1-4 listen to a take, J the Japanese original, Enter keep the take last heard, S skip, B back, Q stop and go to the pack."""
+    Keys: 1-4 listen to a take, J the Japanese original, Enter keep the take last heard, S skip, B back, Q stop and go to the pack.
+    Each line shows who says it and how much each take sounds like them (take1 the closest)."""
     import json
     import urllib.request
     import webbrowser
@@ -599,7 +709,7 @@ def cmd_wizard(a):
             line()
             line(f"[{i + 1}/{len(todo)}] {n}" + ("   (picked before)" if os.path.exists(os.path.join(final, n + ".wav")) else ""))
             for t in info.splitlines():
-                if t.startswith(("said:", "Japanese:")):
+                if t.startswith(("speaker:", "said:", "voice match:", "Japanese:")):
                     line("   " + t)
             line(f"   takes: {' '.join(str(k + 1) for k in range(len(takes)))}" + ("   J: Japanese original" if os.path.exists(os.path.join(folder, "original_jp.wav")) else ""))
             heard = None

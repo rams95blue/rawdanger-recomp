@@ -102,3 +102,18 @@ The launcher's **Voice pack** button (in its header) downloads it from
 `https://github.com/rams95blue/rawdanger-recomp/releases/download/dub-pack/dub_pack.zip` into `dub\`. The zip holds
 `final\NAME.wav` (the silent lines, NAME the game's voice file; `NAME.jp.wav` a Japanese one), `final_text\en|ja\KEY.wav` (the
 unvoiced lines, keys in `dub\data\text_lines.csv`) and `dub_pack.json`; any 16-bit PCM WAV works.
+
+## Who is speaking, and does the take sound like them
+
+Every take is checked against **its speaker's own voice**: the speaker the game names for the line (`references.csv`, the
+`speaker` column), and their voice print (the same ECAPA print `speakers` makes) from all their recorded lines in that
+language. A cloned take can drift: another gender, another age, a tone the character never has. Its print is then far from
+the speaker's, and the take is made again (up to 4 more tries, `dub.ini [model] voice_tries`); the closest is kept.
+
+- The bar: the speaker's own lines' match to their middle, less 0.25, never under 0.35. The same person usually scores 0.6-0.85;
+  another gender under 0.3.
+- **Silent lines** (DUB.bat): `take1.wav` is always the closest to the speaker; `text.txt` says who speaks
+  (`speaker: Stephanie McMurrough (6)`), and each take's match (`voice match: 1:0.82 2:0.77 3:0.71 4:0.64`). The wizard shows both.
+- **Unvoiced lines** (UNVOICED_LINES.bat): of the takes that sound like the speaker, the one whose length fits their pace is
+  kept. `dub\final_text\done.csv` lists the speaker's name, the match, and `NO: check it` where no take reached the bar (kept
+  anyway, the closest): listen to those first. The run's progress line names the last speaker.
