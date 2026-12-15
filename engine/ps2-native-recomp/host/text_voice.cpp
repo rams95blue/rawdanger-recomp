@@ -1,4 +1,5 @@
 // rawdanger-recomp v0.10.27: the dub of the game's unvoiced lines (dub/dub.py text, tools/rd_text_lines.py, dub/README.md).
+// NOT READY YET: work in progress (not heard in the game yet; no voice pack is published). Off unless dub\final_text is there.
 //
 // When a message box opens a line with no voice, the subtitle hook (runtime/src/system.cpp, host call 204) hands over its key,
 // "CCCCCCCC-SS": the CRC-32 of its text and its speaker (the player's character for a line with none). If

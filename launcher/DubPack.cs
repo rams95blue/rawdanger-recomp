@@ -1,3 +1,4 @@
+// NOT READY YET (work in progress): no voice pack is published; the button says so when GitHub has none.
 // The AI dub's voice pack (dub\README.md): the lines the kit made (dub\final: the silent English lines; dub\final_text: the
 // unvoiced lines in English and Japanese), downloaded as one zip from the project's GitHub release "dub-pack" (dub_pack.zip,
 // made by dub\dub.py pack) and unpacked into dub\. The unvoiced lines play at once (the engine reads dub\final_text); the

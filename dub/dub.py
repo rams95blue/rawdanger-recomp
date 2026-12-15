@@ -8,7 +8,7 @@
   python dub/dub.py pick NAME N     use take N of a line: copied to dub/final/<NAME>.wav
   python dub/dub.py status     what is done
   python dub/dub.py all        export, speakers, generate
-  python dub/dub.py text       the unvoiced text lines (tools/rd_text_lines.py: who says each one) in English and Japanese,
+  python dub/dub.py text       (NOT READY YET: UNVOICED_LINES.bat) the unvoiced text lines (tools/rd_text_lines.py: who says each one) in English and Japanese,
                                two takes each, the better kept: dub/final_text/en|ja/KEY.wav (resumes where it stopped)
   python dub/dub.py pack       dub/dub_pack.zip: every picked line (final, final_text) for the launcher to download
 
@@ -360,7 +360,8 @@ def say_ja(text, names):
 
 
 def cmd_text(a):
-    """Every unvoiced line that someone says (dub/data/text_lines.csv, from tools/rd_text_lines.py), cloned from its speaker's
+    """NOT READY YET (work in progress: the takes not checked by ear, the game's playback not heard yet).
+    Every unvoiced line that someone says (dub/data/text_lines.csv, from tools/rd_text_lines.py), cloned from its speaker's
     own voiced lines in each language: two takes, the one whose length is nearest what that speaker takes for so many letters
     kept (a take that runs on is made again). Written as dub/final_text/en/KEY.wav and ja/KEY.wav (the engine plays them when
     the line's box opens); dub/final_text/done.csv says which takes were kept. Stops any time; run again to go on."""

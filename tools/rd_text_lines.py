@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """The game's text lines that have no voice, with who says them: for the AI dub of unvoiced lines (dub/dub.py text).
 
+NOT READY YET: the dub of unvoiced lines (dub/UNVOICED_LINES.bat) is work in progress.
+
 A message record of a map program (OVERLAY\\*.BIN in the ROOT archive) is 8 words: the text, the voice file's name (0: none),
 1 (voiced) or 0, a number (-1 for most unvoiced ones), three zeros and the flags. The flags' low byte is the speaking
 character's number in the characters' table (docs/CHARACTERS.md), 0xFF none; the next byte 0xFF goes with it; byte 2 is the

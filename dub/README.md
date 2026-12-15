@@ -65,10 +65,13 @@ A neutral call ("Hey...!") fits everyone; a name in `dub.ini` fits one hero.
 - `Japanese voices: N groups`: the voice groups written to `speakers.csv`; the references come from each line's speaker
   (`references.csv` says how each was chosen).
 
-## The lines with no voice (DUBALL.bat)
+## The lines with no voice (UNVOICED_LINES.bat): NOT READY YET
+
+**Work in progress.** The pieces below are written but not finished: the takes are not checked by ear yet, the engine's
+playback of these lines has not been heard in the game, and no voice pack is published. Use it to try it, not to rely on it.
 
 About 1,840 of the game's texts are said by someone but have no recording at all: the heroes' thoughts on what they examine,
-NPCs' talk. `DUBALL.bat` (`dub.py text`) makes them in English and Japanese:
+NPCs' talk. `UNVOICED_LINES.bat` (`dub.py text`) makes them in English and Japanese:
 
 - **Who says each line** comes from the game itself (`tools/rd_text_lines.py`, `dub\data\text_lines.csv`): a message record's
   speaker; with none, in a chapter's maps, that chapter's hero (M1 Joshua, M2 Amber, M3 Isaac, M4 Paige, M5 Ivan, M6 Keith).
@@ -77,7 +80,7 @@ NPCs' talk. `DUBALL.bat` (`dub.py text`) makes them in English and Japanese:
   Japanese program's names table, `names_jp.csv`; `dub.ini [names_ja]` can give readings, e.g. `PIF,1 = かずや`).
 - **The voice**: that speaker's own recorded lines in the same language. Two takes, the one whose length fits that speaker's
   pace kept; a take that runs on is made again. `dub\final_text\en|ja\KEY.wav`, `done.csv` lists what was kept.
-- It resumes: stop it any time, run it again. `DUBALL.bat --lang en` (or `ja`) for one language, `--only M1_01_00` for one map.
+- It resumes: stop it any time, run it again. `UNVOICED_LINES.bat --lang en` (or `ja`) for one language, `--only M1_01_00` for one map.
 - At the end, `dub\dub_pack.zip`: `final\` (the picked silent lines) and `final_text\`. Put it on the project's GitHub release
   **dub-pack** as `dub_pack.zip`; the launcher's **Voice pack (AI dub)** button downloads it into `dub\`.
 

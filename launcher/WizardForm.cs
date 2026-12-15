@@ -326,7 +326,7 @@ namespace RawDangerLauncher
             library.Controls.Add(tip);
             MakeButton(library, Lang.L("Build a game  >", "ゲームをビルド  >"), 668, 410, 200, 34, false, delegate { Go(choose); ShowTab(true); });
             // the AI dub's voice pack (DubPack.cs): the lines with no voice spoken, the silent English lines filled
-            MakeButton(library, Lang.L("Voice pack (AI dub)", "ボイスパック（AI 吹き替え）"), 28, 456, 240, 30, false, delegate
+            MakeButton(library, Lang.L("Voice pack (AI dub, not ready yet)", "ボイスパック（AI 吹き替え・準備中）"), 28, 456, 240, 30, false, delegate
             {
                 string have = DubPack.Installed();
                 if (MessageBox.Show(this, (have == "" ? "" : Lang.L("Now in dub\\: ", "dub\\ の現在の内容: ") + have + "\n\n")
