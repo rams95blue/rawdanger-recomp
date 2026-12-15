@@ -38,7 +38,7 @@ if ($cuda -ne "1") {
         if (-not $LASTEXITCODE) { $done = $true; break }
     }
     if (-not $done) {
-        Write-Host "no CUDA build of torch $tv: the newest CUDA build instead (qwen-tts may warn about the version)" -ForegroundColor Yellow
+        Write-Host "no CUDA build of torch ${tv}: the newest CUDA build instead (qwen-tts may warn about the version)" -ForegroundColor Yellow
         uv pip install --python $py --reinstall torch torchaudio --index-url "https://download.pytorch.org/whl/cu128"
     }
 }
