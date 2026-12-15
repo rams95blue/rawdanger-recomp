@@ -71,3 +71,8 @@
 0x0024B060	opmovie_setup	OPMOVIE (scene 9): starts the film (jal 0x213050 at 0x24B07C), its step 0x24B020 waits for the end or Start, then 0x24AFF0 (-> TITLE)
 0x00007F0C	skip_movie_switch	word: [Skip opening movie] (0 skips; 0x7F08 is [Free camera tilt]'s)
 0x005FDC60	camera_block_first	the first-person camera block (mode 1): +0xC0 the view direction, +0xD0 the eye, +0xE0 / +0xE4 pitch and yaw, +0x3DC the yaw at the switch
+0x00323C00	model_bind_setup	at a model's load: each bone's block +0x90 = inverse of +0x50 (0x2D87F0), the bones' build flags cleared
+0x00323CF0	model_bind_bone	one bone's bind pose from its parent's (recursive), block +0x50
+0x00323E40	model_build	builds every bone of a model (0x323FB0 each; [Head follows camera] calls the engine at 0x323EA4)
+0x00323ED0	model_bone_at	a0 the model, a1 the number: the bone (a dummy at 0x708E50 when out of range)
+0x002D87F0	matrix_inverse	a0 out, a1 in (4x4)
