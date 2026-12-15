@@ -74,3 +74,29 @@ from it. Searching both whole discs for every one of the 137 names:
 
 So in the Enhanced Edition every Japanese line that the US script has a place for is used (4687 lines), the sound banks'
 shouts and calls included.
+
+## Silent lines: what an NPC with no voice is (v0.10.25, tools/rd_voice_audit.py)
+
+`python tools/rd_voice_audit.py --us US.iso --jp JP.iso --out FOLDER` reads every map program of both discs (in the ROOT
+archive: OVERLAY\DISC\*.BIN), follows each message structure (0x20 bytes: text pointer, voice name pointer, 1, a number,
+flags; the program's load address is found from the structures themselves), and checks the voice each line names against
+that disc's voice archive, measuring the recording (length, loudest sample). It writes:
+
+- `voice_audit.csv`: every line, its status, both recordings' length and loudness, the maps using it, the English and the
+  Japanese text.
+- `dub_targets.csv`: the lines to dub, with the voice file name the game looks for (VOICE\<name>.VOI in STR.DAT).
+
+What it found on the retail discs:
+
+| | Lines |
+|---|---|
+| Voiced on both discs | 3,812 |
+| **English recording is silence** (a 1.02 s or 2.05 s placeholder; the Japanese line is real) | **30**: mostly characters calling the hero's name ([PL], [PIF,n]: a name the player chooses), and NPC lines such as the nurse's "Your uniform is soaking wet", the restroom "I'm in here... Ugh... I ate too much...", "This is good stuff!", "Look. The water stopped." |
+| Japanese only, used by the Japanese script | 11 (area 4's MES_04_02_00 scene, rewritten in the US release) |
+| English only | 1 (MES_04_03_00_104_EVE, and its recording is silence too) |
+| Japanese recording is silence | 0 |
+| A message with text but no voice file named | none that is dialogue (examine texts, signs and menus are written to be read) |
+| A named voice file missing from its disc | 0 |
+
+So in the Enhanced Edition with Japanese voices every line is heard; with English voices those 30 lines are silent, as on
+the US PlayStation 2 release.
