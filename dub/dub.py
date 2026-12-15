@@ -14,6 +14,7 @@ recording (tools/rd_hybrid.py --dub): rebuild the game after picking. Settings: 
 """
 import argparse
 import configparser
+import collections
 import csv
 import os
 import re
@@ -42,13 +43,22 @@ takes = 4
 temperature = 0.8
 
 [names]
-; what the name tags in the texts are said as. [PL] is the hero being played, [PIF,n] / [PIL,n] the first / last name of
-; character n. Left empty, a line that is only a name is said as a neutral call ("Hey...!"), and a name inside a line is left out.
+; what the name tags in the texts are said as: [PIF,n] / [PIL,n] the first / last name of the game's character n (its names
+; table, docs/CHARACTERS.md); [PL] the hero being played: left empty, chapter N's hero (MES_0N_...: character N below).
+; A line that is only an empty name is said as a neutral call ("Hey...!").
 PL =
-PIF,1 =
-PIL,1 =
-PIF,2 =
-PIL,2 =
+PIF,1 = Joshua
+PIL,1 = Harwell
+PIF,2 = Amber
+PIL,2 = Brazil
+PIF,3 = Isaac
+PIL,3 = Schiller
+PIF,4 = Paige
+PIL,4 = Meyer
+PIF,5 = Ivan
+PIL,5 = Kozlov
+PIF,6 = Keith
+PIL,6 = Helm
 """
 
 
@@ -137,34 +147,64 @@ def cmd_speakers(a):
     group_of = dict(zip(jp_names, groups))
     print(f"Japanese voices: {len(set(groups))} groups over {len(jp_names)} lines (threshold {a.threshold})")
 
+    def english_ok(n):
+        r = lines.get(n)
+        return (r is not None and f"us/{n}" in known and 1.5 <= float(r["seconds_us"] or 0) <= 12.0 and r["english"]
+                and not n[:1].isdigit())
+
+    def best_of(cand):
+        """the English voices of the candidates: the biggest group of similar ones (one actor), its lines nearest its middle"""
+        E = np.stack([known["us/" + n] for n in cand])
+        if len(cand) >= 4:
+            sub = AgglomerativeClustering(n_clusters=None, metric="cosine", linkage="average", distance_threshold=a.threshold).fit_predict(E)
+            main = np.bincount(sub).argmax()
+            keep = [i for i, s in enumerate(sub) if s == main]
+        else:
+            keep = list(range(len(cand)))
+        centre = E[keep].mean(axis=0)
+        return [cand[i] for i in sorted(keep, key=lambda i: -float(E[i] @ centre))[:3]]
+
+    # who says each line: the game's message structures name the speaker (the audit's speaker column, a character's number)
+    said_by = collections.defaultdict(list)
+    for n, r in lines.items():
+        for who in (r.get("speaker") or "").split():
+            said_by[who].append(n)
+
     out_refs = os.path.join(DATA, "references.csv")
     with open(out_refs, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
-        w.writerow(["target", "group", "candidates", "reference_1", "reference_2", "reference_3", "reference_texts"])
+        w.writerow(["target", "speaker", "candidates", "reference_1", "reference_2", "reference_3", "reference_texts"])
         for t in targets:
             name = t["voice_file"][6:-4]
-            g = group_of.get(name)
-            if g is None:
-                w.writerow([name, "", 0, "", "", "", "(no Japanese recording to tell who says it: pick references by hand)"])
-                continue
-            # the same character's lines recorded in English (and not silent), 1.5 to 12 seconds
-            cand = [n for n in jp_names if group_of[n] == g and f"us/{n}" in known
-                    and 1.5 <= float(lines[n]["seconds_us"]) <= 12.0 and lines[n]["english"]]
+            who = (t.get("speaker") or "").split()
+            label = (t.get("speaker_name") or "").split(";")[0].strip()
+            # 1. the speaker's own lines in English (the game says who speaks; two speakers: the first)
+            cand = [n for n in said_by.get(who[0], []) if n != name and english_ok(n)] if who else []
+            how = f"{who[0]} {label}".strip() if who else ""
+            near = []
+            if f"jp/{name}" in known:
+                v = known[f"jp/{name}"]
+                near = sorted(((float(known["jp/" + n] @ v), n) for n in jp_names if n != name and english_ok(n)), reverse=True)
+                # the structure's speaker is sometimes the one the scene is about: its Japanese voice says if it is the one talking
+                theirs = [known["jp/" + n] for n in said_by.get(who[0], []) if n != name and f"jp/{n}" in known] if who else []
+                if cand and theirs and near:
+                    centre = np.mean(theirs, axis=0)
+                    mine = float(v @ (centre / (np.linalg.norm(centre) or 1)))
+                    nearest = float(np.mean([sim for sim, _ in near[:5]]))
+                    if mine < nearest - 0.15:
+                        cand = []
+                        how = f"nearest Japanese voices (the game names {label or who[0]}, whose voice it is not: {mine:.2f} against {nearest:.2f})"
+            # 2. no speaker (or not this voice): the lines whose Japanese voice is nearest the target's, recorded in English
+            if not cand and near:
+                cand = [n for sim, n in near[:12] if sim >= 0.55]
+                if not how.startswith("nearest"):
+                    how = "nearest Japanese voices"
             if not cand:
-                w.writerow([name, g, 0, "", "", "", "(no English line of this voice: pick references by hand)"])
+                why = "(no Japanese recording to tell who says it: pick references by hand)" if f"jp/{name}" not in known else "(no English line of this voice: pick references by hand)"
+                w.writerow([name, how, 0, "", "", "", why])
                 continue
-            # the English voices of those lines: the biggest group of similar ones (one actor), its lines nearest its middle
-            E = np.stack([known["us/" + n] for n in cand])
-            if len(cand) >= 4:
-                sub = AgglomerativeClustering(n_clusters=None, metric="cosine", linkage="average", distance_threshold=a.threshold).fit_predict(E)
-                main = np.bincount(sub).argmax()
-                keep = [i for i, s in enumerate(sub) if s == main]
-            else:
-                keep = list(range(len(cand)))
-            centre = E[keep].mean(axis=0)
-            best = sorted(keep, key=lambda i: -float(E[i] @ centre))[:3]
-            refs = [cand[i] for i in best]
-            w.writerow([name, g, len(cand)] + refs + [""] * (3 - len(refs)) + [" | ".join(lines[r]["english"] for r in refs)])
+            refs = best_of(cand)
+            w.writerow([name, how, len(cand)] + refs + [""] * (3 - len(refs)) + [" | ".join(lines[r]["english"] for r in refs)])
     with open(os.path.join(DATA, "speakers.csv"), "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(["name", "voice_group", "english", "japanese"])
@@ -191,6 +231,16 @@ def say(text, names):
         # only a name was said: a neutral call in its tone
         t = "Hey...!" if "!" in t else ("Hey..." if "." in t else "Hey!")
     return t
+
+
+def names_for(names, line):
+    """the names for one line: [PL], the hero being played, is in chapter N's lines (MES_0N_...) the game's character N (1
+    Joshua, 2 Amber, 3 Isaac, 4 Paige, 5 Ivan, 6 Keith: the names table's order), unless dub.ini sets PL"""
+    here = dict(names)
+    chapter = re.match(r"MES_0(\d)_", line)
+    if not here.get("PL", "").strip() and chapter:
+        here["PL"] = here.get(f"PIF,{chapter.group(1)}", "")
+    return here
 
 
 def cmd_generate(a):
@@ -232,9 +282,9 @@ def cmd_generate(a):
             if sum(len(y) for y in audio) / rate + len(x) / rate > 15.0 and audio:
                 break
             audio += [x, np.zeros(int(rate * 0.25), dtype=np.float32)]
-            said.append(say(lines[p]["english"], names))
+            said.append(say(lines[p]["english"], names_for(names, p)))
         ref = np.concatenate(audio[:-1])
-        text = say(t["english"] or lines.get(name, {}).get("english", ""), names)
+        text = say(t["english"] or lines.get(name, {}).get("english", ""), names_for(names, name))
         folder = os.path.join(HERE, "takes", name)
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, "text.txt"), "w", encoding="utf-8") as f:

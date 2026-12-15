@@ -65,8 +65,10 @@ def cstring(data, offset):
     return data[offset:end] if end >= 0 else None
 
 
-def messages(data):
-    """(voice name or None, text bytes) for each message structure of one map program"""
+def messages(data, speakers=False):
+    """(voice name or None, text bytes) for each message structure of one map program (with speakers=True, also the speaker:
+    the low byte of the structure's last word is the speaking character's number in the characters' table, 0xFF none;
+    docs/CHARACTERS.md)"""
     base = overlay_base(data)
     if base is None:
         return []
@@ -84,7 +86,53 @@ def messages(data):
             if n is None or not NAME_RE.fullmatch(n + b"\0"):
                 continue          # not a message structure
             name = n.decode("ascii")
-        out.append((name, text))
+        out.append((name, text, words[i + 7] & 0xFF) if speakers else (name, text))
+    return out
+
+
+def names_table(path):
+    """The US program's table of character names (0x406628, 0x14 bytes an entry: label, surname, first name, flags, number =
+    character + 1): {character: "First Surname / Label"}. Empty for a disc whose program does not have it there."""
+    iso = Iso(path)
+    files = {p.upper(): (ext, size) for p, ext, size, _ in iso.files()}
+    hit = files.get("/SLUS_215.01")
+    if not hit:
+        return {}
+    elf = iso.bytes(*hit)
+    phoff, phnum = struct.unpack_from("<I", elf, 0x1C)[0], struct.unpack_from("<H", elf, 0x2C)[0]
+    segs = []
+    for k in range(phnum):
+        ptype, off, vaddr, _, filesz = struct.unpack_from("<5I", elf, phoff + 32 * k)
+        if ptype == 1:
+            segs.append((vaddr, off, filesz))
+
+    def at(v):
+        for vaddr, off, filesz in segs:
+            if vaddr <= v < vaddr + filesz:
+                return off + v - vaddr
+        return None
+
+    def text(v):
+        o = at(v)
+        if o is None:
+            return None
+        e = elf.find(b"\0", o)
+        return elf[o:e].decode("latin-1").strip()
+
+    out = {}
+    a = 0x406628
+    while True:
+        o = at(a)
+        if o is None:
+            break
+        label_p, sur_p, first_p, _, number = struct.unpack_from("<5I", elf, o)
+        label, sur, first = text(label_p), text(sur_p), text(first_p)
+        if label is None or sur is None or first is None:
+            break
+        if 0 < number < 1000:
+            who = sur if first in ("", sur) or first in sur else first + " " + sur
+            out[number - 1] = who + (" / " + label if label and label != sur else "")
+        a += 0x14
     return out
 
 
@@ -110,6 +158,7 @@ def disc(path):
         voiced[name[6:-4]] = (seconds, peak)
     used = collections.defaultdict(set)      # name -> maps
     text = {}
+    speaker = collections.defaultdict(set)   # name -> the characters who say it
     unnamed = []                             # (map, text) with no voice name
     arc = rd_jp_overrides.Iso(path)          # the map programs are in the game's ROOT archive (ROOT.FAT / ROOT.DAT)
     ents, de = rd_jp_overrides.root(arc)
@@ -117,12 +166,17 @@ def disc(path):
         if not (p.upper().startswith("OVERLAY\\") and p.upper().endswith(".BIN")):
             continue
         m = p.split("\\")[-1][:-4]
-        for name, t in messages(read_file(arc, ents, de, p)):
+        for name, t, who in messages(read_file(arc, ents, de, p), speakers=True):
             if name is None:
                 unnamed.append((m, t))
             else:
                 used[name].add(m)
                 text.setdefault(name, t)
+                if who != 0xFF:
+                    speaker[name].add(who)
+    disc.speakers = getattr(disc, "speakers", {})
+    for n, w in speaker.items():
+        disc.speakers.setdefault(n, set()).update(w)
     return voiced, used, text, unnamed
 
 
@@ -141,6 +195,7 @@ def main():
     ap.add_argument("--jp", required=True)
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
+    who = names_table(a.us)
     us_voiced, us_used, us_text, us_unnamed = disc(a.us)
     jp_voiced, jp_used, jp_text, jp_unnamed = disc(a.jp)
     os.makedirs(a.out, exist_ok=True)
@@ -149,7 +204,9 @@ def main():
     path = os.path.join(a.out, "voice_audit.csv")
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
-        w.writerow(["name", "status", "recorded_us", "recorded_jp", "used_by_us", "used_by_jp", "seconds_us", "seconds_jp", "loudest_us", "loudest_jp", "maps", "english", "japanese"])
+        w.writerow(["name", "status", "recorded_us", "recorded_jp", "used_by_us", "used_by_jp", "seconds_us", "seconds_jp", "loudest_us", "loudest_jp", "maps", "english", "japanese",
+                    "speaker", "speaker_name"])
+        spk = getattr(disc, "speakers", {})
         for n in names:
             rus, rjp = n in us_voiced, n in jp_voiced
             uus, ujp = n in us_used, n in jp_used
@@ -172,7 +229,8 @@ def main():
             counts[status] += 1
             su, sj = us_voiced.get(n, (0, 0)), jp_voiced.get(n, (0, 0))
             w.writerow([n, status, int(rus), int(rjp), int(uus), int(ujp), "%.2f" % su[0], "%.2f" % sj[0], su[1], sj[1], " ".join(sorted(us_used.get(n, set()) | jp_used.get(n, set()))),
-                        decode(us_text.get(n), False), decode(jp_text.get(n), True)])
+                        decode(us_text.get(n), False), decode(jp_text.get(n), True),
+                        " ".join(str(x) for x in sorted(spk.get(n, ()))), "; ".join(who.get(x, "") for x in sorted(spk.get(n, ())))])
         for lang, rows in (("US", us_unnamed), ("JP", jp_unnamed)):
             for m, t in rows:
                 counts["no voice name (%s)" % lang] += 1
@@ -183,20 +241,21 @@ def main():
     with open(path, encoding="utf-8-sig") as f, open(dub, "w", newline="", encoding="utf-8-sig") as g:
         rows = list(csv.DictReader(f))
         w = csv.writer(g)
-        w.writerow(["language_to_dub", "voice_file", "why", "maps", "english", "japanese", "seconds_of_the_other_language", "notes"])
+        w.writerow(["language_to_dub", "voice_file", "why", "maps", "english", "japanese", "seconds_of_the_other_language", "notes", "speaker", "speaker_name"])
         for r in rows:
             if not r["name"]:
                 continue
             if "US recording near silent" in r["status"] or r["status"].startswith("silent in US"):
                 w.writerow(["English", "VOICE\\%s.VOI" % r["name"], "the US disc's recording is silent" if r["recorded_us"] == "1" else "no US recording",
                             r["maps"], r["english"], r["japanese"], r["seconds_jp"],
-                            "[PL] / [PIF,n] / [PIL,n] in the text are the hero's or a character's name, chosen in play" if "[P" in r["english"] else ""])
+                            "[PL] / [PIF,n] / [PIL,n] in the text are the hero's or a character's name, chosen in play" if "[P" in r["english"] else "",
+                            r["speaker"], r["speaker_name"]])
             elif "JP recording near silent" in r["status"] or r["status"].startswith("silent in JP"):
                 w.writerow(["Japanese", "VOICE\\%s.VOI" % r["name"], "the JP disc's recording is silent" if r["recorded_jp"] == "1" else "no JP recording",
-                            r["maps"], r["english"], r["japanese"], r["seconds_us"], ""])
+                            r["maps"], r["english"], r["japanese"], r["seconds_us"], "", r["speaker"], r["speaker_name"]])
             elif r["status"] == "Japanese only" and r["used_by_jp"] == "1":
                 w.writerow(["English (optional)", "VOICE\\%s.VOI" % r["name"], "a Japanese scene the US release rewrote (its US script never plays this name)",
-                            r["maps"], "", r["japanese"], r["seconds_jp"], "would need the Japanese scene restored to be heard"])
+                            r["maps"], "", r["japanese"], r["seconds_jp"], "would need the Japanese scene restored to be heard", r["speaker"], r["speaker_name"]])
     print("wrote", dub)
     for k, v in sorted(counts.items(), key=lambda x: -x[1]):
         print("%6d  %s" % (v, k))

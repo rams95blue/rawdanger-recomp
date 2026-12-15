@@ -103,11 +103,15 @@ def export(iso_path, folder):
     for name, off, length in read_fat(iso.bytes(ext, size), iso_path):
         if not (name.upper().startswith("VOICE\\") and name.upper().endswith(".VOI")):
             continue
+        out = os.path.join(folder, name[6:-4] + ".wav")
+        if os.path.exists(out) and os.path.getsize(out) > 44:   # (written by an earlier run: the discs do not change)
+            count += 1
+            continue
         iso.f.seek(dat * 2048 + off)
         got = voi_to_pcm(iso.f.read(length))
         if got is None:
             continue
-        write_wav(os.path.join(folder, name[6:-4] + ".wav"), got[0], got[1])
+        write_wav(out, got[0], got[1])
         count += 1
     return count
 

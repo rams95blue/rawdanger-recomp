@@ -23,10 +23,13 @@ Everything runs on your computer, from your own discs; nothing of the discs or o
 3. **DUB.bat**, which runs, in order:
    - `dub.py export`: every recorded line of both discs as a WAV in `dub\data\us` and `dub\data\jp`, with `lines.csv` (the
      texts, the lengths) and `dub_targets.csv` (the lines to dub).
-   - `dub.py speakers`: who says what. Every line's voice is turned into a voice print; the Japanese lines are grouped by
-     voice. A silent English line is recorded in Japanese, so its Japanese voice says which character speaks it, and that
-     character's other lines that ARE recorded in English are the references to clone from (the English actor).
-     `dub\data\references.csv` lists them; `speakers.csv` is every line with its voice group (a database of the cast).
+   - `dub.py speakers`: who says what. The game's own message records name each line's speaker (a character's number,
+     with the name from the game's names table: `speaker` / `speaker_name` in `lines.csv`), so a silent English line is cloned
+     from **the same character's other lines that ARE recorded in English** (the English actor). Every line's voice is also
+     turned into a voice print: it checks that the named speaker's Japanese voice is the one in the line (the record sometimes
+     names the character the scene is about), and for a line with no speaker, or the wrong one, the lines whose Japanese voice
+     is nearest are used instead. `dub\data\references.csv` lists the references and how they were chosen; `speakers.csv` is
+     every line with its voice group.
    - `dub.py generate`: 4 takes of each line (`dub\takes\NAME\take1.wav` ...), as loud as the character's other lines, with
      `original_jp.wav` (the Japanese performance, for the tone and the length) and `text.txt` (what was said, from which
      references).
@@ -36,8 +39,8 @@ Everything runs on your computer, from your own discs; nothing of the discs or o
    voices (tools/rd_hybrid.py --dub). With Japanese voices on, nothing changes (those lines were never silent there).
 
 `dub.py status` says which lines are done. `dub.py generate --only NAME ...` makes takes again for some lines only;
-`--takes 8` makes more. If a line's references are wrong (two characters with one Japanese actor), put other line names
-in `references.csv` by hand (`dub\data\lines.csv` has every line's text, `speakers.csv` its voice group) and generate again.
+`--takes 8` makes more. If a line's references are wrong, put other line names in `references.csv` by hand (`dub\data\lines.csv` has every
+line's text and speaker, `speakers.csv` its voice group) and run `generate` again (not `all`: that makes references.csv anew).
 
 ## The lines
 
