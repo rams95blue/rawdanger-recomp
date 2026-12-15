@@ -3443,6 +3443,31 @@ std::uint32_t g_sub_window = 0, g_sub_record = 0;
 bool (*g_sub_has)(const std::string &) = nullptr;
 std::atomic<std::uint64_t> g_sub_changes{0};
 std::atomic<bool> g_sub_log{std::getenv("PS2_SUBTITLES_LOG") != nullptr};   // Settings > Debug: each line in the log
+// v0.10.27: the dub of unvoiced lines. A line whose record has no voice name gets a key, the CRC-32 of its text and its speaker
+// (the record's flags +0x20: low byte the speaking character, 0xFF none: then the player's character; byte 2 the kind: 2 a
+// choice, not said), handed to the window (host/text_voice.cpp), which plays dub\final_text\en|ja\KEY.wav (tools/rd_text_lines.py).
+void (*g_text_voice)(const char *key) = nullptr;
+std::uint32_t g_text_voice_player = 0x48F3E4;   // (PS2_TEXT_VOICE="PLAYER": the word with the player's character number)
+std::uint32_t crc32_of(std::uint32_t a, std::size_t most, std::size_t &length) {
+    static std::uint32_t table[256];
+    static bool made = false;
+    if (!made) {
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            std::uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        made = true;
+    }
+    std::uint32_t crc = 0xFFFFFFFFu;
+    length = 0;
+    for (; length < most; ++length) {
+        const std::uint8_t b = ld8(a + static_cast<std::uint32_t>(length));
+        if (!b) break;
+        crc = table[(crc ^ b) & 0xFF] ^ (crc >> 8);
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
 
 std::string guest_string(std::uint32_t a, std::size_t most) {
     std::string out;
@@ -3466,6 +3491,28 @@ void subtitle_call(Cpu &c) {
             if (record >= 0x100000u && record < 0x2000000u && ld32(record + 4) == text) {
                 const std::uint32_t n = ld32(record + 8);
                 if (n >= 0x100000u && n < 0x2000000u) name = guest_string(n, 40);
+            }
+        }
+    }
+    // an unvoiced line, once each time it comes up: its key to the window, which plays the dub if there is one (a voiced line
+    // stops one still playing)
+    if (g_text_voice) {
+        static std::uint32_t told_record = 0, told_window = 0;
+        if (record != told_record || window != told_window) {
+            told_record = record, told_window = window;
+            if (name.empty() && record >= 0x100000u && record < 0x2000000u && text >= 0x100000u && text < 0x2000000u) {
+                const std::uint32_t flags = ld32(record + 0x20);
+                std::uint32_t speaker = flags & 0xFFu;
+                if (((flags >> 16) & 0xFFu) != 2u) {   // (a choice is shown, not said)
+                    if (speaker == 0xFFu) speaker = ld32(g_text_voice_player) & 0xFFu;
+                    std::size_t length = 0;
+                    const std::uint32_t crc = crc32_of(text, 512, length);
+                    char key[24];
+                    std::snprintf(key, sizeof key, "%08X-%02X", crc, speaker);
+                    g_text_voice(length ? key : "");
+                }
+            } else {
+                g_text_voice("");
             }
         }
     }
@@ -3517,6 +3564,10 @@ struct SubtitleCallSetup {
 SubtitleCallSetup g_sub_setup;
 }  // namespace
 
+void set_text_voice(void (*play)(const char *key)) {
+    if (const char *v = std::getenv("PS2_TEXT_VOICE"); v && *v) g_text_voice_player = static_cast<std::uint32_t>(std::strtoul(v, nullptr, 16));
+    g_text_voice = play;
+}
 void set_subtitle_log(bool on) { g_sub_log = on; }
 bool subtitle_log() { return g_sub_log.load(); }
 bool subtitles_available() {

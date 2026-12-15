@@ -64,3 +64,22 @@ A neutral call ("Hey...!") fits everyone; a name in `dub.ini` fits one hero.
 - `flash-attn is not installed`: an optional speed-up that does not install easily on Windows; the plain PyTorch path is used.
 - `Japanese voices: N groups`: the voice groups written to `speakers.csv`; the references come from each line's speaker
   (`references.csv` says how each was chosen).
+
+## The lines with no voice (DUBALL.bat)
+
+About 1,840 of the game's texts are said by someone but have no recording at all: the heroes' thoughts on what they examine,
+NPCs' talk. `DUBALL.bat` (`dub.py text`) makes them in English and Japanese:
+
+- **Who says each line** comes from the game itself (`tools/rd_text_lines.py`, `dub\data\text_lines.csv`): a message record's
+  speaker; with none, in a chapter's maps, that chapter's hero (M1 Joshua, M2 Amber, M3 Isaac, M4 Paige, M5 Ivan, M6 Keith).
+  Not said: the choices offered on screen, announcements, signs and notices. The Japanese text and its speaker come from the
+  Japanese disc's record at the same place; in Japanese the heroes have their original names (篠原一弥, 佐伯優子...: the
+  Japanese program's names table, `names_jp.csv`; `dub.ini [names_ja]` can give readings, e.g. `PIF,1 = かずや`).
+- **The voice**: that speaker's own recorded lines in the same language. Two takes, the one whose length fits that speaker's
+  pace kept; a take that runs on is made again. `dub\final_text\en|ja\KEY.wav`, `done.csv` lists what was kept.
+- It resumes: stop it any time, run it again. `DUBALL.bat --lang en` (or `ja`) for one language, `--only M1_01_00` for one map.
+- At the end, `dub\dub_pack.zip`: `final\` (the picked silent lines) and `final_text\`. Put it on the project's GitHub release
+  **dub-pack** as `dub_pack.zip`; the launcher's **Voice pack (AI dub)** button downloads it into `dub\`.
+
+In the game the engine plays `final_text` when a line with no voice opens its box (the English or Japanese file, as the voices
+are set). Settings > Debug: the dub of unvoiced lines on / off, and each line's key in the log.

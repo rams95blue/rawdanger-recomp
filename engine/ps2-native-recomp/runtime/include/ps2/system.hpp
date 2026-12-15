@@ -149,6 +149,9 @@ void set_head_follow(bool on);
 // to draw now ("" none)
 bool subtitles_available();
 void set_subtitles_japanese(bool on, bool (*has_line)(const std::string &));
+// v0.10.27: each unvoiced line as its box opens: "CCCCCCCC-SS" (its text's CRC-32, the speaker), "" when a voiced line or none
+// follows (host/text_voice.cpp plays the dub of unvoiced lines)
+void set_text_voice(void (*play)(const char *key));
 std::string subtitle_now();
 void set_subtitle_log(bool on);   // Settings > Debug: each line handed to a text box in the log ([subtitles]; PS2_SUBTITLES_LOG=1)
 bool subtitle_log();

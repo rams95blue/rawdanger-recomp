@@ -325,6 +325,16 @@ namespace RawDangerLauncher
             Label tip = MakeLabel(Lang.L("Make it faster: rebuilds the game with the code it ran while you played, so it stutters less.\nEvery run adds a short line to logs\\<game>_performance.log. Performance report: a detailed log of one run.", "高速化：プレイ中に実行されたコードを組み込んで再ビルドし、カクつきを減らします。\n毎回のプレイの要約は logs\\<ゲーム>_performance.log に追記されます。パフォーマンスレポート：1回分の詳しいログ。"), x, 350, 200, 58, new Font(Lang.UiFont, 7.5f), Dim);
             library.Controls.Add(tip);
             MakeButton(library, Lang.L("Build a game  >", "ゲームをビルド  >"), 668, 410, 200, 34, false, delegate { Go(choose); ShowTab(true); });
+            // the AI dub's voice pack (DubPack.cs): the lines with no voice spoken, the silent English lines filled
+            MakeButton(library, Lang.L("Voice pack (AI dub)", "ボイスパック（AI 吹き替え）"), 28, 456, 240, 30, false, delegate
+            {
+                string have = DubPack.Installed();
+                if (MessageBox.Show(this, (have == "" ? "" : Lang.L("Now in dub\\: ", "dub\\ の現在の内容: ") + have + "\n\n")
+                    + Lang.L("Download the voice pack from GitHub? It voices the lines that have none, in English and Japanese, and fills the silent English lines.",
+                             "GitHub からボイスパックをダウンロードしますか？音声のない台詞（英語・日本語）と無音だった英語の台詞に声が付きます。"),
+                    Lang.L("Voice pack", "ボイスパック"), MessageBoxButtons.YesNo) == DialogResult.Yes)
+                    DubPack.Download(this);
+            });
         }
 
         // The disc page has two tabs. MODERN (first, recommended): the Enhanced Edition, everything this project adds, built from the

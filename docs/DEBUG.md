@@ -125,7 +125,14 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
-## v0.10.27 (in progress): who the characters are
+## v0.10.27 (in progress): who the characters are, the dub of unvoiced lines
+
+- **Settings > Debug > Dub of unvoiced lines** (shown when `dub\final_text` is there, `PS2_DUB_TEXT`): on / off, with how many
+  lines were played and how many had no dub; **each line's key in the log** (`PS2_TEXT_VOICE_LOG=1`): `[text-voice] en
+  8C0FE2A1-00: playing` / `no dub for it`. The key is the CRC-32 of the line's US text and its speaker (the player's character
+  when the record names none): the same as `dub\data\text_lines.csv`'s key column. `PS2_TEXT_VOICE="PLAYER"` (hex) is the word with
+  the player's character (0x48F3E4). The line plays over the game's sound until it ends, the next line opens or a voiced one
+  starts; a choice (kind 2) is never said.
 
 - The soft regions' log names each character from the game's names table: `[soft] character 92 (17109A0, Information Clerk /
   Woman, a woman) model ...`, `character 44 (..., Waitress, a woman)`, `character 61 (..., Janitor)`; `a minor` where the game

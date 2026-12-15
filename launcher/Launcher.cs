@@ -650,6 +650,7 @@ namespace RawDangerLauncher
                     psi.EnvironmentVariables["PS2_MOUSE_LOOK_PITCH"] = "0x5FDB88,0.00358,59,-9,12";   // v0.8.6: -9 (about 55 degrees up, with [Free camera tilt]) to 12 (about 65 down); the game: -3.6 to 1.2
                     psi.EnvironmentVariables["PS2_MOUSE_LOOK_WHEN"] = "0x48F488=21";
                     psi.EnvironmentVariables["PS2_DEBUG_HERO"] = "5EAC80,48F3E4,EB,368,36C,370,374";   // v0.9.2: Settings > Game > Heal and warm / Keep healthy and warm: the characters' table, the player's number, 235 of them, health and body temperature (value, most)
+                    if (Directory.Exists(DubPack.TextFolder)) psi.EnvironmentVariables["PS2_DUB_TEXT"] = DubPack.TextFolder;   // v0.10.27: the dub of unvoiced lines (host/text_voice.cpp)
                     psi.EnvironmentVariables["PS2_SOFT_NAMES"] = "406628,14";   // v0.10.27: the game's table of character names (label, surname, first name, flags, number = the character's + 1): who is a woman, who is a minor (soft regions, docs/CHARACTERS.md)
                     psi.EnvironmentVariables["PS2_NOCLIP"] = "40,48F4E0+160,5FD690";   // v0.10.20: Settings > Debug > Noclip: a character's place, the active camera block's word and its place, the world-to-screen matrix
                     psi.EnvironmentVariables["PS2_DEBUG_INFO"] = "48F488,48F4E0,3EC,310,48F3E4";   // v0.9.1: Settings > Game > Where am I: the scene, the camera block's mode and follow point, the player's character

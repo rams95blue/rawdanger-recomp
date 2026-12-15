@@ -55,6 +55,7 @@
 #include <vector>
 
 #include "keymap.hpp"
+#include "text_voice.hpp"
 #include "quickmenu.hpp"
 #include "subtitles_jp.hpp"
 #include "ps2/crash.hpp"
@@ -264,7 +265,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.20: noclip
                       kNoclipRow = static_cast<std::size_t>(-26),
                       // v0.10.26: soft regions (a bust's sides, long hair)
-                      kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29);
+                      kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
+                      // v0.10.27: the dub of unvoiced lines
+                      kTextVoiceRow = static_cast<std::size_t>(-30), kTextVoiceLogRow = static_cast<std::size_t>(-31);
 // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
 // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
 // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
@@ -1935,6 +1938,11 @@ void menu_paint(bool show_again) {
 #ifdef PS2_GPU
                 if (g_gpu_present) debug_row(kBenchRow, "GPU: measure one frame's work (by kind and per draw, into the log)", "measure");
 #endif
+                if (text_voice::available()) {
+                    debug_row(kTextVoiceRow, "Dub of unvoiced lines (dub\\final_text: " + std::to_string(text_voice::played()) + " played, " +
+                                                 std::to_string(text_voice::missing()) + " with no dub yet)", text_voice::on() ? "<  on  >" : "<  off >");
+                    debug_row(kTextVoiceLogRow, "Dub of unvoiced lines: each line's key in the log", text_voice::log() ? "<  on  >" : "<  off >");
+                }
                 if (subtitles_jp::loaded()) {
                     debug_row(kSubTestRow, "Subtitles: show a Japanese line for 6 s (each press the next)",
                               g_sub_test ? subtitles_jp::name_at(g_sub_test - 1) : std::string("show"));
@@ -3160,6 +3168,16 @@ void menu_command(quickmenu::Command c, int step) {
             g_stats_on = !g_stats_on;
             g_stats_rows = {{"Stats", "in a second"}};
             g_recomp_note = g_stats_on ? "Stats on screen, at the left (in place of the keys)" : "Stats off";
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kTextVoiceRow) {
+            text_voice::set_on(!text_voice::on());
+            g_recomp_note = text_voice::on() ? "Unvoiced lines are spoken where the dub has them (dub\\final_text)" : "Unvoiced lines stay silent";
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kTextVoiceLogRow) {
+            text_voice::set_log(!text_voice::log());
+            g_recomp_note = text_voice::log() ? "Each unvoiced line's key in the log ([text-voice] en KEY: playing / no dub for it)" : "Unvoiced lines: nothing in the log";
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSoftRow) {
@@ -4416,6 +4434,7 @@ void audio_callback(void *, Uint8 *stream, int length) {
     }
     ps2::crash::test_poll(ps2::crash::Thread::Sound);
     g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);
+    text_voice::mix(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4);   // v0.10.27: unvoiced lines' dub
     // rawdanger-recomp: the master volume (keys.ini, the menu's Graphics and sound page); a curve, so each step sounds alike
     const int volume = g_master_volume.load(std::memory_order_relaxed);
     if (volume < 100) {
@@ -4769,6 +4788,7 @@ int run_window(const std::function<int()> &emulate) {
     if (const char *f = std::getenv("PS2_SUBTITLES_JP"); f && *f) {
         subtitles_jp::load(f);   // (it says what it read, or why not)
     }
+    text_voice::init();   // v0.10.27: the dub of unvoiced lines (PS2_DUB_TEXT)
     ps2::init_graphics();
     g_gpu_present = attach_gpu();
     std::fprintf(stderr, "[window] %s\n", g_gpu_present ? "presenting through WebGPU" : "presenting through SDL");
