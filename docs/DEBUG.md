@@ -125,7 +125,7 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
-## v0.10.27 (in progress): who the characters are, the dub of unvoiced lines
+## v0.10.27: who the characters are, the dub of unvoiced lines
 
 - **Settings > Debug > Dub of unvoiced lines** (shown when `dub\final_text` is there, `PS2_DUB_TEXT`): on / off, with how many
   lines were played and how many had no dub; **each line's key in the log** (`PS2_TEXT_VOICE_LOG=1`): `[text-voice] en

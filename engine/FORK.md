@@ -202,6 +202,11 @@
   with the one before on the writer thread, held back by memory (768 MB) rather than count. `ps2::smaa_quality()`.
   Settings: "smooth edges" says when the picture is bigger than the window (its reduction already smooths; the edge blend is
   not run then).
+- **0069-rd-names-text-voice** (rawdanger-recomp v0.10.27): **system.cpp**: soft regions read the game's names table
+  (PS2_SOFT_NAMES): a minor never gets a bust, an adult woman by the game's label or name always; the subtitle hook (host call
+  204) gives each unvoiced line's key (CRC-32 of its text, its speaker or the player's character) to set_text_voice.
+  **host/text_voice.cpp** (new): plays dub\final_text\en|ja\KEY.wav (PS2_DUB_TEXT) over the game's sound, the language from the
+  "Voices: Japanese" option. **window.cpp**: the mix, the Debug rows. **CMakeLists.txt**: the new file.
 - **0068-rd-soft-regions** (rawdanger-recomp v0.10.26): **system.cpp**: soft regions (soft_step at the player's first bone build:
   each character within 20 m, its model read once: pieces, vertices, weights, a signature; a bust where the chest has two lobes or
   the model is listed (built in, soft_models.txt), adults only; hair hanging below and behind the head; springs in the bone's bind
