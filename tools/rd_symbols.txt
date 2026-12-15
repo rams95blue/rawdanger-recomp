@@ -76,3 +76,4 @@
 0x00323E40	model_build	builds every bone of a model (0x323FB0 each; [Head follows camera] calls the engine at 0x323EA4)
 0x00323ED0	model_bone_at	a0 the model, a1 the number: the bone (a dummy at 0x708E50 when out of range)
 0x002D87F0	matrix_inverse	a0 out, a1 in (4x4)
+0x00000568	vu1_skin_entry	VU1 program address (MSCAL 0xAD): the characters' skinning (position = v0 x v1.w / 32768, 8 weights 4.12; docs/MODELS.md)

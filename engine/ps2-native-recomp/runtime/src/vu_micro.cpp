@@ -1227,6 +1227,33 @@ void time_note(std::uint64_t key, std::uint64_t ticks) {
 void run_entry(int unit, std::uint32_t pc) {
     if (unit == 1) g_trace_vu1_pc = pc;
     if (unit == 1) { static const bool log_runs = std::getenv("PS2_TRACE_VU1RUN") != nullptr; if (log_runs) std::fprintf(stderr, "[vu1-run] pc %X\n", pc); }
+    // PS2_DUMP_VU1_ENTRY="PC,FRAME,FILE" (decomp, v0.10.26): VU1's registers and 16 KiB of data memory, raw, the Nth time (N from
+    // FRAME's ",N" suffix, default 1) a program starts at PC on or after FRAME: what a character's skinning program is given
+    if (unit == 1) {
+        static const char *spec = std::getenv("PS2_DUMP_VU1_ENTRY");
+        static unsigned long want_pc = spec ? std::strtoul(spec, nullptr, 16) : 0, nth = 0;
+        static unsigned long long from = 0;
+        static const char *file = nullptr;
+        static bool parsed = false;
+        if (spec && !parsed) {
+            parsed = true;
+            const char *c1 = std::strchr(spec, ','), *c2 = c1 ? std::strchr(c1 + 1, ',') : nullptr;
+            if (c1 && c2) { from = std::strtoull(c1 + 1, nullptr, 10); file = c2 + 1; nth = 1; }
+            if (const char *c3 = c2 ? std::strchr(c2 + 1, ',') : nullptr) { nth = std::strtoul(c3 + 1, nullptr, 10); }
+        }
+        if (file && nth && pc == want_pc && frame_count() >= from && --nth == 0) {
+            std::string path(file);
+            if (const std::size_t comma = path.find(','); comma != std::string::npos) path.resize(comma);
+            if (std::FILE *f = std::fopen(path.c_str(), "wb")) {
+                std::fwrite(&g_vu1, sizeof g_vu1, 1, f);
+                std::fwrite(g_vu1_mem, 1, 16384, f);
+                std::fwrite(g_vu1_code, 1, 16384, f);   // (then the program memory)
+                std::fclose(f);
+                std::fprintf(stderr, "[vu1-dump] pc %X at frame %llu: %s (registers %zu bytes, then data 16384)\n", pc,
+                             static_cast<unsigned long long>(frame_count()), path.c_str(), sizeof g_vu1);
+            }
+        }
+    }
     // Compiled programs are the default; retain an interpreter override for
     // differential checks and diagnosing newly recorded programs.
     static const bool interpret_only = std::getenv("PS2_VU_INTERPRET") != nullptr;

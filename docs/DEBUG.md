@@ -125,6 +125,12 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.26 (in progress): decomp switches
+
+- `PS2_DUMP_VU1_ENTRY="PC,FRAME,FILE[,N]"`: the Nth time (default the first) a VU1 program starts at PC (hex) on or after FRAME,
+  VU1's registers (608 bytes), its 16 KiB of data memory and its 16 KiB of program memory are written to FILE. With PC 568,
+  what a character's skinning is given (docs/MODELS.md); `tools/rd_vudis.py FILE_TAIL START COUNT` disassembles the program.
+
 ## v0.10.25: what the emulation waits for
 
 - The stats (F2) get a **Waits** row, and the `[threads]` line (F9 recordings, `PS2_THREADS_LOG=1`) ends with
