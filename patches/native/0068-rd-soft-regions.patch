@@ -1,0 +1,810 @@
+From: rams95blue <113950769+rams95blue@users.noreply.github.com>
+Subject: [PATCH] rd: soft regions (per-character model copies, palette matching), VU1 entry dump
+
+---
+diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
+index 90be3fc..6754ad9 100644
+--- a/host/quickmenu.cpp
++++ b/host/quickmenu.cpp
+@@ -397,7 +397,7 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
+         return std::string("Fixed cameras:  < ") + (v.free_camera ? "off (follow camera)" : "on (as on the PS2)") + " >";
+     case Command::anim_layers:
+         if (v.anim_layers < 0) return "Body language: not in this game";
+-        return std::string("Body language (breath, shivers, leans, glances):  < ") + (v.anim_layers ? "on" : "off") + " >";
++        return std::string("Body language (breath, shivers, leans, glances, soft swing):  < ") + (v.anim_layers ? "on" : "off") + " >";
+     case Command::wet_look: return std::string("Wet look (the hero darkens when soaked):  < ") + (v.wet_look ? "on" : "off") + " >";
+     case Command::head_follow:
+         if (v.head_follow < 0) return "Head follows camera: not in this game";
+diff --git a/host/window.cpp b/host/window.cpp
+index 95063b2..620f573 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -262,7 +262,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
+                       // v0.10.18: the GPU work of one frame measured into the log
+                       kBenchRow = static_cast<std::size_t>(-25),
+                       // v0.10.20: noclip
+-                      kNoclipRow = static_cast<std::size_t>(-26);
++                      kNoclipRow = static_cast<std::size_t>(-26),
++                      // v0.10.26: soft regions (a bust's sides, long hair)
++                      kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29);
+ // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
+ // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
+ // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
+@@ -1925,6 +1927,10 @@ void menu_paint(bool show_again) {
+                     const float t = ps2::head_test();
+                     debug_row(kAnimGainRow, "Body language: the layers' size", ps2::anim_gain() > 1.5f ? "<  x4 (to see them)  >" : "<  as made  >");
+                     debug_row(kHeadTestRow, "Head follows camera: a fixed turn", t == 0.0f ? "<  off  >" : "<  " + std::to_string(static_cast<int>(std::lround(t * 57.29578f))) + " deg  >");
++                    static const char *const kSoftModes[] = {"<  off  >", "<  on  >", "<  the nearest held up (to see it)  >", "<  everyone's held up  >"};
++                    debug_row(kSoftRow, "Soft regions (a bust's sides, long hair; with Body language)", kSoftModes[std::clamp(ps2::soft_mode(), 0, 3)]);
++                    debug_row(kSoftMarkRow, "Soft regions: give the nearest character's model a bust (again: take it away)", "now");
++                    debug_row(kSoftLogRow, "Soft regions: each model, region and swing in the log", ps2::soft_log() ? "<  on  >" : "<  off >");
+                 }
+ #ifdef PS2_GPU
+                 if (g_gpu_present) debug_row(kBenchRow, "GPU: measure one frame's work (by kind and per draw, into the log)", "measure");
+@@ -2740,7 +2746,7 @@ void native_option_rows() {
+             const auto get_head = [] { return g_keys.head_follow ? 0 : 1; };
+             pick("Head follows camera", "The hero looks where you look", {"ON", "OFF"}, get_head, toggle_to(Command::head_follow, get_head));
+             const auto get_anim = [] { return g_keys.anim_layers ? 0 : 1; };
+-            pick("Body language", "Breath, shivers, leans, glances, coat sway", {"ON", "OFF"}, get_anim, toggle_to(Command::anim_layers, get_anim));
++            pick("Body language", "Breath, shivers, leans, glances, coat sway, a bust's and long hair's swing", {"ON", "OFF"}, get_anim, toggle_to(Command::anim_layers, get_anim));
+         }
+         spin("Mouse speed", "How far the camera turns", [] {
+                 char t[16];
+@@ -2903,7 +2909,7 @@ void menu_command(quickmenu::Command c, int step) {
+         g_keys.anim_layers = g_keys.anim_layers ? 0 : 1;
+         ps2::set_anim_layers(g_keys.anim_layers != 0);
+         rewrite_keys_file([](const std::string &t) { return keymap::with_anim_layers(t, g_keys.anim_layers); }, "body language");
+-        set_notice(g_keys.anim_layers ? "Body language: on (breath, out of breath after running, a hunch when soaked or hurt, shivers, leans, glances at people near, the coat's sway)" : "Body language: off (the game's animation as it is)");
++        set_notice(g_keys.anim_layers ? "Body language: on (breath, out of breath after running, a hunch when soaked or hurt, shivers, leans, glances at people near, the coat's sway, a bust's and long hair's swing)" : "Body language: off (the game's animation as it is)");
+         break;
+     case Command::wet_look:
+         g_keys.wet_look = g_keys.wet_look ? 0 : 1;
+@@ -3156,6 +3162,25 @@ void menu_command(quickmenu::Command c, int step) {
+             g_recomp_note = g_stats_on ? "Stats on screen, at the left (in place of the keys)" : "Stats off";
+             break;
+         }
++        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSoftRow) {
++            ps2::set_soft_mode((ps2::soft_mode() + (step < 0 ? 3 : 1)) % 4);
++            static const char *const kNotes[] = {"Soft regions off: the models as made",
++                                                 "Soft regions on: a bust's sides and long hair swing with the body (adult women whose models show it, and the models given one)",
++                                                 "Soft regions: the nearest character's regions held up 8 cm and forward, to see which vertices move (a test)",
++                                                 "Soft regions: every near character given a bust and held up, to see the regions (a test)"};
++            g_recomp_note = kNotes[ps2::soft_mode()];
++            break;
++        }
++        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSoftMarkRow) {
++            g_recomp_note = ps2::soft_mark_nearest();
++            break;
++        }
++        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSoftLogRow) {
++            ps2::set_soft_log(!ps2::soft_log());
++            g_recomp_note = ps2::soft_log() ? "Soft regions: each model read (its signature, height, regions) and every half second each region's swing, in the log"
++                                            : "Soft regions: nothing in the log";
++            break;
++        }
+         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kNoclipRow) {
+             g_noclip = !g_noclip.load();
+             if (g_noclip.load() && !hero_address()) g_noclip = false, g_recomp_note = "Noclip: only while playing";
+diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
+index b0fed1c..34165bc 100644
+--- a/runtime/include/ps2/system.hpp
++++ b/runtime/include/ps2/system.hpp
+@@ -156,6 +156,15 @@ void set_head_test(float radians);   // debug: a fixed turn of the head (0: foll
+ // rawdanger-recomp (v0.9.7): the hero's animation livelier: smoothing of snaps, breathing, a hunch when wet, shivering, a lean
+ // into turns (system.cpp; keys.ini anim_layers, on; needs [Head follows camera]'s call)
+ void set_anim_layers(bool on);
++// v0.10.26: soft regions (a bust's sides, long hair: springs moving a copy of the model's vertices, system.cpp)
++int soft_mode();                  // Settings > Debug: 0 off, 1 on, 2 the nearest character's held up (to see them), 3 everyone's
++void set_soft_mode(int mode);
++bool soft_log();                  // each region and its swing in the log
++void set_soft_log(bool on);
++std::string soft_mark_nearest();  // the nearest character's model given a bust (soft_models.txt), or taken off; the note
++std::uint32_t soft_call(std::uint32_t target, std::uint32_t tag_at);   // dmac.cpp: a call on VIF1's chain, sent to a copy or not
++const std::uint8_t *soft_window(std::uint32_t address);                // dmac.cpp: a copy's bytes (0x0A000000..)
++bool soft_window_on();
+ void set_anim_gain(float gain);   // debug: the layers bigger (1 as made)
+ float anim_gain();
+ float head_test();
+diff --git a/runtime/src/dmac.cpp b/runtime/src/dmac.cpp
+index e5f38d5..9cfd3d8 100644
+--- a/runtime/src/dmac.cpp
++++ b/runtime/src/dmac.cpp
+@@ -73,6 +73,9 @@ std::uint8_t *vu_window(std::uint32_t address, bool write) {
+ 
+ const std::uint8_t *source(std::uint32_t address) {
+     if (address & 0x80000000u) return g_spr + (address & (kScratchpadSize - 1));
++    // rawdanger-recomp v0.10.26: the soft regions' copies of model files (host memory, system.cpp soft_call)
++    if ((address & 0xFE000000u) == 0x0A000000u) [[unlikely]]
++        if (const std::uint8_t *copy = soft_window(address)) return copy;
+     if (const std::uint8_t *vu = vu_window(address, false)) [[unlikely]] return vu;
+     return g_ram + (address & (kRamSize - 16));
+ }
+@@ -302,6 +305,8 @@ void run_chain(int ch) {
+             if (asp < 2) c.asr[asp] = data + qwc * 16;
+             c.chcr = (c.chcr & ~0x30u) | (std::min(asp + 1, 2u) << 4);
+             c.tadr = addr_full;
++            // rawdanger-recomp v0.10.26: a call into a model file is sent to the character's moved copy (soft regions)
++            if (ch == 1 && !mfifo && soft_window_on()) c.tadr = soft_call(addr_full, tag_at);
+             break;
+         }
+         case 6: {
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index 45f06a5..bb67183 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -2583,6 +2583,617 @@ bool player_has_hero_layout() {
+     model_seen = model, first_seen = first, ok = now_ok;
+     return ok;
+ }
++// ---- v0.10.26: soft regions (docs/MODELS.md, docs/ANIMATION.md) ------------------------------------------------------------
++// The game skins a character from its model file's vertex data: each mesh piece's draw is a DMA call into the file, after the
++// piece's palette of skin matrices. A soft region is a set of vertices on one bone (each side of a bust, long hair below the head)
++// moved together by a spring: the bone's acceleration, seen in the bone's own bind space, pushes the spring the other way (the soft
++// part lags, overshoots and settles), and each vertex takes its share of the offset (its weight on the bone, faded to nothing at
++// the region's edge). The game's memory is never written: each soft character has two copies of its model file in a window of
++// the host's memory (guest addresses 0x0A000000.., read only by the DMA, dmac.cpp), refreshed from the game's file and moved each
++// frame, and the DMA call into the file is sent to the copy. Several characters can share one file (a crowd's four guests): the
++// call is then given to the one whose bones made the palette (the palette's first matrix is that bone's skin matrix, its rotation
++// as the bones have it). Which models: a bust where the chest's front has two lobes (a measured shape, adults only: the model 1.5
++// m or taller), or a model listed (built in, soft_models.txt); hair where the head's vertices hang below and behind it.
++namespace {
++struct SoftVert {
++    std::uint32_t at;          // the vertex's v0 (x, y, z: 16-bit)
++    std::int16_t orig[3];
++    float gain;                // its share of the offset, in units (the offset in metres x gain = the change in its integers)
++    float scale;               // metres a unit
++};
++inline float scale_of(const SoftVert &v) { return v.scale; }
++struct SoftRegion {
++    int bone = -1, kind = 0;   // kind 0 a side of a bust, 1 hair
++    float centre[3] = {};      // in the model's bind space (metres, y down)
++    float d[3] = {}, v[3] = {};   // the spring's offset and speed (bind space)
++    float p1[3] = {}, p2[3] = {}, a[3] = {};   // the centre in the world at its last move, its speed then, its smoothed acceleration
++    float since = 0.0f;       // seconds since the centre last moved
++    int have = 0, warm = 0;
++    std::vector<SoftVert> verts;
++};
++struct SoftModel {
++    std::uint32_t model = 0, file = 0, header = 0;   // header: the first piece's header address (checked each frame)
++    std::vector<SoftRegion> regions;
++    bool applied = false;     // a copy is shown (the DMA sent to it)
++    std::uint32_t copy[2] = {0, 0};   // the two copies' offsets in the window (0: none)
++    int live = 0;             // which copy the DMA is sent to (the other is the one written)
++    std::unordered_map<std::uint32_t, int> first_bone;   // a piece's call (its offset in the file) -> its palette's first bone
++    std::vector<std::pair<std::uint32_t, std::uint32_t>> moved;   // the pieces with a region's vertices: (offset of the call, bytes)
++    std::uint64_t seen = 0, failed = 0;
++    std::uint32_t span = 0;   // the model file's length (to the next one)
++    std::vector<std::uint32_t> bones;
++};
++std::unordered_map<std::uint32_t, SoftModel> g_soft;   // by the character's record
++std::atomic<bool> g_soft_on{[] { const char *v = std::getenv("PS2_SOFT"); return !(v && *v == '0'); }()};
++int g_soft_test = [] {   // PS2_SOFT_TEST: a character's number, nearest (-2) or all (999); -1 none
++    const char *v = std::getenv("PS2_SOFT_TEST");
++    if (!v || !*v) return -1;
++    return std::strcmp(v, "all") == 0 ? 999 : std::strcmp(v, "nearest") == 0 ? -2 : std::atoi(v);
++}();
++const bool g_soft_test_still = std::getenv("PS2_SOFT_TEST_STILL") != nullptr;
++std::atomic<bool> g_soft_log{std::getenv("PS2_SOFT_LOG") != nullptr};   // (Settings > Debug: each region and its swing in the log)
++std::uint32_t g_soft_nearest = 0;   // the character nearest the player (Settings > Debug: show / mark it)
++std::atomic<std::uint64_t> g_soft_nearest_sig{0};   // its model's signature (read by the window's thread)
++std::mutex g_soft_lock;             // (the list is changed from the window's thread)
++std::vector<std::uint64_t> g_soft_marked_now;   // signatures to add or take away at the next step   // (the test offset held, for still pictures)
++std::vector<std::uint64_t> g_soft_listed;   // soft_models.txt: model signatures that get a bust without the measured lobes
++constexpr std::uint32_t kSoftWindow = 0x0A000000u, kSoftWindowSize = 32u << 20;
++std::unique_ptr<std::uint8_t[]> g_soft_window;
++std::uint32_t g_soft_window_used = 16;   // (a bump: given back all at once, when every model is read again)
++struct SoftGroup {
++    std::uint32_t file = 0, end = 0;
++    std::vector<std::pair<std::uint32_t, SoftModel *>> users;   // (the character, its model) shown from a copy
++};
++std::vector<SoftGroup> g_soft_groups;   // this frame's files with copies (the DMA's call looks here)
++std::uint32_t g_soft_calls_sent = 0, g_soft_calls_matched = 0;
++std::uint32_t soft_alloc(std::uint32_t bytes) {
++    bytes = (bytes + 15u) & ~15u;
++    if (!g_soft_window) g_soft_window = std::make_unique<std::uint8_t[]>(kSoftWindowSize), g_soft_window_used = 16;
++    if (g_soft_window_used + bytes > kSoftWindowSize) return 0;
++    const std::uint32_t at = g_soft_window_used;
++    g_soft_window_used += bytes;
++    return at;
++}
++
++std::uint64_t soft_signature(std::uint32_t file, std::uint32_t span) {
++    // the model by its pieces' headers (bones, counts), lengths and first batches (vertex count, position scale): not the vertices
++    // themselves, which are what moves. A body's sizes made from one mesh differ in their lengths and scales.
++    std::uint64_t h = 1469598103934665603ull;
++    const auto mix = [&](std::uint32_t v) { h = (h ^ v) * 1099511628211ull; };
++    for (std::uint32_t a = file; a + 0x80 < file + span; a += 4) {
++        if (ld32(a) == 0x58u && ld32(a + 4) == 0u && ld32(a + 8) == 4u && (ld32(a + 0x30) >> 28) == 6u && ld32(a + 0x4C) == 0x6C028000u) {
++            for (std::uint32_t k = 0; k < 12; ++k) mix(ld32(a + 12 + 4 * k));
++            mix(ld32(a + 0x30) & 0xFFFFu);   // (the piece's length)
++            mix(ld32(a + 0x50));             // (the first batch's GIF tag: its vertex count)
++            mix(ld32(a + 0x70) >> 16);       // (its first record's position scale)
++        }
++    }
++    return h;
++}
++
++void soft_restore(SoftModel &m) { m.applied = false; }   // (the DMA goes to the game's file again; nothing of the game's was written)
++
++// the bind-space place of bone i's block (+0x80: the bind pose's translation)
++bool soft_bind_place(std::uint32_t bone, float out[3]) {
++    const std::uint32_t blk = ld32(bone + 0xE4);
++    if (!in_ram(blk)) return false;
++    for (int k = 0; k < 3; ++k) out[k] = word_float(ld32(blk + 0x80 + 4u * k));
++    return true;
++}
++
++bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
++    const std::uint32_t model = ld32(ch + g_head.model), file = ld32(ch + 0x110);
++    m = SoftModel{};
++    m.model = model, m.file = file, m.span = span;
++    const Roles &r = model_roles(model);
++    const bool log = g_soft_log.load(std::memory_order_relaxed);
++    if (!r.ok || r.chest < 0 || r.head < 0) {
++        if (log) std::fprintf(stderr, "[soft] character %06X model %06X: no chest/head (roles %s, chest %d, head %d)\n", ch, model, r.ok ? "ok" : "not ok", r.chest, r.head);
++        return false;
++    }
++    for (std::uint32_t b = ld32(model + 4u); m.bones.size() < 96 && in_ram(b); b = ld32(b + 4u)) m.bones.push_back(b);
++    std::unordered_map<std::uint32_t, int> own;   // block number -> bone
++    for (std::size_t i = 0; i < m.bones.size(); ++i)
++        if (const std::uint32_t blk = ld32(m.bones[i] + 0xE4); in_ram(blk)) own[ld32(blk + 0xC)] = static_cast<int>(i);
++    float chest[3], head[3];
++    if (!soft_bind_place(m.bones[r.chest], chest) || !soft_bind_place(m.bones[r.head], head)) return false;
++    struct V { std::uint32_t at; float p[3]; float scale; float wc, wh; };
++    std::vector<V> all;
++    std::vector<std::pair<std::uint32_t, std::uint32_t>> pieces;   // (call, end)
++    float lowest = 0.0f;
++    for (std::uint32_t a = file; a + 0x50 < file + span; a += 4) {
++        if (!(ld32(a) == 0x58u && ld32(a + 4) == 0u && ld32(a + 8) == 4u && (ld32(a + 0x30) >> 28) == 6u && ld32(a + 0x4C) == 0x6C028000u)) continue;
++        if (!m.header) m.header = a;
++        int slot_bone[8];
++        for (int k = 0; k < 8; ++k) {
++            const std::uint32_t n = ld32(a + 0x10 + 4u * k);
++            const auto it = own.find(n);
++            slot_bone[k] = n != 0xFFFFFFFFu && it != own.end() ? it->second : -1;
++        }
++        m.first_bone[a + 0x30 - file] = slot_bone[0];
++        pieces.push_back({a + 0x30, a + 0x30 + 16u + (ld32(a + 0x30) & 0xFFFFu) * 16u});
++        const std::uint32_t ref = a + 0x30, end = ref + 16u + (ld32(ref) & 0xFFFFu) * 16u;
++        std::uint32_t nloop = 0;
++        for (std::uint32_t p = ref + 8; p < end;) {
++            const std::uint32_t code = ld32(p), cmd = (code >> 24) & 0x7Fu, num = ((code >> 16) & 0xFFu) ? ((code >> 16) & 0xFFu) : 256u;
++            p += 4;
++            if (cmd >= 0x60u) {
++                const std::uint32_t vn = (cmd >> 2) & 3u, vl = cmd & 3u, size = (vl == 0 ? 4u : vl == 1 ? 2u : vl == 2 ? 1u : 2u) * (vn + 1u);
++                if (cmd == 0x6Cu) nloop = ld32(p) & 0x7FFFu;
++                if (cmd == 0x6Du && nloop && num / nloop == 3u)   // rigid records: all on the palette's first bone
++                    for (std::uint32_t k = 0; k < nloop; ++k) {
++                        const std::uint32_t at = p + k * 24u;
++                        const float scale = static_cast<float>(static_cast<std::int16_t>(ld16(at + 14))) / 32768.0f;
++                        if (scale <= 0.0f) continue;
++                        V v{at, {}, scale, slot_bone[0] == r.chest ? 1.0f : 0.0f, slot_bone[0] == r.head ? 1.0f : 0.0f};
++                        for (int c = 0; c < 3; ++c) v.p[c] = static_cast<float>(static_cast<std::int16_t>(ld16(at + 2u * c))) * scale;
++                        lowest = std::min(lowest, v.p[1]);
++                        all.push_back(v);
++                    }
++                if (cmd == 0x6Du && nloop && num / nloop == 5u) {
++                    for (std::uint32_t k = 0; k < nloop; ++k) {
++                        const std::uint32_t at = p + k * 40u;
++                        const float scale = static_cast<float>(static_cast<std::int16_t>(ld16(at + 14))) / 32768.0f;
++                        if (scale <= 0.0f) continue;
++                        V v{at, {}, scale, 0.0f, 0.0f};
++                        for (int c = 0; c < 3; ++c) v.p[c] = static_cast<float>(static_cast<std::int16_t>(ld16(at + 2u * c))) * scale;
++                        for (int s = 0; s < 8; ++s) {
++                            const float wt = static_cast<float>(static_cast<std::int16_t>(ld16(at + 24u + 2u * s))) / 4096.0f;
++                            if (slot_bone[s] == r.chest) v.wc += wt;
++                            if (slot_bone[s] == r.head) v.wh += wt;
++                        }
++                        lowest = std::min(lowest, v.p[1]);
++                        all.push_back(v);
++                    }
++                }
++                p += (num * size + 3u) / 4u * 4u;
++            } else if (cmd == 0x30u || cmd == 0x31u) {
++                p += 16;
++            } else if (cmd == 0x20u) {
++                p += 4;
++            }
++        }
++    }
++    if (all.empty() || !m.header) {
++        if (log) std::fprintf(stderr, "[soft] character %06X model %06X: no skinned vertices found in %06X..%06X\n", ch, model, file, file + span);
++        return false;
++    }
++    const float height = -lowest;   // (y down: the highest vertex)
++    // models face -z in their own space (the feet's ankle-to-toe, checked on the heroes and the guests)
++    const auto front = [](const float p[3]) { return -p[2]; };
++    // the bust: the chest's vertices in a band around the chest bone, the front-most in the middle (the sternum) and at the sides
++    bool bust = false;
++    float side_c[2][3] = {}, side_n[2] = {};
++    {
++        float sternum = -1e9f, side = -1e9f;
++        for (const V &v : all) {
++            if (v.wc < 0.6f || v.p[1] < chest[1] - 0.14f || v.p[1] > chest[1] + 0.08f) continue;
++            const float ax = std::fabs(v.p[0]);
++            if (ax < 0.025f) sternum = std::max(sternum, front(v.p));
++            if (ax >= 0.05f && ax < 0.12f) side = std::max(side, front(v.p));
++        }
++        const std::uint64_t sig = soft_signature(file, span);
++        const bool listed = std::find(g_soft_listed.begin(), g_soft_listed.end(), sig) != g_soft_listed.end();
++        bool tested = g_soft_test == 999 || (g_soft_test == -2 && ch == g_soft_nearest);
++        if (const char *v = std::getenv("PS2_SOFT_FORCE"); v && *v)   // (tests: these characters' numbers get a bust, moving as usual)
++            for (const char *at = v; *at;) {
++                char *end = nullptr;
++                const long n = std::strtol(at, &end, 10);
++                if (end == at) break;
++                if (n >= 0 && n < 235 && ld32(g_head.table + 4u * static_cast<std::uint32_t>(n)) == ch) tested = true;
++                at = *end ? end + 1 : end;
++            }   // (PS2_SOFT_TEST: that character gets a bust whatever its shape, to see the region)
++        for (std::uint32_t c = 0; c < 235 && !tested; ++c) tested = ld32(g_head.table + 4u * c) == ch && g_soft_test == static_cast<int>(c);
++        bust = height >= 1.5f && ((sternum > -1e8f && side > -1e8f && side - sternum >= 0.03f) || listed || tested);
++        if (bust) {
++            for (const V &v : all) {
++                if (v.wc < 0.6f || v.p[1] < chest[1] - 0.14f || v.p[1] > chest[1] + 0.08f) continue;
++                const float ax = std::fabs(v.p[0]);
++                if (ax < 0.03f || ax > 0.14f || front(v.p) < side - 0.05f) continue;
++                const int s = v.p[0] > 0.0f ? 0 : 1;
++                for (int c = 0; c < 3; ++c) side_c[s][c] += v.p[c];
++                side_n[s] += 1.0f;
++            }
++        }
++        if (log)
++            std::fprintf(stderr, "[soft] character %06X model %06X: %zu vertices, %.2f m, chest front: sternum %.3f sides %.3f (lobes %.3f)%s, signature %016llX\n",
++                         ch, model, all.size(), height, sternum, side, side - sternum, bust ? ", a bust" : "", static_cast<unsigned long long>(sig));
++    }
++    for (int s = 0; s < 2 && bust; ++s) {
++        if (side_n[s] < 2.0f) continue;
++        SoftRegion reg;
++        reg.bone = r.chest, reg.kind = 0;
++        for (int c = 0; c < 3; ++c) reg.centre[c] = side_c[s][c] / side_n[s];
++        const float radius = 0.085f;
++        for (const V &v : all) {
++            if (v.wc < 0.3f) continue;
++            // (an egg: half the reach upward, so a collar, a bow or a badge above stays put; y is down)
++            const float dx = v.p[0] - reg.centre[0], dy = (v.p[1] - reg.centre[1]) * (v.p[1] < reg.centre[1] ? 2.0f : 1.0f), dz = v.p[2] - reg.centre[2];
++            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
++            if (dist >= radius || front(v.p) < front(reg.centre) - 0.06f) continue;
++            const float t = 1.0f - dist / radius;
++            const float g = v.wc * t * t * (3.0f - 2.0f * t);
++            if (g < 0.02f) continue;
++            reg.verts.push_back({v.at, {static_cast<std::int16_t>(ld16(v.at)), static_cast<std::int16_t>(ld16(v.at + 2)), static_cast<std::int16_t>(ld16(v.at + 4))}, g / v.scale, v.scale});
++        }
++        // the share made 1 at the region's fullest vertex (the offset is then the region's own movement, in metres)
++        float most = 0.0f;
++        for (const SoftVert &v : reg.verts) most = std::max(most, v.gain * scale_of(v));
++        if (most > 0.0f)
++            for (SoftVert &v : reg.verts) v.gain /= most;
++        if (!reg.verts.empty()) m.regions.push_back(std::move(reg));
++    }
++    // long hair: the head's vertices hanging well below the head bone and behind it
++    {
++        SoftRegion reg;
++        reg.bone = r.head, reg.kind = 1;
++        float c[3] = {}, n = 0.0f;
++        for (const V &v : all) {
++            if (v.wh < 0.9f || v.p[1] < head[1] + 0.06f || front(v.p) - front(head) > -0.07f) continue;
++            const float depth = std::clamp((v.p[1] - (head[1] + 0.06f)) / 0.15f, 0.2f, 1.0f);
++            reg.verts.push_back({v.at, {static_cast<std::int16_t>(ld16(v.at)), static_cast<std::int16_t>(ld16(v.at + 2)), static_cast<std::int16_t>(ld16(v.at + 4))}, v.wh * depth / v.scale, v.scale});
++            for (int k = 0; k < 3; ++k) c[k] += v.p[k];
++            n += 1.0f;
++        }
++        if (reg.verts.size() >= 4) {
++            for (int k = 0; k < 3; ++k) reg.centre[k] = c[k] / n;
++            m.regions.push_back(std::move(reg));
++        }
++    }
++    for (const auto &[call, end] : pieces) {
++        bool has = false;
++        for (const SoftRegion &reg : m.regions)
++            for (const SoftVert &v : reg.verts) has = has || (v.at >= call && v.at < end);
++        if (has) m.moved.push_back({call - file, end - call});
++    }
++    if (log)
++        for (const SoftRegion &reg : m.regions)
++            std::fprintf(stderr, "[soft]   %s on bone %d: %zu vertices around (%.3f, %.3f, %.3f)\n", reg.kind == 0 ? "bust side" : "hair", reg.bone,
++                         reg.verts.size(), reg.centre[0], reg.centre[1], reg.centre[2]);
++    return true;
++}
++
++// the region's centre in the world: centre (bind) x inverse bind x world, the bone's
++void soft_world(const SoftModel &m, const SoftRegion &r, float out[3], float rot[3][3]) {
++    const std::uint32_t bone = m.bones[r.bone], blk = ld32(bone + 0xE4);
++    float ib[4][4], wm[4][4];
++    for (int i = 0; i < 4; ++i)
++        for (int j = 0; j < 4; ++j) ib[i][j] = word_float(ld32(blk + 0x90 + 16u * i + 4u * j)), wm[i][j] = word_float(ld32(bone + 0x10 + 16u * i + 4u * j));
++    float s[4][4];
++    for (int i = 0; i < 4; ++i)
++        for (int j = 0; j < 4; ++j) s[i][j] = ib[i][0] * wm[0][j] + ib[i][1] * wm[1][j] + ib[i][2] * wm[2][j] + ib[i][3] * wm[3][j];
++    for (int j = 0; j < 3; ++j) out[j] = r.centre[0] * s[0][j] + r.centre[1] * s[1][j] + r.centre[2] * s[2][j] + s[3][j];
++    for (int i = 0; i < 3; ++i)
++        for (int j = 0; j < 3; ++j) rot[i][j] = s[i][j];
++}
++
++// the models given a bust by hand: the built-in ones (found in the game: adult women whose chests the shape test does not tell
++// from a man's, the game's meshes being flat there) and soft_models.txt (PS2_SOFT_MODELS, or the states' folder: one signature a
++// line, in hex, # for a note; Settings > Debug > "Soft regions: mark the nearest character" adds or takes away the nearest one's)
++constexpr std::uint64_t kSoftBuiltIn[] = {
++    0x960483D4F1220964ull,   // scene 21 (the office lobby): the receptionist in the green suit, 1.58 m
++};
++std::filesystem::path soft_list_path() {
++    if (const char *v = std::getenv("PS2_SOFT_MODELS"); v && *v) return os::path(v);
++    return quick::base_dir() / "soft_models.txt";
++}
++std::vector<std::uint64_t> g_soft_file;   // (what the file holds: only these are written back)
++void soft_read_list() {
++    static bool read = false;
++    if (read) return;
++    read = true;
++    for (const std::uint64_t v : kSoftBuiltIn) g_soft_listed.push_back(v);
++    if (std::FILE *f = os::open(os::utf8(soft_list_path()), "r")) {
++        char line[160];
++        while (std::fgets(line, sizeof line, f))
++            if (line[0] != '#')
++                if (const unsigned long long v = std::strtoull(line, nullptr, 16)) g_soft_listed.push_back(v), g_soft_file.push_back(v);
++        std::fclose(f);
++        std::fprintf(stderr, "[soft] %zu models listed in %s\n", g_soft_file.size(), os::utf8(soft_list_path()).c_str());
++    }
++}
++void soft_write_list() {
++    std::vector<std::uint64_t> mine;
++    for (const std::uint64_t v : g_soft_listed)
++        if (std::find(std::begin(kSoftBuiltIn), std::end(kSoftBuiltIn), v) == std::end(kSoftBuiltIn)) mine.push_back(v);
++    if (std::FILE *f = os::open(os::utf8(soft_list_path()), "w")) {
++        std::fprintf(f, "# Raw Danger: models given a bust (soft regions, Settings > Debug). One signature a line; the log's [soft] lines name them.\n");
++        for (const std::uint64_t v : mine) std::fprintf(f, "%016llX\n", static_cast<unsigned long long>(v));
++        std::fclose(f);
++    }
++    g_soft_file = mine;
++}
++
++std::int64_t g_soft_ns = 0;   // (the log: the steps' time)
++void soft_step_inner(float dt);
++void soft_step(float dt) {
++    const auto start = std::chrono::steady_clock::now();
++    soft_step_inner(dt);
++    g_soft_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
++}
++void soft_step_inner(float dt) {
++    const bool on = g_soft_on.load(std::memory_order_relaxed) && g_anim_on.load(std::memory_order_relaxed) && ld32(g_head.when) == g_head.when_value;
++    if (!on) {
++        for (auto &[ch, m] : g_soft) soft_restore(m);
++        g_soft_groups.clear();
++        return;
++    }
++    soft_read_list();
++    {
++        std::lock_guard<std::mutex> hold(g_soft_lock);
++        if (!g_soft_marked_now.empty()) {   // (Settings > Debug: a model marked or unmarked: the list written, every model read again)
++            for (const std::uint64_t sig : g_soft_marked_now) {
++                if (!sig) continue;
++                const auto at = std::find(g_soft_listed.begin(), g_soft_listed.end(), sig);
++                if (at != g_soft_listed.end()) g_soft_listed.erase(at);
++                else g_soft_listed.push_back(sig);
++            }
++            const bool changed = std::any_of(g_soft_marked_now.begin(), g_soft_marked_now.end(), [](std::uint64_t v) { return v != 0; });
++            g_soft_marked_now.clear();
++            if (changed) soft_write_list();
++            g_soft_groups.clear();
++            g_soft.clear();
++            g_soft_window_used = 16;
++        }
++    }
++    const std::uint64_t now = frame_count();
++    const std::uint32_t pid = ld32(g_head.player), pch = ld32(g_head.table + 4u * pid);
++    const float px = word_float(ld32(pch + 0x40)), pz = word_float(ld32(pch + 0x48));
++    // the characters with a model, and how many share each model file
++    std::vector<std::pair<std::uint32_t, std::uint32_t>> chars;   // (record, file)
++    std::unordered_map<std::uint32_t, int> users;
++    for (std::uint32_t c = 0; c < 235; ++c) {
++        const std::uint32_t ch = ld32(g_head.table + 4u * c);
++        if (!in_ram(ch) || !in_ram(ld32(ch + g_head.model)) || !in_ram(ld32(ch + 0x110))) continue;
++        chars.push_back({ch, ld32(ch + 0x110)});
++        ++users[ld32(ch + 0x110)];
++    }
++    std::vector<std::uint32_t> files;
++    for (const auto &[ch, file] : chars) files.push_back(file);
++    std::sort(files.begin(), files.end());
++    const float g = g_anim_gain.load(std::memory_order_relaxed);
++    {
++        float best = 400.0f;
++        g_soft_nearest = 0;
++        for (const auto &[ch, file] : chars) {
++            const float dx = word_float(ld32(ch + 0x40)) - px, dz = word_float(ld32(ch + 0x48)) - pz;
++            if (ch != pch && dx * dx + dz * dz < best) best = dx * dx + dz * dz, g_soft_nearest = ch;
++        }
++    }
++    for (const auto &[ch, file] : chars) {
++        const float dx = word_float(ld32(ch + 0x40)) - px, dz = word_float(ld32(ch + 0x48)) - pz;
++        auto it = g_soft.find(ch);
++        if (dx * dx + dz * dz >= 400.0f) {   // (more than 20 m away: too small to see it)
++            if (it != g_soft.end()) soft_restore(it->second);
++            continue;
++        }
++        const std::uint32_t model = ld32(ch + g_head.model);
++        const bool stale = it != g_soft.end() && (it->second.model != model || it->second.file != file ||
++                                                  (it->second.header ? ld32(it->second.header) != 0x58u : it->second.failed + 60 < now));
++        if (it == g_soft.end() || stale) {
++            if (it != g_soft.end()) { soft_restore(it->second); g_soft.erase(it); }
++            const auto nx = std::upper_bound(files.begin(), files.end(), file);
++            const std::uint32_t span = nx != files.end() ? std::min<std::uint32_t>(*nx - file, 0x100000u) : 0x100000u;
++            SoftModel m;
++            if (!soft_build(m, ch, span)) {   // (kept, so it is read again only a second later: its bones may not be built yet)
++                m = SoftModel{};
++                m.model = model, m.file = file, m.failed = now, m.span = span;
++            }
++            it = g_soft.emplace(ch, std::move(m)).first;
++        }
++        SoftModel &m = it->second;
++        m.seen = now;
++        if (ch == g_soft_nearest) g_soft_nearest_sig = m.span ? soft_signature(m.file, m.span) : 0;
++        if (m.regions.empty()) continue;
++        if (!m.copy[0]) {   // the two copies, made once (the window full: every model is read again, and this one waits)
++            m.copy[0] = soft_alloc(m.span), m.copy[1] = m.copy[0] ? soft_alloc(m.span) : 0;
++            if (!m.copy[1]) {
++                m.copy[0] = 0;
++                std::lock_guard<std::mutex> hold(g_soft_lock);
++                g_soft_marked_now.push_back(0);
++                continue;
++            }
++        }
++        // the copy not shown this frame: the game's file as it is now, then the regions moved in it
++        const int write = m.live ^ 1;
++        std::uint8_t *const copy = g_soft_window.get() + m.copy[write];
++        const std::uint8_t *src = fast<const std::uint8_t>(m.file);
++        if (!src || m.file + m.span > kRamSize) continue;
++        for (const auto &[off, bytes] : m.moved) std::memcpy(copy + off, src + off, bytes);   // (only these pieces are drawn from it)
++        const bool test = g_soft_test == 999 || (g_soft_test == -2 && ch == g_soft_nearest) ||
++                          [&] { for (std::uint32_t c = 0; c < 235; ++c) if (ld32(g_head.table + 4u * c) == ch) return g_soft_test == static_cast<int>(c); return false; }();
++        for (SoftRegion &r : m.regions) {
++            float w[3], rot[3][3];
++            soft_world(m, r, w, rot);
++            if (!std::isfinite(w[0]) || !std::isfinite(w[1]) || !std::isfinite(w[2])) continue;
++            // the acceleration from the bone's moves: the game steps its animation 30 times a second (or less), so a frame with no
++            // move is not a stop: the speed is taken over the time since the last move
++            r.since += dt;
++            const bool moved = r.have == 0 || w[0] != r.p1[0] || w[1] != r.p1[1] || w[2] != r.p1[2];
++            if (moved) {
++                if (r.have >= 1 && r.since > 0.0f) {
++                    float vel[3];
++                    for (int k = 0; k < 3; ++k) vel[k] = (w[k] - r.p1[k]) / r.since;
++                    if (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2] > 100.0f) {   // (faster than 10 m/s: a cut or a jump, not a move)
++                        for (int k = 0; k < 3; ++k) vel[k] = 0.0f, r.d[k] = r.v[k] = r.a[k] = 0.0f;
++                        r.warm = 0;
++                    }
++                    if (r.have >= 2 && r.since < 0.2f && ++r.warm > 10)   // (not the first moves: a state loaded, a model built, a cut)
++                        for (int k = 0; k < 3; ++k) {
++                            const float acc = std::clamp((vel[k] - r.p2[k]) / r.since, -60.0f, 60.0f);
++                            r.a[k] += (acc - r.a[k]) * 0.6f;
++                        }
++                    for (int k = 0; k < 3; ++k) r.p2[k] = vel[k];   // (p2: the last speed)
++                    r.have = 2;
++                } else {
++                    r.have = 1;
++                }
++                for (int k = 0; k < 3; ++k) r.p1[k] = w[k];
++                r.since = 0.0f;
++            } else if (r.since > 0.2f) {
++                for (int k = 0; k < 3; ++k) r.a[k] *= 0.5f, r.p2[k] = 0.0f;   // (still: a pause, or the game stopped)
++            }
++            // the world's acceleration in the bone's bind space (the rotation's rows are the bind axes in the world)
++            float ab[3];
++            for (int i = 0; i < 3; ++i) ab[i] = r.a[0] * rot[i][0] + r.a[1] * rot[i][1] + r.a[2] * rot[i][2];
++            // a bust: about 2.5 Hz, lightly damped (it swings two or three times after a step); hair: about 1.3 Hz, softer
++            // (a walk's footfalls, 2-4 m/s2 at the chest about twice a second, swing a bust by 1-2 cm; a run's, up to the limit)
++            const float stiff = r.kind == 0 ? 250.0f : 70.0f, damp = r.kind == 0 ? 8.0f : 5.0f, push = r.kind == 0 ? 0.5f : 0.8f;
++            const float limit = r.kind == 0 ? 0.025f : 0.06f;
++            const int sub = 4;
++            const float h = dt / sub;
++            for (int n = 0; n < sub; ++n)
++                for (int k = 0; k < 3; ++k) {
++                    r.v[k] += (-stiff * r.d[k] - damp * r.v[k] - push * ab[k]) * h;
++                    r.d[k] += r.v[k] * h;
++                }
++            const float len = std::sqrt(r.d[0] * r.d[0] + r.d[1] * r.d[1] + r.d[2] * r.d[2]);
++            if (len > limit) for (int k = 0; k < 3; ++k) r.d[k] *= limit / len, r.v[k] *= 0.5f;
++            float off[3] = {r.d[0] * g, r.d[1] * g, r.d[2] * g};
++            if (test) {   // (PS2_SOFT_TEST: the region pushed up by 8 cm, and a bust's also forward, to see which vertices move)
++                const float swing = std::sin(static_cast<float>(now) * 0.2f) > 0.0f ? 1.0f : 0.0f;
++                off[0] = 0.0f, off[1] = -0.08f * swing, off[2] = r.kind == 0 ? -0.04f * swing : 0.0f;
++                if (g_soft_test_still) off[1] = -0.08f, off[2] = r.kind == 0 ? -0.04f : 0.0f;
++            }
++            for (const SoftVert &v : r.verts)
++                for (int k = 0; k < 3; ++k) {
++                    const float moved = static_cast<float>(v.orig[k]) + off[k] * v.gain;
++                    const std::int16_t n = static_cast<std::int16_t>(std::clamp(std::lround(moved), -32768l, 32767l));
++                    std::memcpy(copy + (v.at - m.file) + 2u * k, &n, 2);
++                }
++        }
++        m.live = write;
++        m.applied = true;
++        const bool log = g_soft_log.load(std::memory_order_relaxed);
++        if (log && now % 30 == 0)
++            for (const SoftRegion &r : m.regions)
++                std::fprintf(stderr, "[soft] frame %llu character %06X %s: offset (%+.1f %+.1f %+.1f) mm, acceleration (%+.1f %+.1f %+.1f) m/s2\n",
++                             static_cast<unsigned long long>(now), ch, r.kind == 0 ? "bust" : "hair", r.d[0] * 1000.0f, r.d[1] * 1000.0f, r.d[2] * 1000.0f, r.a[0], r.a[1], r.a[2]);
++    }
++    // characters gone (a scene left): forgotten (their copies' room comes back when every model is read again)
++    for (auto it = g_soft.begin(); it != g_soft.end();) {
++        if (it->second.seen + 120 < now) it = g_soft.erase(it);
++        else ++it;
++    }
++    if (g_soft_log.load(std::memory_order_relaxed) && now % 300 == 0) {
++        std::size_t soft = 0;
++        for (const auto &[ch, m] : g_soft) soft += m.applied ? 1 : 0;
++        std::fprintf(stderr, "[soft] frame %llu: %zu characters soft, %u draws sent to their copies (%u told apart by their palettes) in 5 s, %u KB of copies, %.3f ms a frame\n",
++                     static_cast<unsigned long long>(now), soft, g_soft_calls_sent, g_soft_calls_matched, g_soft_window_used >> 10, static_cast<double>(g_soft_ns) / 300.0 / 1e6);
++        g_soft_calls_sent = g_soft_calls_matched = 0;
++        g_soft_ns = 0;
++    }
++    // the files shown from copies, for the DMA's calls this frame
++    g_soft_groups.clear();
++    for (auto &[ch, m] : g_soft) {
++        if (!m.applied) continue;
++        auto at = std::find_if(g_soft_groups.begin(), g_soft_groups.end(), [&](const SoftGroup &x) { return x.file == m.file; });
++        if (at == g_soft_groups.end()) g_soft_groups.push_back({m.file, m.file + m.span, {}}), at = g_soft_groups.end() - 1;
++        at->users.push_back({ch, &m});
++    }
++    // two characters on one file and only one of them soft: the other's calls must stay on the game's file, so the group keeps
++    // every character drawn from it (a user with no copy sends the call back to the file)
++    for (SoftGroup &grp : g_soft_groups)
++        for (const auto &[ch, file] : chars)
++            if (file == grp.file && std::none_of(grp.users.begin(), grp.users.end(), [&](const auto &u) { return u.first == ch; }))
++                grp.users.push_back({ch, nullptr});
++}
++
++// the skin matrix's rotation of bone `bone` (inverse bind x world, the rows 0-2 of the 3x3)
++void soft_skin_rotation(std::uint32_t bone, float out[9]) {
++    const std::uint32_t blk = ld32(bone + 0xE4);
++    float ib[9], wm[9];
++    for (int i = 0; i < 3; ++i)
++        for (int j = 0; j < 3; ++j) ib[3 * i + j] = word_float(ld32(blk + 0x90 + 16u * i + 4u * j)), wm[3 * i + j] = word_float(ld32(bone + 0x10 + 16u * i + 4u * j));
++    for (int i = 0; i < 3; ++i)
++        for (int j = 0; j < 3; ++j) out[3 * i + j] = ib[3 * i] * wm[j] + ib[3 * i + 1] * wm[3 + j] + ib[3 * i + 2] * wm[6 + j];
++}
++}  // namespace
++}  // namespace (the public part of the soft regions, ps2/system.hpp)
++// dmac.cpp: a DMA call on VIF1's channel into a model file with copies: the copy of the character whose bones made the palette
++// before it (tag_at: the call's tag), or the file itself
++std::uint32_t soft_call(std::uint32_t target, std::uint32_t tag_at) {
++    if (g_soft_groups.empty()) return target;
++    for (const SoftGroup &grp : g_soft_groups) {
++        if (target < grp.file || target >= grp.end) continue;
++        const SoftModel *pick = nullptr;
++        if (grp.users.size() == 1) {
++            pick = grp.users[0].second;
++        } else {
++            // the palette: a quadword (count, ...) then count matrices, ending at the call's tag
++            const auto any = std::find_if(grp.users.begin(), grp.users.end(), [](const auto &u) { return u.second != nullptr; });
++            if (any == grp.users.end() || tag_at >= kRamSize) return target;
++            if (std::none_of(any->second->moved.begin(), any->second->moved.end(), [&](const auto &x) { return x.first == target - grp.file; })) return target;
++            const auto fb = any->second->first_bone.find(target - grp.file);
++            if (fb == any->second->first_bone.end() || fb->second < 0) return target;
++            const int bone = fb->second;
++            float seen[9] = {};
++            bool found = false;
++            for (std::uint32_t count = 1; count <= 8 && !found; ++count) {
++                const std::uint32_t head = tag_at - 64u * count - 16u;
++                if (head >= kRamSize || ld32(head) != count) continue;
++                for (int i = 0; i < 3; ++i)
++                    for (int j = 0; j < 3; ++j) seen[3 * i + j] = word_float(ld32(head + 16u + 16u * i + 4u * j));
++                found = true;
++            }
++            if (!found) return target;
++            float best = 0.02f;   // (a closer match than this, or the game's file: two crowd members in step look the same anyway)
++            for (const auto &[ch, m] : grp.users) {
++                const std::uint32_t model = ld32(ch + g_head.model);
++                std::uint32_t b = ld32(model + 4u);
++                for (int k = 0; k < bone && in_ram(b); ++k) b = ld32(b + 4u);
++                if (!in_ram(b) || !in_ram(ld32(b + 0xE4))) continue;
++                float rot[9];
++                soft_skin_rotation(b, rot);
++                float err = 0.0f;
++                for (int k = 0; k < 9; ++k) err = std::max(err, std::fabs(rot[k] - seen[k]));
++                if (err < best) best = err, pick = m;
++            }
++            ++g_soft_calls_matched;
++        }
++        if (!pick || !pick->applied) return target;
++        const std::uint32_t off = target - grp.file;
++        if (std::none_of(pick->moved.begin(), pick->moved.end(), [&](const auto &x) { return x.first == off; })) return target;
++        ++g_soft_calls_sent;
++        return kSoftWindow + pick->copy[pick->live] + (target - grp.file);
++    }
++    return target;
++}
++const std::uint8_t *soft_window(std::uint32_t address) {
++    if (!g_soft_window) return nullptr;
++    return g_soft_window.get() + ((address - kSoftWindow) & (kSoftWindowSize - 16u));
++}
++bool soft_window_on() { return !g_soft_groups.empty(); }
++
++// Settings > Debug: 0 off, 1 on, 2 the nearest character's regions held up (to see them), 3 everyone's
++int soft_mode() { return !g_soft_on.load() ? 0 : g_soft_test == -2 ? 2 : g_soft_test == 999 ? 3 : 1; }
++void set_soft_mode(int mode) {
++    g_soft_test = mode == 2 ? -2 : mode == 3 ? 999 : -1;
++    g_soft_on = mode != 0;
++    std::lock_guard<std::mutex> hold(g_soft_lock);
++    g_soft_marked_now.push_back(0);   // (0: nothing to toggle, but every model is read again, so a test bust comes and goes)
++}
++bool soft_log() { return g_soft_log.load(); }
++void set_soft_log(bool on) { g_soft_log = on; }
++// the nearest character's model given a bust, or taken off the list; what was done, for the note
++std::string soft_mark_nearest() {
++    const std::uint64_t sig = g_soft_nearest_sig.load();
++    if (!sig) return "Soft regions: no one near (only while playing, within 20 m, with Body language on)";
++    const bool built_in = std::find(std::begin(kSoftBuiltIn), std::end(kSoftBuiltIn), sig) != std::end(kSoftBuiltIn);
++    if (built_in) return "Soft regions: the nearest character's model is in the built-in list";
++    bool had;
++    {
++        std::lock_guard<std::mutex> hold(g_soft_lock);
++        had = std::find(g_soft_listed.begin(), g_soft_listed.end(), sig) != g_soft_listed.end();
++        g_soft_marked_now.push_back(sig);
++    }
++    char text[200];
++    std::snprintf(text, sizeof text, "Soft regions: the nearest character's model (%016llX) %s soft_models.txt", static_cast<unsigned long long>(sig), had ? "taken out of" : "added to");
++    std::fprintf(stderr, "[soft] %s\n", text);
++    return text;
++}
++namespace {
++
+ void head_follow_call(Cpu &c) {
+     const std::uint32_t back = c.r[31].w[0];
+     const std::uint32_t bone = c.r[4].w[0];
+@@ -2599,6 +3210,19 @@ void head_follow_call(Cpu &c) {
+         }
+         std::fprintf(stderr, "[body] cold test: every bone at one place\n");
+     }
++    // v0.10.26: the soft regions, once a frame, at the player's first bone
++    if (bone && g_head.table) {
++        const std::uint32_t pch = ld32(g_head.table + 4u * ld32(g_head.player));
++        if (in_ram(pch) && in_ram(ld32(pch + g_head.model)) && ld32(ld32(pch + g_head.model) + 4u) == bone) {
++            static std::uint64_t last = 0;
++            const std::uint64_t now = frame_count();
++            if (now != last) {
++                const float dt = std::clamp(static_cast<float>(now - last) / 60.0f, 1.0f / 60.0f, 0.1f);
++                last = now;
++                soft_step(dt);
++            }
++        }
++    }
+     int idx = bone ? hero_bone_index(bone) : -1;
+     // v0.10.22: the layers by bone number (and the head's turn) only for a player whose model has the heroes' layout; another
+     // layout gets the layers every character gets (its parts found from its tree)
+diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
+index e77b849..4c2ba60 100644
+--- a/runtime/src/vu_micro.cpp
++++ b/runtime/src/vu_micro.cpp
+@@ -1227,6 +1227,33 @@ void time_note(std::uint64_t key, std::uint64_t ticks) {
+ void run_entry(int unit, std::uint32_t pc) {
+     if (unit == 1) g_trace_vu1_pc = pc;
+     if (unit == 1) { static const bool log_runs = std::getenv("PS2_TRACE_VU1RUN") != nullptr; if (log_runs) std::fprintf(stderr, "[vu1-run] pc %X\n", pc); }
++    // PS2_DUMP_VU1_ENTRY="PC,FRAME,FILE" (decomp, v0.10.26): VU1's registers and 16 KiB of data memory, raw, the Nth time (N from
++    // FRAME's ",N" suffix, default 1) a program starts at PC on or after FRAME: what a character's skinning program is given
++    if (unit == 1) {
++        static const char *spec = std::getenv("PS2_DUMP_VU1_ENTRY");
++        static unsigned long want_pc = spec ? std::strtoul(spec, nullptr, 16) : 0, nth = 0;
++        static unsigned long long from = 0;
++        static const char *file = nullptr;
++        static bool parsed = false;
++        if (spec && !parsed) {
++            parsed = true;
++            const char *c1 = std::strchr(spec, ','), *c2 = c1 ? std::strchr(c1 + 1, ',') : nullptr;
++            if (c1 && c2) { from = std::strtoull(c1 + 1, nullptr, 10); file = c2 + 1; nth = 1; }
++            if (const char *c3 = c2 ? std::strchr(c2 + 1, ',') : nullptr) { nth = std::strtoul(c3 + 1, nullptr, 10); }
++        }
++        if (file && nth && pc == want_pc && frame_count() >= from && --nth == 0) {
++            std::string path(file);
++            if (const std::size_t comma = path.find(','); comma != std::string::npos) path.resize(comma);
++            if (std::FILE *f = std::fopen(path.c_str(), "wb")) {
++                std::fwrite(&g_vu1, sizeof g_vu1, 1, f);
++                std::fwrite(g_vu1_mem, 1, 16384, f);
++                std::fwrite(g_vu1_code, 1, 16384, f);   // (then the program memory)
++                std::fclose(f);
++                std::fprintf(stderr, "[vu1-dump] pc %X at frame %llu: %s (registers %zu bytes, then data 16384)\n", pc,
++                             static_cast<unsigned long long>(frame_count()), path.c_str(), sizeof g_vu1);
++            }
++        }
++    }
+     // Compiled programs are the default; retain an interpreter override for
+     // differential checks and diagnosing newly recorded programs.
+     static const bool interpret_only = std::getenv("PS2_VU_INTERPRET") != nullptr;

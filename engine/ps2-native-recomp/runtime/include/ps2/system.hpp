@@ -156,6 +156,15 @@ void set_head_test(float radians);   // debug: a fixed turn of the head (0: foll
 // rawdanger-recomp (v0.9.7): the hero's animation livelier: smoothing of snaps, breathing, a hunch when wet, shivering, a lean
 // into turns (system.cpp; keys.ini anim_layers, on; needs [Head follows camera]'s call)
 void set_anim_layers(bool on);
+// v0.10.26: soft regions (a bust's sides, long hair: springs moving a copy of the model's vertices, system.cpp)
+int soft_mode();                  // Settings > Debug: 0 off, 1 on, 2 the nearest character's held up (to see them), 3 everyone's
+void set_soft_mode(int mode);
+bool soft_log();                  // each region and its swing in the log
+void set_soft_log(bool on);
+std::string soft_mark_nearest();  // the nearest character's model given a bust (soft_models.txt), or taken off; the note
+std::uint32_t soft_call(std::uint32_t target, std::uint32_t tag_at);   // dmac.cpp: a call on VIF1's chain, sent to a copy or not
+const std::uint8_t *soft_window(std::uint32_t address);                // dmac.cpp: a copy's bytes (0x0A000000..)
+bool soft_window_on();
 void set_anim_gain(float gain);   // debug: the layers bigger (1 as made)
 float anim_gain();
 float head_test();

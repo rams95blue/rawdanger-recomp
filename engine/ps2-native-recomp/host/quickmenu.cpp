@@ -397,7 +397,7 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
         return std::string("Fixed cameras:  < ") + (v.free_camera ? "off (follow camera)" : "on (as on the PS2)") + " >";
     case Command::anim_layers:
         if (v.anim_layers < 0) return "Body language: not in this game";
-        return std::string("Body language (breath, shivers, leans, glances):  < ") + (v.anim_layers ? "on" : "off") + " >";
+        return std::string("Body language (breath, shivers, leans, glances, soft swing):  < ") + (v.anim_layers ? "on" : "off") + " >";
     case Command::wet_look: return std::string("Wet look (the hero darkens when soaked):  < ") + (v.wet_look ? "on" : "off") + " >";
     case Command::head_follow:
         if (v.head_follow < 0) return "Head follows camera: not in this game";

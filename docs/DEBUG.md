@@ -125,8 +125,23 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
-## v0.10.26 (in progress): decomp switches
+## v0.10.26: soft regions, decomp switches
 
+- **Settings > Debug > Soft regions** (with Body language): `off` / `on` / `the nearest held up` (the nearest character within 20 m
+  gets a bust whatever its model, and its regions are held 8 cm up and 4 cm forward: what moves is what the region holds) /
+  `everyone's held up` (the same for everyone near). Same as `PS2_SOFT=0`, `PS2_SOFT_TEST=nearest|all|N` (N: a character's
+  number), `PS2_SOFT_TEST_STILL=1` (held, not blinking twice a second as the test does in play).
+- **Soft regions: give the nearest character's model a bust (again: take it away)**: the nearest character's model signature goes
+  into `soft_models.txt` (next to the states, or `PS2_SOFT_MODELS=<file>`), and every model is read again. Models under 1.5 m never
+  get one. Send the file with a report: its lines go into the built-in list.
+- **Soft regions: each model, region and swing in the log** (`PS2_SOFT_LOG=1`): each model read (`[soft] character C model M: N
+  vertices, H m, chest front: sternum S sides T (lobes L), a bust, signature X`, or why not: no chest or head bone, no skinned
+  vertices), each region (`bust side on bone B: N vertices around (x, y, z)`), every half second each region's offset (mm) and
+  acceleration (m/s2), and every 5 s a summary: characters soft, draws sent to copies, draws told apart by their palettes, the
+  copies' size, the step's time a frame.
+- `PS2_SOFT_FORCE=0,41` (tests): these characters' numbers get a bust, moving as usual (not held).
+- `PS2_TRACE_DMA1=1` / `=2`: every VIF1 chain tag (and the words of short packets): where the palettes and the calls into model
+  files are.
 - `PS2_DUMP_VU1_ENTRY="PC,FRAME,FILE[,N]"`: the Nth time (default the first) a VU1 program starts at PC (hex) on or after FRAME,
   VU1's registers (608 bytes), its 16 KiB of data memory and its 16 KiB of program memory are written to FILE. With PC 568,
   what a character's skinning is given (docs/MODELS.md); `tools/rd_vudis.py FILE_TAIL START COUNT` disassembles the program.

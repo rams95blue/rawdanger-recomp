@@ -69,12 +69,60 @@ last 16 KiB).
 ## What is shared
 
 **Characters of the same model share one copy of the vertex data** (the banquet hall: four guests on one file at 0x194F460,
-four on another). Moving a vertex moves it on all of them. The hero's model (0x10CC400, 6 pieces, 328 vertices) is his alone.
+four on another). The hero's model (0x10CC400, 6 pieces, 328 vertices) is his alone. The game finds a character's pieces
+through the file's own table (file +0x1B0 on the guests' file: absolute addresses of the piece headers) from the character's
++0x110; the draw packets are made each frame (in the scratchpad, sent on by DMA: a write watch on them sees nothing).
 
-## Soft regions: where this stands
+A piece's draw in the VIF1 chain (traced with `PS2_TRACE_DMA1=2`, the banquet hall, frame 8104):
 
-Moving vertices after the bones are built works for a model drawn once. For shared models each character needs its own copy
-of the vertex data (the packet's ref pointed at a copy), which is the next step. The meshes are low-poly (the hero's chest
-band: 14 vertices; NPCs' 50-350), so a soft region moves a handful of vertices; telling a body shape from the geometry alone
-(a woman's chest from a jacket's lapels) proved unreliable on these meshes: which models get which regions will be a list
-(by model), not a guess.
+```
+cnt  qwc 9    00000002 00000007 0 0          the palette: its size (2), then 2 matrices of 4 quadwords
+              3F7D641C BB0097E2 3E11CE89 0   (rows 0-2: rotation, row 3: translation, w 1)
+              ...
+call qwc 0 -> 0x01951990                     the piece in the model file (its header + 0x30)
+  ret qwc 95                                 the piece's vertex stream, back to the packet
+```
+
+**A palette matrix is the bone's skin matrix (inverse bind x world) with the character's place taken off its translation**:
+for guest 38's bone 6, the rotation matches the packet's to the last digit and the translation is `IB x W`'s minus the root's
+(11.9218 - 11.9154 = 0.0064, the packet's x). So the rotation alone tells which character a palette was made for, even when four
+share the file: what v0.10.26's soft regions use.
+
+## Soft regions (v0.10.26)
+
+`soft_step` (runtime/src/system.cpp) runs once a frame when the player's first bone is built (host call 202, head_follow_call),
+for each character within 20 m:
+
+- **The model is read once** (again when its file or model changes): its pieces (headers `0x58, 0, 4`, then the ret tag and
+  `UNPACK 0x6C028000`), each vertex's place in bind space and its weights on the chest and the head (rigid records: all on the
+  palette's first bone), the height (the lowest vertex), and a **signature**: a hash of every piece's header, length, first
+  batch's vertex count and position scale (one mesh in several sizes gives several signatures). The log line
+  (`PS2_SOFT_LOG=1`, or Settings > Debug) names it: `[soft] character 17109A0 model AD8990: 1783 vertices, 1.58 m, chest front:
+  sternum 0.083 sides 0.088 (lobes 0.005), a bust, signature 960483D4F1220964`.
+- **A bust** where the chest's front, in a band from 14 cm above the chest bone to 8 cm below, stands out at the sides
+  (|x| 5-12 cm) 3 cm or more beyond the middle (|x| < 2.5 cm): two lobes. Measured on the models seen: the banquet hall's
+  48-bone woman 8.1 cm; every other model between -2.2 and +1.5 cm, women in jackets included (these meshes are flat there), so
+  **a list** adds the rest: built in (the green-suited receptionist of scene 21, 960483D4F1220964) and `soft_models.txt`
+  (PS2_SOFT_MODELS, or next to the states: Settings > Debug > "give the nearest character's model a bust" adds or takes away a
+  signature). **Adults only**: no bust on a model under 1.5 m, listed or not (heights seen: 1.37-1.93 m). Each side's centre is
+  the mean of its front-most vertices; the region an egg of 8.5 cm around it, half that upward (a collar, a bow or a badge above
+  stays put), each vertex's share its chest weight times a smooth fall-off, the fullest made 1.
+- **Hair**: the head's vertices (weight 0.9 or more) 6 cm or more below the head joint and 7 cm or more behind it, at least 4 of
+  them, their share growing with the depth below. None of the models seen so far has hair cut that way.
+- **The spring** (per region, in the bone's bind space): the region's centre is carried into the world by the bone's skin matrix
+  each frame; the game steps its animation at 30 a second or less, so a frame where the bone did not move is not a stop: the
+  speed is taken over the time since the last move, the acceleration from two speeds, smoothed, not taken for the first 10 moves
+  (a state loaded, a model read) or across a jump faster than 10 m/s (a cut). The acceleration, turned into the bind axes, pushes
+  the spring the other way: bust 2.5 Hz (stiffness 250, damping 8, a push of half the acceleration, 2.5 cm at most); hair 1.3 Hz
+  (70, 5, 0.8, 6 cm). A walk's footfalls swing a bust by 1-2 cm; standing, it rests (the picture is the same as with them off,
+  checked to the pixel in scene 21).
+- **The game's memory is never written.** Each soft character has two copies of its model file in a window of host memory (guest
+  addresses 0x0A000000-0x0BFFFFFF, read only by the DMA: dmac.cpp's `source`); each frame the pieces that hold a region are copied
+  from the game's file into the copy not being shown, the region's vertices moved in it, and it becomes the shown one. In VIF1's
+  chain a call into a file with copies (`soft_call`) goes to the copy of the character whose bones made the palette before it
+  (the palette's first matrix against each user's skin rotation of that bone, closer than 0.02, else the game's file); pieces with
+  no region stay on the game's file. Checked in the banquet hall: one of four guests on a shared file given a bust, 42,613 calls
+  into the file in 5 s told apart, 10,621 (a quarter) sent to his copy, the other three unchanged. Cost: 0.13 ms a frame for 4
+  soft characters; 1.3 MB of copies.
+
+Switches: with Body language (off: everyone as made); `PS2_SOFT=0` off; Settings > Debug (docs/DEBUG.md).

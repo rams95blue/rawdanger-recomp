@@ -73,6 +73,9 @@ std::uint8_t *vu_window(std::uint32_t address, bool write) {
 
 const std::uint8_t *source(std::uint32_t address) {
     if (address & 0x80000000u) return g_spr + (address & (kScratchpadSize - 1));
+    // rawdanger-recomp v0.10.26: the soft regions' copies of model files (host memory, system.cpp soft_call)
+    if ((address & 0xFE000000u) == 0x0A000000u) [[unlikely]]
+        if (const std::uint8_t *copy = soft_window(address)) return copy;
     if (const std::uint8_t *vu = vu_window(address, false)) [[unlikely]] return vu;
     return g_ram + (address & (kRamSize - 16));
 }
@@ -302,6 +305,8 @@ void run_chain(int ch) {
             if (asp < 2) c.asr[asp] = data + qwc * 16;
             c.chcr = (c.chcr & ~0x30u) | (std::min(asp + 1, 2u) << 4);
             c.tadr = addr_full;
+            // rawdanger-recomp v0.10.26: a call into a model file is sent to the character's moved copy (soft regions)
+            if (ch == 1 && !mfifo && soft_window_on()) c.tadr = soft_call(addr_full, tag_at);
             break;
         }
         case 6: {

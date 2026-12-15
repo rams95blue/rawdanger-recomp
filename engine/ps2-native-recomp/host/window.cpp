@@ -262,7 +262,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.18: the GPU work of one frame measured into the log
                       kBenchRow = static_cast<std::size_t>(-25),
                       // v0.10.20: noclip
-                      kNoclipRow = static_cast<std::size_t>(-26);
+                      kNoclipRow = static_cast<std::size_t>(-26),
+                      // v0.10.26: soft regions (a bust's sides, long hair)
+                      kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29);
 // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
 // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
 // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
@@ -1925,6 +1927,10 @@ void menu_paint(bool show_again) {
                     const float t = ps2::head_test();
                     debug_row(kAnimGainRow, "Body language: the layers' size", ps2::anim_gain() > 1.5f ? "<  x4 (to see them)  >" : "<  as made  >");
                     debug_row(kHeadTestRow, "Head follows camera: a fixed turn", t == 0.0f ? "<  off  >" : "<  " + std::to_string(static_cast<int>(std::lround(t * 57.29578f))) + " deg  >");
+                    static const char *const kSoftModes[] = {"<  off  >", "<  on  >", "<  the nearest held up (to see it)  >", "<  everyone's held up  >"};
+                    debug_row(kSoftRow, "Soft regions (a bust's sides, long hair; with Body language)", kSoftModes[std::clamp(ps2::soft_mode(), 0, 3)]);
+                    debug_row(kSoftMarkRow, "Soft regions: give the nearest character's model a bust (again: take it away)", "now");
+                    debug_row(kSoftLogRow, "Soft regions: each model, region and swing in the log", ps2::soft_log() ? "<  on  >" : "<  off >");
                 }
 #ifdef PS2_GPU
                 if (g_gpu_present) debug_row(kBenchRow, "GPU: measure one frame's work (by kind and per draw, into the log)", "measure");
@@ -2740,7 +2746,7 @@ void native_option_rows() {
             const auto get_head = [] { return g_keys.head_follow ? 0 : 1; };
             pick("Head follows camera", "The hero looks where you look", {"ON", "OFF"}, get_head, toggle_to(Command::head_follow, get_head));
             const auto get_anim = [] { return g_keys.anim_layers ? 0 : 1; };
-            pick("Body language", "Breath, shivers, leans, glances, coat sway", {"ON", "OFF"}, get_anim, toggle_to(Command::anim_layers, get_anim));
+            pick("Body language", "Breath, shivers, leans, glances, coat sway, a bust's and long hair's swing", {"ON", "OFF"}, get_anim, toggle_to(Command::anim_layers, get_anim));
         }
         spin("Mouse speed", "How far the camera turns", [] {
                 char t[16];
@@ -2903,7 +2909,7 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.anim_layers = g_keys.anim_layers ? 0 : 1;
         ps2::set_anim_layers(g_keys.anim_layers != 0);
         rewrite_keys_file([](const std::string &t) { return keymap::with_anim_layers(t, g_keys.anim_layers); }, "body language");
-        set_notice(g_keys.anim_layers ? "Body language: on (breath, out of breath after running, a hunch when soaked or hurt, shivers, leans, glances at people near, the coat's sway)" : "Body language: off (the game's animation as it is)");
+        set_notice(g_keys.anim_layers ? "Body language: on (breath, out of breath after running, a hunch when soaked or hurt, shivers, leans, glances at people near, the coat's sway, a bust's and long hair's swing)" : "Body language: off (the game's animation as it is)");
         break;
     case Command::wet_look:
         g_keys.wet_look = g_keys.wet_look ? 0 : 1;
@@ -3154,6 +3160,25 @@ void menu_command(quickmenu::Command c, int step) {
             g_stats_on = !g_stats_on;
             g_stats_rows = {{"Stats", "in a second"}};
             g_recomp_note = g_stats_on ? "Stats on screen, at the left (in place of the keys)" : "Stats off";
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSoftRow) {
+            ps2::set_soft_mode((ps2::soft_mode() + (step < 0 ? 3 : 1)) % 4);
+            static const char *const kNotes[] = {"Soft regions off: the models as made",
+                                                 "Soft regions on: a bust's sides and long hair swing with the body (adult women whose models show it, and the models given one)",
+                                                 "Soft regions: the nearest character's regions held up 8 cm and forward, to see which vertices move (a test)",
+                                                 "Soft regions: every near character given a bust and held up, to see the regions (a test)"};
+            g_recomp_note = kNotes[ps2::soft_mode()];
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSoftMarkRow) {
+            g_recomp_note = ps2::soft_mark_nearest();
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSoftLogRow) {
+            ps2::set_soft_log(!ps2::soft_log());
+            g_recomp_note = ps2::soft_log() ? "Soft regions: each model read (its signature, height, regions) and every half second each region's swing, in the log"
+                                            : "Soft regions: nothing in the log";
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kNoclipRow) {

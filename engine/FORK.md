@@ -202,6 +202,14 @@
   with the one before on the writer thread, held back by memory (768 MB) rather than count. `ps2::smaa_quality()`.
   Settings: "smooth edges" says when the picture is bigger than the window (its reduction already smooths; the edge blend is
   not run then).
+- **0068-rd-soft-regions** (rawdanger-recomp v0.10.26): **system.cpp**: soft regions (soft_step at the player's first bone build:
+  each character within 20 m, its model read once: pieces, vertices, weights, a signature; a bust where the chest has two lobes or
+  the model is listed (built in, soft_models.txt), adults only; hair hanging below and behind the head; springs in the bone's bind
+  space driven by its acceleration; two copies of the model file per soft character in a host window at 0x0A000000, the moved
+  pieces refreshed and moved each frame). soft_call sends a VIF1 call into a file with copies to the copy of the character whose
+  bones made the palette before it. Settings > Debug rows (soft_mode, soft_mark_nearest, soft_log). **dmac.cpp**: `source` reads
+  the window; a call tag on channel 1 goes through soft_call. **vu_micro.cpp**: `PS2_DUMP_VU1_ENTRY`. **window.cpp /
+  quickmenu.cpp**: the Debug rows, Body language's texts.
 - **0067-rd-emulation-waits** (rawdanger-recomp v0.10.25): drain_vu_thread(why) times the emulation thread's fences on the VU1
   thread by cause (cop.cpp CMSAR1, dmac.cpp the VU window, memory.cpp VU1 memory), post_present times its wait for the window
   thread; emulation_waits() and the window's Waits row / `[threads]` line.

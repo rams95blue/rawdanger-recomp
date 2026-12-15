@@ -66,6 +66,10 @@ chain hung from a head bone is treated as hair (a softer spring, pushed by the h
 with no further change. None of the models seen so far has one; a recording with Stephanie (playing her, or near her) will show
 whether hers is made that way.
 
+**Soft regions** (v0.10.26): a bust's sides and long hair cut into the head's mesh swing on springs, by moving their vertices in a
+per-character copy of the model's data (docs/MODELS.md, "Soft regions"): adult women whose models show a bust (two lobes at
+the chest) or are listed, and any model with hair hanging below and behind the head. With Body language.
+
 ## Next
 
 Feet on slopes, the other characters; new clips
