@@ -461,7 +461,10 @@ def cmd_text(a):
     ini, _ = settings()
     ini_us, ini_jp = ini.get("discs", "us", fallback="").strip('" '), ini.get("discs", "jp", fallback="").strip('" ')
     lines_csv = os.path.join(DATA, "text_lines.csv")
-    if not os.path.exists(lines_csv) or a.refresh:
+    tool = os.path.join(ROOT, "tools", "rd_text_lines.py")
+    # v0.10.28: a list made before the tool read each line's own speaker (it took the next line's) is made again
+    stale = os.path.exists(lines_csv) and os.path.exists(tool) and os.path.getmtime(lines_csv) < os.path.getmtime(tool)
+    if not os.path.exists(lines_csv) or a.refresh or stale:
         subprocess.check_call([sys.executable, os.path.join(ROOT, "tools", "rd_text_lines.py"), "--us", ini_us, "--jp", ini_jp, "--out", DATA])
     if not os.path.exists(os.path.join(DATA, "lines.csv")) or "speaker" not in (rows(os.path.join(DATA, "lines.csv")) or [{}])[0]:
         cmd_export(a)   # (the voiced lines and their speakers: what each speaker's voice is cloned from)

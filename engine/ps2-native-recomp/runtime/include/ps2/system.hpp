@@ -169,6 +169,11 @@ void set_subtitles_japanese(bool on, bool (*has_line)(const std::string &));
 // follows (host/text_voice.cpp plays the dub of unvoiced lines)
 void set_text_voice(void (*play)(const char *key));
 std::string subtitle_now();
+// rawdanger-recomp v0.10.28: a message in the game's own message window, typed like its lines (docs/UI.md): queued, shown while
+// playing when the window is free, closed once read. speaker: a character's number (its name in the box), -1 none. ASCII, '\n' a line.
+void show_game_message(const std::string &text, int speaker = -1);
+int game_messages_waiting();
+unsigned long long game_messages_shown();
 void set_subtitle_log(bool on);   // Settings > Debug: each line handed to a text box in the log ([subtitles]; PS2_SUBTITLES_LOG=1)
 bool subtitle_log();
 void set_head_test(float radians);   // debug: a fixed turn of the head (0: follows the camera)
@@ -277,6 +282,10 @@ enum class QuickKey { save, load, report, record };   // record: rawdanger-recom
 // Asks for it; any thread may call this. The emulation does the work at the next frame boundary.
 void quick_request(QuickKey key);
 // rawdanger-recomp v0.10.11: seconds since the F9 recording began, or -1 when none is running
+// rawdanger-recomp v0.10.28: F9 recordings: the note the player wrote (notes.txt, info.txt), and whether pictures are kept (frames/)
+void set_recording_note(const std::string &text);
+void set_record_pictures(bool on);
+bool record_pictures();
 double quick_recording_seconds();
 // What the player should be told. kind: 0 working on it, 1 saved, 2 loaded, 3 report written, 4 trouble. Returns the newest message
 // that was not taken yet.

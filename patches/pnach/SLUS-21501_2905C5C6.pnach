@@ -101,6 +101,16 @@ description=The first-person view (Triangle) turns smoothly (rawdanger-recomp v0
 // 0x0017694C: lw $v1, -0x4990($gp) (the active camera block, after "sqc2 vf6, 0(v0)" stored pitch and yaw at sp+0xB0 / sp+0xB4) -> jal 0x0FF00334 (the engine's host call 205, which does the load)
 patch=1,EE,0017694C,word,0FFC00CD
 
+[Pause menu: PC rows]
+description=The game's own pause box (Start while playing) gets three more rows between CONTINUE and EXIT: SETTINGS, CONTROLS (keys and controller buttons) and DEBUG, which open those pages of the PC settings in the game's look (rawdanger-recomp v0.10.28, docs/UI.md). The box draws its rows from a list of (row, help line) records (in play 0x3A86B0) and takes its count from 0x48BFF4; RawDangerPC.exe's engine writes a longer list at 0xF4040 (memory below the program, unused), with the game's CONTINUE and EXIT around its rows, and the count. These words point the box at that list, move EXIT's check from the second row to the fifth (the game's Cross on rows 2 to 4 does nothing; the engine takes it) and make the box taller. The tutorial's pause box (its own list 0x3A86D0, its cursor shared with its Yes / No question) stays as it was. Built in (code).
+// 0x00182AA0 / 0x00182AC0: lui $a2, 0x3B / addiu $a2, $a2, -0x7950 (the list 0x3A86B0) -> 0xF4040
+patch=1,EE,00182AA0,word,3C06000F
+patch=1,EE,00182AC0,word,24C64040
+// 0x00183454: addiu $v1, $zero, 1 (EXIT is row 1, in the box's step 0x183380) -> 4
+patch=1,EE,00183454,word,24030004
+// 0x00182984: addiu $a3, $zero, 0x4A (the box's height) -> 0x74
+patch=1,EE,00182984,word,24070074
+
 [Japanese subtitles]
 description=The voiced lines' subtitles in Japanese (rawdanger-recomp v0.10.15). A message window hands its line to the text box with one call (0x1D2A0C, in the window's typing step 0x1D2740). This word makes that call a call to the engine, which calls the text box itself: with Japanese chosen (Settings > Sound > Subtitles, keys.ini subtitles; English by default) and a Japanese text known for the line (subtitles_jp.bin, made by rd_subtitles.py from the US and the Japanese discs), the box gets the English line as spaces, so its size and the timing stay the game's, and the engine draws the Japanese line, in the Japanese disc's own font, over the same place. Built in (code; RawDangerPC.exe sets PS2_SUBTITLES_CALL, and PS2_SUBTITLES_JP when the Japanese disc was given).
 // 0x001D2A0C: jal 0x00197C30 (hand the line to the text box; a0 = the box, set in the delay slot) -> jal 0x0FF00330 (the engine's host call 204, which calls 0x197C30 itself)

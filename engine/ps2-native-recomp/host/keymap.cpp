@@ -240,7 +240,9 @@ std::string without_old_roll(const std::string &file_text) {
     }
     return file_text;
 }
-std::string with_ai_voices(const std::string &file_text, int on) { return with_line(file_text, "ai_voices", std::string("ai_voices = ") + (on ? "on" : "off")); }
+std::string with_record_ask(const std::string &file_text, int on) { return with_line(file_text, "recordnote", std::string("record_note = ") + (on ? "on" : "off")); }
+std::string with_record_pictures(const std::string &file_text, int on) { return with_line(file_text, "recordpictures", std::string("record_pictures = ") + (on ? "on" : "off")); }
+std::string with_ai_voices(const std::string &file_text, int on) { return with_line(file_text, "aivoices", std::string("ai_voices = ") + (on ? "on" : "off")); }
 std::string with_window_size(const std::string &file_text, int w, int h) {
     return with_line(file_text, "windowsize", "window_size = " + std::to_string(w) + "x" + std::to_string(h));
 }
@@ -563,6 +565,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("key_prompts is on or off, ignored");
             continue;
         }
+        if (name == "recordnote" || name == "recordpictures") {   // rawdanger-recomp v0.10.28: F9 recordings
+            const std::string v = squash(value);
+            const int on = v == "on" || v == "1" ? 1 : v == "off" || v == "0" ? 0 : -1;
+            if (on < 0) { bad(name + " is on or off, ignored"); continue; }
+            (name == "recordnote" ? config.record_ask : config.record_pictures) = on;
+            continue;
+        }
         if (name == "controller") {   // rawdanger-recomp v0.10.28: "a:cross b:circle lefttrigger:l2 back:none ..." or "default"
             if (squash(value) == "default") { restore_default_pad(config); continue; }
             std::size_t at = 0;
@@ -586,7 +595,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             }
             continue;
         }
-        if (name == "ai_voices") {
+        if (name == "aivoices") {   // (names are compared squashed: no "_")
             const std::string v = squash(value);
             if (v == "on" || v == "1") config.ai_voices = 1;
             else if (v == "off" || v == "0") config.ai_voices = 0;

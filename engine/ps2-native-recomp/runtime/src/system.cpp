@@ -1822,6 +1822,197 @@ int hero_limbs_world(float *out);   // v0.10.5 (frame generation): the hero's li
 void all_bones_world(std::vector<float> &out);   // v0.10.6 (frame generation): every character's bones, below
 struct CameraFrame { bool set = false; std::uint32_t call = 0, at = 0, step = 0, pointer = 0, mode = 0, matrix = 0; };
 CameraFrame g_camera_frame;
+// rawdanger-recomp v0.10.28: a message of the engine's own in the game's message window (docs/UI.md). Raw Danger's window
+// (0x629720: the list of windows; the one at 0x629740) types lines from a ring of 32 slots; a map script queues one with
+// 0x1D0E30(window id, record, mode, a3, t0) and closes the window with 0x1D0940(id). A record is 8 words: the flags (byte 0 the
+// speaker, 0xFF none; byte 2 the kind, 0 said), the text, the voice name, voiced, a number, three zeros. The engine writes one
+// in memory nothing uses (0xF0000 on: the program starts at 0x100000) and queues it from the camera's step (host call 203, every
+// frame while playing) when the window is idle, then closes it when the line has been shown.
+// PS2_GAME_MESSAGE="QUEUE,CLOSE,WINDOWS,AREA" (hex; Raw Danger US's by default). Text: ASCII, '\n' starts a line. Closed when the
+// player presses Cross on it (the window's own wait) or after a reading time (2 s and 1/20 s a letter, 8 s at most).
+namespace pause_rows {   // v0.10.28: the rows of the game's pause box (pnach [Pause menu: PC rows]; host/window.cpp takes Cross on them)
+constexpr std::uint32_t kList[1] = {0xF4040u}, kOriginal[1] = {0x3A86B0u};   // (the tutorial's box, 0x3A86D0, stays as it is)
+constexpr std::uint32_t kRecords = 0xF4100u, kTexts = 0xF4300u;
+constexpr std::uint32_t kCounts[1] = {0x48BFF4u}, kObject = 0x48F504u, kPatched = 0x182AC0u, kPatchedWord = 0x24C64040u;
+struct Row { const char *text, *help; };
+constexpr Row kRows[] = {{"SETTINGS", "Picture, sound, controls and game options (F1)."},
+                         {"CONTROLS", "Change keys and controller buttons."},
+                         {"DEBUG", "Test switches and logs, for a problem report."}};
+constexpr int kCount = 2 + static_cast<int>(std::size(kRows));
+// the pnach section is in the program (its word in memory: the program is loaded patched)
+bool on() { return ld32(kPatched) == kPatchedWord; }
+// each frame of the window while the box can show: the lists (the game's own rows copied in, they hold the help that fits the form)
+void write() {
+    if (!on()) return;
+    static bool texts = false;
+    std::uint32_t text = kTexts;
+    const auto put = [&](const char *s) {
+        const std::uint32_t at = text;
+        for (std::uint32_t i = 0; s[i]; ++i) st8(text++, static_cast<std::uint8_t>(s[i]));
+        st8(text++, 0);
+        text = (text + 3u) & ~3u;
+        return at;
+    };
+    for (int r = 0; r < static_cast<int>(std::size(kRows)); ++r) {
+        for (int k = 0; k < 2; ++k) {   // a record: flags, text, voice, voiced, number, three zeros (the game's own form)
+            const std::uint32_t rec = kRecords + static_cast<std::uint32_t>(r * 2 + k) * 0x20u;
+            const std::uint32_t t = put(k ? kRows[r].help : kRows[r].text);
+            if (texts) continue;
+            st32(rec, 0x0100FFFFu);
+            st32(rec + 4, t);
+            for (std::uint32_t o = 8; o < 0x20; o += 4) st32(rec + o, o == 0x10 ? 0xFFFFFFFFu : 0u);
+        }
+    }
+    texts = true;
+    for (int f = 0; f < 1; ++f) {
+        const std::uint32_t list = kList[f], orig = kOriginal[f];
+        st32(list + 0, ld32(orig + 0));   // CONTINUE
+        st32(list + 4, ld32(orig + 4));
+        for (int r = 0; r < static_cast<int>(std::size(kRows)); ++r) {
+            st32(list + 8 + 8u * r, kRecords + static_cast<std::uint32_t>(r * 2) * 0x20u);
+            st32(list + 12 + 8u * r, kRecords + static_cast<std::uint32_t>(r * 2 + 1) * 0x20u);
+        }
+        st32(list + 8u * (kCount - 1), ld32(orig + 8));   // EXIT
+        st32(list + 8u * (kCount - 1) + 4, ld32(orig + 12));
+    }
+    for (std::uint32_t c : kCounts)
+        if (ld32(c) != static_cast<std::uint32_t>(kCount)) st32(c, static_cast<std::uint32_t>(kCount));
+}
+}  // namespace pause_rows
+
+namespace gmsg {
+void test_at_frame();
+struct Setup { std::uint32_t queue = 0x1D0E30, close = 0x1D0940, windows = 0x629720, area = 0xF0000, wait_step = 0x1D2230, next_step = 0x1D2EA0; };
+Setup g_setup = [] {
+    Setup s;
+    if (const char *v = std::getenv("PS2_GAME_MESSAGE"); v && *v) {
+        unsigned long q = 0, c = 0, w = 0, a = 0;
+        if (std::sscanf(v, "%lx,%lx,%lx,%lx", &q, &c, &w, &a) == 4)
+            s.queue = static_cast<std::uint32_t>(q), s.close = static_cast<std::uint32_t>(c), s.windows = static_cast<std::uint32_t>(w), s.area = static_cast<std::uint32_t>(a);
+    }
+    return s;
+}();
+std::mutex g_mutex;
+std::deque<std::pair<std::string, int>> g_pending;   // text, speaker (-1 none)
+std::atomic<int> g_count{0};
+std::uint32_t g_shown_id = 0, g_shown_seq = 0;      // the message on screen: its window and line number (0: none)
+int g_shown_frames = 0, g_read_frames = 0, g_read_needed = 0;   // frames on screen, frames typed and waiting, the reading time
+unsigned g_next = 0;
+std::atomic<unsigned long long> g_total{0};
+bool ram(std::uint32_t a) { return a >= 0x100000u && a < 0x2000000u; }
+
+// once each game frame, on the game's thread, inside the camera's step (the registers a call may change are the game's to lose)
+void step(Cpu &c) {
+    const std::uint32_t w = ld32(g_setup.windows);
+    if (!ram(w)) return;
+    const std::uint32_t id = ld32(w + 0x10);
+    const auto save = [&](Reg128 (&r)[8]) { for (int i = 0; i < 8; ++i) r[i] = c.r[2 + i]; };
+    const auto restore = [&](const Reg128 (&r)[8]) { for (int i = 0; i < 8; ++i) c.r[2 + i] = r[i]; };
+    if (g_shown_id) {
+        // shown: the window has typed it and waits with nothing more queued (or someone else's lines came: the game's own
+        // conversation took the window, leave it be)
+        ++g_shown_frames;
+        const bool other = id != g_shown_id || ld32(w + 0x64) > g_shown_seq + 1;
+        if (other) { g_shown_id = 0; return; }
+        // the window's steps (Raw Danger US): 0x1D2740 types, 0x1D2230 waits for the reader (Cross), 0x1D2EA0 waits for the next line
+        const std::uint32_t at = ld32(w + 0x24);
+        if (at == g_setup.wait_step) ++g_read_frames;
+        const bool pressed = ld32(w + 0x74) == 0 && at == g_setup.next_step && g_shown_frames > 30;   // the player went on with Cross
+        const bool read = g_read_frames > g_read_needed;
+        if (!pressed && !read && g_shown_frames < 60 * 30) return;
+        const bool done = pressed || read;
+        Reg128 r[8];
+        save(r);
+        const std::uint32_t back = c.r[31].w[0];
+        c.r[4].sd[0] = static_cast<std::int32_t>(id);
+        call(c, g_setup.close, 1);
+        c.r[31].sd[0] = static_cast<std::int32_t>(back);
+        restore(r);
+        std::fprintf(stderr, "[message] window %u closed after %d frames (%s)\n", id, g_shown_frames, done ? "read" : "timed out");
+        g_shown_id = 0;
+        return;
+    }
+    if (g_count.load(std::memory_order_relaxed) == 0) return;
+    // the window idle: closed (state 0), nothing queued
+    if (ld32(w + 0x18) != 0 || ld32(w + 0x74) != 0) return;
+    std::pair<std::string, int> m;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_pending.empty()) return;
+        m = std::move(g_pending.front());
+        g_pending.pop_front();
+        g_count.store(static_cast<int>(g_pending.size()), std::memory_order_relaxed);
+    }
+    const std::uint32_t slot = g_setup.area + (g_next++ % 8u) * 0x400u, text = slot + 0x40u;
+    const std::size_t n = std::min<std::size_t>(m.first.size(), 0x3BF);
+    for (std::size_t i = 0; i < n; ++i) {
+        const unsigned char ch = static_cast<unsigned char>(m.first[i]);
+        st8(text + static_cast<std::uint32_t>(i), ch == '\n' || (ch >= 32 && ch < 127) ? ch : '?');
+    }
+    st8(text + static_cast<std::uint32_t>(n), 0);
+    const std::uint32_t speaker = m.second < 0 ? 0xFFu : static_cast<std::uint32_t>(m.second) & 0xFFu;
+    st32(slot + 0x00, 0x0100FF00u | speaker);   // kind 0 (said), the 0x01 and 0xFF the game's records carry
+    st32(slot + 0x04, text);
+    st32(slot + 0x08, 0);                       // no voice
+    st32(slot + 0x0C, 0);
+    st32(slot + 0x10, 0xFFFFFFFFu);
+    for (std::uint32_t k = 0x14; k < 0x20; k += 4) st32(slot + k, 0);
+    Reg128 r[8];
+    save(r);
+    const std::uint32_t back = c.r[31].w[0];
+    c.r[4].sd[0] = static_cast<std::int32_t>(id);
+    c.r[5].sd[0] = static_cast<std::int32_t>(slot);
+    c.r[6].sd[0] = 0;                           // mode 0, as the game's conversations
+    c.r[7].sd[0] = -1;
+    c.r[8].sd[0] = -1;                          // t0
+    call(c, g_setup.queue, 1);
+    const std::uint32_t seq = c.r[2].w[0];
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+    restore(r);
+    g_shown_id = seq ? id : 0;
+    g_shown_seq = seq;
+    g_shown_frames = 0;
+    g_read_frames = 0;
+    g_read_needed = std::min(8 * 60, 2 * 60 + static_cast<int>(n) * 3);   // 2 s, and a twentieth of a second a letter, 8 s at most
+    g_total.fetch_add(1, std::memory_order_relaxed);
+    std::fprintf(stderr, "[message] in the game's window %u (line %u): %s\n", id, seq, m.first.c_str());
+}
+}  // namespace gmsg
+
+// PS2_GAME_MESSAGE_TEST="FRAME:TEXT" (tests): queued at that frame ('|' starts a line)
+void gmsg::test_at_frame() {
+    // "FRAME:TEXT" or "FRAME@SPEAKER:TEXT" (a character's number: its name on the line)
+    static int speaker = -1;
+    static const std::pair<unsigned long long, std::string> t = [] {
+        std::pair<unsigned long long, std::string> r{0, {}};
+        if (const char *v = std::getenv("PS2_GAME_MESSAGE_TEST"); v && *v) {
+            char *end = nullptr;
+            r.first = std::strtoull(v, &end, 10);
+            if (end && *end == '@') speaker = static_cast<int>(std::strtol(end + 1, &end, 10));
+            if (end && *end == ':') r.second = end + 1;
+            for (char &ch : r.second) if (ch == '|') ch = '\n';
+        }
+        return r;
+    }();
+    static bool done = false;
+    if (done || t.second.empty() || frame_count() < t.first) return;
+    done = true;
+    show_game_message(t.second, speaker);
+}
+
+}  // namespace (v0.10.28: these three are public)
+
+void show_game_message(const std::string &text, int speaker) {
+    std::lock_guard<std::mutex> lock(gmsg::g_mutex);
+    if (gmsg::g_pending.size() >= 16) gmsg::g_pending.pop_front();
+    gmsg::g_pending.emplace_back(text, speaker);
+    gmsg::g_count.store(static_cast<int>(gmsg::g_pending.size()), std::memory_order_relaxed);
+}
+int game_messages_waiting() { return gmsg::g_count.load(std::memory_order_relaxed); }
+unsigned long long game_messages_shown() { return gmsg::g_total.load(std::memory_order_relaxed); }
+
+namespace {
+
 void camera_frame_call(Cpu &c) {
     if (g_camera_frame.matrix && frame_generation()) {   // v0.10.5: frame generation: the matrix the pictures before this step used
         // the matrix, the hero's limbs (how many, then each: its number, both ends, its radius), then every character's bones
@@ -1840,6 +2031,14 @@ void camera_frame_call(Cpu &c) {
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     call(c, g_camera_frame.step, 1);
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
+    {   // v0.10.28: the engine's messages in the game's window (the camera step's result, v0, kept)
+        const Reg128 v0 = c.r[2], v1 = c.r[3];
+        gmsg::test_at_frame();
+        gmsg::step(c);
+        pause_rows::write();
+        c.r[2] = v0, c.r[3] = v1;
+        c.r[31].sd[0] = static_cast<std::int32_t>(back);
+    }
     const float lift = g_orbit_lift.load(std::memory_order_relaxed);
     if (lift <= 0.0f) return;
     const std::uint32_t cam = ld32(g_camera_frame.pointer);
@@ -3891,7 +4090,7 @@ void subtitle_call(Cpu &c) {
         if (record != told_record || window != told_window) {
             told_record = record, told_window = window;
             if (name.empty() && record >= 0x100000u && record < 0x2000000u && text >= 0x100000u && text < 0x2000000u) {
-                const std::uint32_t flags = ld32(record + 0x20);
+                const std::uint32_t flags = ld32(record);   // v0.10.28: the record's own flags come first (+0x20 was the next line's)
                 std::uint32_t speaker = flags & 0xFFu;
                 if (((flags >> 16) & 0xFFu) != 2u) {   // (a choice is shown, not said)
                     if (speaker == 0xFFu) speaker = ld32(g_text_voice_player) & 0xFFu;

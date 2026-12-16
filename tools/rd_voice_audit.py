@@ -67,14 +67,15 @@ def cstring(data, offset):
 
 def messages(data, speakers=False):
     """(voice name or None, text bytes) for each message structure of one map program (with speakers=True, also the speaker:
-    the low byte of the structure's last word is the speaking character's number in the characters' table, 0xFF none;
-    docs/CHARACTERS.md)"""
+    the low byte of the structure's first word, the flags before its text, is the speaking character's number in the characters'
+    table, 0xFF none; docs/CHARACTERS.md, docs/UI.md. Before v0.10.28 the word after the structure was read, the next line's
+    flags: about half the lines of a conversation got the next speaker)"""
     base = overlay_base(data)
     if base is None:
         return []
     out = []
     words = struct.unpack_from("<%dI" % (len(data) // 4), data)
-    for i in range(len(words) - 8):
+    for i in range(1, len(words) - 8):
         if words[i + 2] != 1:
             continue
         text = cstring(data, words[i] - base)
@@ -86,7 +87,7 @@ def messages(data, speakers=False):
             if n is None or not NAME_RE.fullmatch(n + b"\0"):
                 continue          # not a message structure
             name = n.decode("ascii")
-        out.append((name, text, words[i + 7] & 0xFF) if speakers else (name, text))
+        out.append((name, text, words[i - 1] & 0xFF) if speakers else (name, text))
     return out
 
 

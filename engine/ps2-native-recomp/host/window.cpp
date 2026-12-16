@@ -233,6 +233,24 @@ bool native_pause() {
     }
     return set && ps2::ld32(address) == value;
 }
+// rawdanger-recomp v0.10.28: the PC rows in the game's own pause box (pnach [Pause menu: PC rows], docs/UI.md). The box draws a
+// list of (row, help line) records and takes its count from two words; the pnach points it at the list written here (CONTINUE,
+// the PC rows, EXIT: the game's own two around them) and moves EXIT's check to the last row. Cross on a PC row opens that page.
+namespace pause_rows {   // (the list is written by the runtime, ps2::write_pause_rows, each game frame)
+constexpr std::uint32_t kObject = 0x48F504u, kPatched = 0x182AC0u, kPatchedWord = 0x24C64040u, kListStep = 0x183380u;
+constexpr int kRows = 3;
+// the PC row the box's cursor is on (1 to 3), -1 when the box is not on its list (the box's step, +0x10, is its list's: 0x183380; the
+// tutorial's box has another and keeps its two rows)
+int row() {
+    if (ps2::ld32(kPatched) != kPatchedWord) return -1;
+    const std::uint32_t box = ps2::ld32(kObject);
+    if (box < 0x100000u || box >= 0x2000000u || ps2::ld32(box + 0x8C) != 1u || ps2::ld32(box + 0x10) != kListStep) return -1;
+    const int cursor = static_cast<int>(ps2::ld32(box + 0x84));
+    return cursor >= 1 && cursor <= kRows ? cursor : -1;
+}
+}  // namespace pause_rows
+
+extern bool g_rec_prompt;   // v0.10.28: the F9 note is being typed (below)
 void send_key_prompts();  // rawdanger-recomp: the keys for the game's font (below)
 // the picture options for the GPU: the look (bits 0-2) and whole-number scaling (bit 3, rawdanger-recomp)
 std::uint32_t video_bits();
@@ -270,7 +288,11 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.27: the dub of unvoiced lines
                       kTextVoiceRow = static_cast<std::size_t>(-30), kTextVoiceLogRow = static_cast<std::size_t>(-31),
                       // v0.10.28: upstream's skip of unchanged pictures
-                      kPresentSkipRow = static_cast<std::size_t>(-32);
+                      kPresentSkipRow = static_cast<std::size_t>(-32),
+                      // v0.10.28: a message of the engine's in the game's own message window (docs/UI.md)
+                      kGameMessageRow = static_cast<std::size_t>(-33),
+                      // v0.10.28: F9 recordings: ask what is tested, keep the pictures
+                      kRecordAskRow = static_cast<std::size_t>(-34), kRecordPicturesRow = static_cast<std::size_t>(-35);
 // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
 // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
 // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
@@ -1140,6 +1162,7 @@ void load_keys() {
     if (have) keymap::parse(text, config, problems);
     for (const std::string &p : problems) std::fprintf(stderr, "[keys] %s, %s\n", g_keys_path.c_str(), p.c_str());
     g_keys = config;
+    ps2::set_record_pictures(g_keys.record_pictures != 0);   // v0.10.28 (keys.ini record_pictures)
     {
         static bool font_tried = false;
         if (!font_tried) {
@@ -1683,6 +1706,26 @@ void poll_port(int port) {
         stick(pad, SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, lx, ly);
         stick(pad, SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, rx, ry);
     }
+    // rawdanger-recomp v0.10.28: the game's pause box: its PC rows (pause_rows), Cross opens the page (the game does not get it)
+    if (port == 0) {
+        static bool cross_was = false;
+        const bool cross = (pressed & kCross) != 0, fresh = cross && !cross_was;
+        cross_was = cross;
+        if (!g_menu.is_open() && native_pause()) {
+            const int r = pause_rows::row();
+            if (r > 0 && cross) {
+                pressed &= static_cast<std::uint16_t>(~kCross);
+                if (fresh) {
+                    open_menu(r == 1 ? "the pause box: SETTINGS" : r == 2 ? "the pause box: CONTROLS" : "the pause box: DEBUG");
+                    if (r == 1) g_menu.open_native();
+                    else if (r == 2) { g_menu.open_native_keys(); g_key_note.clear(); }
+                    else g_menu.open_native_tab(quickmenu::Menu::kDebugTab);
+                    if (quickmenu::game_font_loaded()) quickmenu::set_skin(2);
+                    menu_paint();
+                }
+            }
+        }
+    }
     // rawdanger-recomp: Cross on the game's own "PC settings" line, or Select anywhere on its Options screen, opens the PC settings
     // in the screen's look (the game does not get the button)
     if (port == 0 && !g_menu.is_open() && (native_scene() || native_pause()) &&
@@ -1713,6 +1756,10 @@ void poll_port(int port) {
         rumble(port);  // while the game waits its rumble is not sent again, so it stops after 200 ms
     }
     static std::uint64_t last[4] = {~0ull, ~0ull, ~0ull, ~0ull};
+    if (g_rec_prompt) {   // v0.10.28: typing the F9 note: the game gets nothing
+        pressed = 0;
+        lx = ly = rx = ry = 0x80;
+    }
     const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
                                 (static_cast<std::uint64_t>(ly) << 40) | (static_cast<std::uint64_t>(l2) << 48) | (static_cast<std::uint64_t>(r2) << 56);
     if (state == last[port]) return;
@@ -2017,6 +2064,10 @@ void menu_paint(bool show_again) {
                     debug_row(kSoftRow, "Soft regions (a bust's sides, long hair; with Body language)", kSoftModes[std::clamp(ps2::soft_mode(), 0, 3)]);
                     debug_row(kSoftMarkRow, "Soft regions: give the nearest character's model a bust (again: take it away)", "now");
                     debug_row(kSoftLogRow, "Soft regions: each model, region and swing in the log", ps2::soft_log() ? "<  on  >" : "<  off >");
+                    debug_row(kRecordAskRow, "F9 recordings: ask what is tested first (notes.txt)", g_keys.record_ask ? "<  on  >" : "<  off >");
+                    debug_row(kRecordPicturesRow, "F9 recordings: keep the pictures (off: a few MB, data and states only)", g_keys.record_pictures ? "<  on  >" : "<  off >");
+                    debug_row(kGameMessageRow, "Messages: show one in the game's own window (" + std::to_string(ps2::game_messages_shown()) + " shown" +
+                                  (ps2::game_messages_waiting() ? ", " + std::to_string(ps2::game_messages_waiting()) + " waiting for the window" : std::string()) + ")", "< show >");
                     {
                         unsigned long long shown = 0, skipped = 0;
                         ps2::present_skip_counts(shown, skipped);
@@ -3310,6 +3361,26 @@ void menu_command(quickmenu::Command c, int step) {
             g_recomp_note = text_voice::log() ? "Each unvoiced line's key in the log ([text-voice] en KEY: playing / no dub for it)" : "Unvoiced lines: nothing in the log";
             break;
         }
+        if (row < g_recomp_row_section.size() && (g_recomp_row_section[row] == kRecordAskRow || g_recomp_row_section[row] == kRecordPicturesRow)) {
+            const bool ask = g_recomp_row_section[row] == kRecordAskRow;
+            int &v = ask ? g_keys.record_ask : g_keys.record_pictures;
+            v = v ? 0 : 1;
+            if (!ask) ps2::set_record_pictures(v != 0);
+            rewrite_keys_file([ask, v](const std::string &t) { return ask ? keymap::with_record_ask(t, v) : keymap::with_record_pictures(t, v); },
+                              ask ? "F9 note" : "F9 pictures");
+            g_recomp_note = ask ? (v ? "F9 asks what you are testing (Enter records, Esc records without a note)" : "F9 records at once")
+                                : (v ? "F9 recordings keep every picture (frames/)" : "F9 recordings keep no pictures: data.csv, the states, the pad, the log");
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kGameMessageRow) {
+            static int n = 0;
+            static const char *const kTests[] = {"This message comes from the engine.\nThe game's own window types it.",
+                                                 "A second line of text, to check\nthat a longer message wraps and waits.",
+                                                 "Short one."};
+            ps2::show_game_message(kTests[n++ % 3], -1);
+            g_recomp_note = "Queued: it shows while playing, once the game's window is free (close the menu)";
+            break;
+        }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kPresentSkipRow) {
             ps2::set_present_skip(!ps2::present_skip());
             g_recomp_note = ps2::present_skip() ? "Unchanged pictures are not handed to the screen again (less work for the card in menus and pauses)"
@@ -3803,6 +3874,59 @@ bool timed_poll_event(SDL_Event &e) {
     return got;
 }
 
+// rawdanger-recomp v0.10.28: F9 asks what is being tested before the recording starts (a line over the picture; notes.txt and
+// info.txt of the recording). Enter starts it with the note, Esc / F9 / Cross without; nothing reaches the game meanwhile.
+bool g_rec_prompt = false;
+std::string g_rec_text;
+#define g_rec_ask (g_keys.record_ask != 0)
+void rec_prompt_paint() {
+    g_note_text = "WHAT ARE YOU TESTING?  " + g_rec_text + "_      Enter: record   Esc: record without a note";
+    g_toast = false;
+    g_note_until = SDL_GetTicks() + 600000;
+    menu_paint(false);
+}
+void rec_prompt_open() {
+    g_rec_prompt = true;
+    g_rec_text.clear();
+    SDL_StartTextInput();
+    rec_prompt_paint();
+}
+void rec_prompt_close(bool with_note) {
+    g_rec_prompt = false;
+    SDL_StopTextInput();
+    ps2::set_recording_note(with_note ? g_rec_text : std::string());
+    if (with_note && !g_rec_text.empty()) std::fprintf(stderr, "[record] note: %s\n", g_rec_text.c_str());
+    g_note_text.clear();
+    menu_paint(false);
+    ps2::quick_request(ps2::QuickKey::record);
+}
+// every event while the line is up (true: taken)
+bool rec_prompt_event(const SDL_Event &e) {
+    switch (e.type) {
+    case SDL_TEXTINPUT:
+        for (const char *p = e.text.text; *p && g_rec_text.size() < 200; ++p)
+            if (static_cast<unsigned char>(*p) >= 32 && static_cast<unsigned char>(*p) < 127) g_rec_text += *p;   // (ASCII: the log and the overlay font)
+        rec_prompt_paint();
+        return true;
+    case SDL_KEYDOWN:
+        switch (e.key.keysym.scancode) {
+        case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: rec_prompt_close(true); break;
+        case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_F9: rec_prompt_close(false); break;
+        case SDL_SCANCODE_BACKSPACE:
+            if (!g_rec_text.empty()) g_rec_text.pop_back();
+            rec_prompt_paint();
+            break;
+        default: break;
+        }
+        return true;
+    case SDL_CONTROLLERBUTTONDOWN:
+        if (e.cbutton.button == SDL_CONTROLLER_BUTTON_A || e.cbutton.button == SDL_CONTROLLER_BUTTON_START) rec_prompt_close(false);
+        return true;
+    case SDL_KEYUP: case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEWHEEL: case SDL_CONTROLLERBUTTONUP: return true;
+    default: return false;
+    }
+}
+
 struct EventTimer {
     Uint32 type;
     ps2::hitch::Clock::time_point t0 = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
@@ -3847,6 +3971,7 @@ void poll() {
     while (timed_poll_event(e)) {
         window_stage("handling a window event");
         const EventTimer event_timer{e.type};
+        if (g_rec_prompt && rec_prompt_event(e)) continue;   // v0.10.28: the F9 note
         if (e.type == SDL_QUIT) {
             ps2::flush_memory_card();  // right away: a save made a moment ago must not wait for the emulation to wind down
             ps2::halt("window closed");
@@ -3888,7 +4013,12 @@ void poll() {
             if (e.key.keysym.scancode == SDL_SCANCODE_F5) ps2::quick_request(ps2::QuickKey::save);
             else if (e.key.keysym.scancode == SDL_SCANCODE_F8) ps2::quick_request(ps2::QuickKey::load);
             // v0.10.11: F9 starts a recording (the game's pictures, its numbers, the pad) and stops it; Shift+F9 the problem report at once
-            else if (e.key.keysym.scancode == SDL_SCANCODE_F9) ps2::quick_request((e.key.keysym.mod & KMOD_SHIFT) ? ps2::QuickKey::report : ps2::QuickKey::record);
+            else if (e.key.keysym.scancode == SDL_SCANCODE_F9) {
+                // v0.10.28: starting asks what is tested first (Settings > Debug can turn the question off); stopping does not ask
+                if ((e.key.keysym.mod & KMOD_SHIFT)) ps2::quick_request(ps2::QuickKey::report);
+                else if (ps2::quick_recording_seconds() < 0.0 && g_rec_ask && !e.key.repeat) rec_prompt_open();
+                else ps2::quick_request(ps2::QuickKey::record);
+            }
             if (e.key.keysym.scancode == SDL_SCANCODE_F7 && !e.key.repeat && !g_menu.is_open() && debug_scenes().set)
                 open_debug_scene(!(e.key.keysym.mod & KMOD_SHIFT) || !debug_scenes().debug);
             // rawdanger-recomp: F6 held: the game as fast as it can go (cutscenes, talk, walks it has no skip for); let go: normal

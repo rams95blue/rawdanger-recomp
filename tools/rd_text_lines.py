@@ -3,8 +3,10 @@
 
 NOT READY YET: the dub of unvoiced lines (dub/UNVOICED_LINES.bat) is work in progress.
 
-A message record of a map program (OVERLAY\\*.BIN in the ROOT archive) is 8 words: the text, the voice file's name (0: none),
-1 (voiced) or 0, a number (-1 for most unvoiced ones), three zeros and the flags. The flags' low byte is the speaking
+A message record of a map program (OVERLAY\\*.BIN in the ROOT archive) is 8 words: the flags, the text, the voice file's name
+(0: none), 1 (voiced) or 0, a number (-1 for most unvoiced ones) and three zeros (v0.10.28: the flags come FIRST, before the text;
+read from the game's message window, docs/UI.md. Before v0.10.28 this tool took the next record's flags, which gave about half the
+lines of a conversation the next speaker). The flags' low byte is the speaking
 character's number in the characters' table (docs/CHARACTERS.md), 0xFF none; the next byte 0xFF goes with it; byte 2 is the
 kind: 0 a line said or thought (an examined thing, a talk), 2 a choice (the answers offered on screen: not said), 1 others
 (announcements, notices). Measured on the US disc: 2,825 unvoiced records, 1,209 kind 0 with no speaker, 842 kind 0 with one,
@@ -61,7 +63,7 @@ def unvoiced(path):
             continue
         words = struct.unpack_from("<%dI" % (len(data) // 4), data)
         rows = []
-        for i in range(len(words) - 8):
+        for i in range(1, len(words) - 8):
             if words[i + 1] or words[i + 2] or words[i + 3] != 0xFFFFFFFF:
                 continue
             if not (base <= words[i] < base + len(data)):
@@ -69,7 +71,7 @@ def unvoiced(path):
             t = cstring(data, words[i] - base)
             if t is None or not texty(t) or NAME_RE.fullmatch(t + b"\0"):
                 continue
-            rows.append((i, words[i + 7], t))
+            rows.append((i, words[i - 1], t))   # the record's own flags: the word before its text
         out[p.split("\\")[-1][:-4]] = rows
     return out
 

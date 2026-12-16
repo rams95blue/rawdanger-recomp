@@ -30,6 +30,10 @@ Everything runs on your computer, from your own discs; nothing of the discs or o
      names the character the scene is about), and for a line with no speaker, or the wrong one, the lines whose Japanese voice
      is nearest are used instead. `dub\data\references.csv` lists the references and how they were chosen; `speakers.csv` is
      every line with its voice group.
+     **v0.10.28: run `DUB.bat` from the start again (export, speakers, generate).** The tools before it read each line's
+     speaker from the next line's record, so in a conversation about half the lines were cloned from the other person's voice
+     (the gender and tone jumping from one take to the next). The record's own speaker comes first, before its text
+     (docs/UI.md); takes already made keep the old references until they are made again (wizard: R).
    - `dub.py generate`: 4 takes of each line (`dub\takes\NAME\take1.wav` ...), as loud as the character's other lines, with
      `original_jp.wav` (the Japanese performance, for the tone and the length) and `text.txt` (what was said, from which
      references).

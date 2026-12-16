@@ -1091,8 +1091,16 @@ std::vector<std::uint8_t> qoi_encode(const std::uint32_t *px, std::uint32_t w, s
     return o;
 }
 
+// rawdanger-recomp v0.10.28: what the player wrote when F9 started it (the window asks), and whether the pictures are kept (Settings
+// > Debug; PS2_RECORD_PICTURES=0: data.csv, the states, the pad and the log only, a few MB instead of hundreds)
+std::mutex g_rec_note_lock;
+std::string g_rec_note;
+std::atomic<bool> g_rec_pictures{os::env("PS2_RECORD_PICTURES") != "0"};
+
 struct Session {
     std::atomic<bool> on{false};
+    bool pictures = true;   // v0.10.28: kept in this recording (the switch when it began)
+    std::string note;       // v0.10.28: what is being tested
     fs::path dir;
     std::uint64_t first_frame = 0;
     Clock::time_point began;
@@ -1180,6 +1188,7 @@ void session_writer() {
 std::string session_info(const char *ended) {
     const double seconds = std::chrono::duration<double>(Clock::now() - g_ses.began).count();
     std::string t = "Recording of ps2run (F9 started it, F9 stopped it)\n\n";
+    if (!g_ses.note.empty()) t += "what is tested:    " + g_ses.note + "\n";   // v0.10.28: the player's own words (notes.txt)
     t += "began at frame:    " + std::to_string(g_ses.first_frame) + "\n";
     t += "ended at frame:    " + std::to_string(g_frames) + " (" + std::to_string(g_frames - g_ses.first_frame) + " refreshes, " + minutes_text(seconds) + ")\n";
     t += std::string("ended:             ") + ended + "\n";
@@ -1195,7 +1204,9 @@ std::string session_info(const char *ended) {
     t += g_ses.pads ? "    start.state.inputs             the pad: ps2run <program> --load-state start.state --replay start.state.inputs\n"
                     : "    (no pad recording here: --record keeps its own file)\n";
     t += "    end.state, end.state.ps2       the machine when it ended\n";
-    t += "    frames/                        every new picture the game showed, frames/<refresh since the start>.qoi (rd.py rec <this folder>)\n";
+    t += g_ses.pictures ? "    frames/                        every new picture the game showed, frames/<refresh since the start>.qoi (rd.py rec <this folder>)\n"
+                        : "    (no frames/: the pictures were off, Settings > Debug > F9 recordings keep pictures)\n";
+    if (!g_ses.note.empty()) t += "    notes.txt                      what the player wrote when it began\n";
     t += "    data.csv                       a row a refresh: frame, ms, pictures, then the game's numbers (PS2_RECORD_WATCH)\n";
     t += "    log.txt                        the last lines of the log\n";
     return t;
@@ -1205,7 +1216,13 @@ void session_start() {
     worker().drain(10000);
     const fs::path dir = reports_dir() / (stamp() + "_" + frame_text() + "_recording");
     std::error_code error;
-    fs::create_directories(dir / "frames", error);
+    g_ses.pictures = g_rec_pictures.load();
+    {
+        std::lock_guard<std::mutex> hold(g_rec_note_lock);
+        g_ses.note = std::move(g_rec_note);
+        g_rec_note.clear();
+    }
+    fs::create_directories(g_ses.pictures ? dir / "frames" : dir, error);
     if (error) {
         notice(4, "Could not start a recording: no folder " + os::utf8(dir));
         return;
@@ -1227,6 +1244,13 @@ void session_start() {
         if (!write_whole(start, bytes.data(), bytes.size(), why)) notice(4, "The recording's start state was not written: " + why);
         if (has_card) write_whole(with_suffix(start, ".ps2"), card.data(), card.size(), why);
     });
+    if (!g_ses.note.empty()) {
+        const std::string note = g_ses.note + "\n";
+        worker().post([dir, note]() {
+            std::string why;
+            write_whole(dir / "notes.txt", note.data(), note.size(), why);
+        });
+    }
     g_ses.dir = dir;
     g_ses.first_frame = g_frames;
     g_ses.began = Clock::now();
@@ -1331,6 +1355,7 @@ void session_tick() {
 
 // every picture the game shows, on the drawing thread
 void session_picture(const gs::DisplayRegs &regs) {
+    if (!g_ses.pictures) return;   // v0.10.28: pictures off for this recording
     if (!g_ses.on.load(std::memory_order_relaxed)) return;
     std::vector<std::uint32_t> pixels;
     std::uint32_t w = 0, h = 0;
@@ -1530,6 +1555,14 @@ void quick_request(QuickKey key) {
     if (quick::g_requests.fetch_or(bit) == 0) quick::g_asked_at.store(quick::now_ms());
     quick::notice(0, text);
 }
+
+// rawdanger-recomp v0.10.28: the F9 recording's note (asked by the window before it starts) and its pictures switch
+void set_recording_note(const std::string &text) {
+    std::lock_guard<std::mutex> hold(quick::g_rec_note_lock);
+    quick::g_rec_note = text;
+}
+void set_record_pictures(bool on) { quick::g_rec_pictures = on; }
+bool record_pictures() { return quick::g_rec_pictures.load(); }
 
 double quick_recording_seconds() {
     if (!quick::g_ses.on.load(std::memory_order_relaxed)) return -1.0;
