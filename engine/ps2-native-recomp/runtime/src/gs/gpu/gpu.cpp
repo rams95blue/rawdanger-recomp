@@ -1599,6 +1599,7 @@ void dec_stat_frame() {
 struct TexCandidateFile {
     std::string png_path;
     std::uint64_t orig_mtime_ns = 0, orig_size = 0;
+    bool pack = false;   // rawdanger-recomp v0.10.28: from a texture pack (always used while packs are on)
 };
 
 struct TexIndexEntry {
@@ -2370,8 +2371,85 @@ std::uint32_t convert_texel_1x(const std::uint32_t *w, std::uint32_t raw) {
     }
 }
 
+// rawdanger-recomp v0.10.28: texture packs. PS2_TEX_PACKS names a folder; each folder in it with a textures_index.tsv (the dump's
+// format: key, width, height, date, size, file; the file may be 2, 4 or 8 times as large) is a pack, read in name order after the
+// engine's own pictures (the key prompts and the Japanese ones keep their place). A folder whose name starts with '-' or '_' is left
+// out. The pictures of a pack are decoded in a thread as soon as the game uploads their texture (texture streaming): the first
+// drawing uses the game's own picture instead of waiting.
+struct TexPack {
+    std::string name;
+    std::size_t count = 0;
+};
+std::vector<TexPack> g_packs;
+std::string g_packs_dir;
+std::atomic<bool> g_packs_on{true};
+std::atomic<int> g_tex_requests{0};   // 1 reload, 2 dump on, 4 dump off (the window asks; the end of a frame does it)
+std::string g_runtime_dump_dir;
+std::mutex g_runtime_dump_mutex;
+std::atomic<unsigned> g_dumped_count{0}, g_streamed_count{0}, g_pack_count{0}, g_pack_pictures{0};
+void load_tex_packs();
+
+// the stream: pack pictures decoded beside the game
+struct StreamedTex {
+    bool ready = false, failed = false;
+    std::uint32_t w = 0, h = 0;
+    std::vector<std::uint32_t> words;
+};
+// (made once and never destroyed: the thread waits on them until the process ends; a condition variable destroyed at exit
+// with a waiter kept the process from ending)
+std::mutex &g_stream_mutex = *new std::mutex;
+std::condition_variable &g_stream_cv = *new std::condition_variable;
+std::map<std::string, StreamedTex> &g_streamed = *new std::map<std::string, StreamedTex>;   // by path
+std::deque<std::string> &g_stream_queue = *new std::deque<std::string>;
+bool g_stream_thread = false;
+
+void stream_worker() {
+    for (;;) {
+        std::string path;
+        {
+            std::unique_lock<std::mutex> lock(g_stream_mutex);
+            g_stream_cv.wait(lock, [] { return !g_stream_queue.empty(); });
+            path = std::move(g_stream_queue.front());
+            g_stream_queue.pop_front();
+        }
+        StreamedTex t;
+        t.failed = !decode_png_rgba_ps2(path, t.w, t.h, t.words);
+        t.ready = true;
+        std::lock_guard<std::mutex> lock(g_stream_mutex);
+        const auto it = g_streamed.find(path);
+        if (it != g_streamed.end() && !it->second.ready) it->second = std::move(t);   // (a reload in between dropped it)
+    }
+}
+
+// queues a pack picture; true when its words are ready (moved into words)
+bool stream_tex(const std::string &path, std::uint32_t &w, std::uint32_t &h, std::vector<std::uint32_t> &words, bool &failed) {
+    std::lock_guard<std::mutex> lock(g_stream_mutex);
+    auto it = g_streamed.find(path);
+    if (it == g_streamed.end()) {
+        g_streamed[path];
+        g_stream_queue.push_back(path);
+        if (!g_stream_thread) g_stream_thread = true, std::thread(stream_worker).detach();
+        g_stream_cv.notify_one();
+        return false;
+    }
+    if (!it->second.ready) return false;
+    failed = it->second.failed;
+    w = it->second.w, h = it->second.h, words = std::move(it->second.words);
+    g_streamed.erase(it);
+    g_streamed_count.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+bool is_pack_path(const TexIndexEntry &e, const std::string &path) {
+    for (const TexCandidateFile &cf : e.files)
+        if (cf.png_path == path) return cf.pack;
+    return false;
+}
+
 void check_tex_entry_stat(TexIndexEntry &e) {
+    const bool packs_on = g_packs_on.load(std::memory_order_relaxed);
     for (const TexCandidateFile &cf : e.files) {
+        if (cf.pack && !packs_on) continue;
 #if defined(_WIN32)
         struct _stat64 st = {};
         if (::_wstat64(os::path(cf.png_path).c_str(), &st) != 0) continue;
@@ -2394,6 +2472,15 @@ void check_tex_entry_stat(TexIndexEntry &e) {
                 e.disk_size = cur_size;
                 e.disk_mtime_sec = cur_mtime_sec;
                 e.dirty = true;
+                if (cf.pack) {   // (v0.10.28: decoded now, beside the game, before its first drawing)
+                    std::uint32_t w = 0, h = 0;
+                    std::vector<std::uint32_t> words;
+                    bool failed = false;
+                    if (stream_tex(cf.png_path, w, h, words, failed)) {   // (an older decode of it: queued again for the new file)
+                        std::uint32_t w2 = 0, h2 = 0;
+                        stream_tex(cf.png_path, w2, h2, words, failed);
+                    }
+                }
             }
             return;
         }
@@ -2425,7 +2512,65 @@ void note_tex_upload_key(std::uint32_t dbp, std::uint64_t key) {
     track_tex_key(key);
 }
 
+void apply_tex_requests() {
+    const int req = g_tex_requests.exchange(0);
+    if (!req) return;
+    if (req & 4) g_tex_dump_enabled = false, std::fprintf(stderr, "[gpu] texture dump off\n");
+    if (req & 2) {
+        std::string dir;
+        {
+            std::lock_guard<std::mutex> lock(g_runtime_dump_mutex);
+            dir = g_runtime_dump_dir;
+        }
+        if (dir.empty()) dir = g_tex_dump_dir.empty() ? "tex_dump" : g_tex_dump_dir;
+        std::error_code ec;
+        const std::filesystem::path dump_p = os::path(dir);
+        std::filesystem::create_directories(dump_p, ec);
+        if (g_tex_dump_dir != dir) {
+            g_tex_dump_dir = dir;
+            g_dumped_tex_keys.clear();
+            std::ifstream tf(dump_p / "textures_index.tsv");
+            for (std::string line; std::getline(tf, line);) {
+                unsigned long long k = 0;
+                if (!line.empty() && line[0] != '#' && std::sscanf(line.c_str(), "%llx", &k) == 1 && k) g_dumped_tex_keys.insert(k);
+            }
+        }
+        if (g_state_vram_1x.size() < kMemorySize) g_state_vram_1x.assign(kMemorySize, 0);   // (textures uploaded from now on)
+        if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
+        g_tex_dump_enabled = true;
+        std::fprintf(stderr, "[gpu] texture dump on: %s (%zu already there)\n", os::utf8(dump_p).c_str(), g_dumped_tex_keys.size());
+    }
+    if (req & 1) {
+        // the packs read again (a pack added, removed or changed), every picture checked again
+        for (auto it = g_tex_index.begin(); it != g_tex_index.end();) {
+            auto &files = it->second.files;
+            files.erase(std::remove_if(files.begin(), files.end(), [](const TexCandidateFile &cf) { return cf.pack; }), files.end());
+            it = files.empty() ? g_tex_index.erase(it) : std::next(it);
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_stream_mutex);
+            g_stream_queue.clear();
+            for (auto it = g_streamed.begin(); it != g_streamed.end();) it = it->second.ready ? g_streamed.erase(it) : std::next(it);
+        }
+        load_tex_packs();
+        g_override_used = 0;
+        g_tracked_tex_keys.erase(std::remove_if(g_tracked_tex_keys.begin(), g_tracked_tex_keys.end(), [](std::uint64_t k) { return !g_tex_index.count(k); }),
+                                 g_tracked_tex_keys.end());
+        for (auto &kv : g_tex_index) {
+            TexIndexEntry &e = kv.second;
+            e.cached_dec = 0xFFFFFFFFu, e.kept.clear(), e.modified = false, e.dirty = true;
+            e.active_path = e.files.front().png_path;
+            if (e.tracked) check_tex_entry_stat(e);
+        }
+        std::size_t n = 0;
+        for (const TexPack &p : g_packs) n += p.count;
+        std::fprintf(stderr, "[gpu] textures read again: %zu packs, %zu pictures%s\n", g_packs.size(), n, g_packs_on ? "" : " (packs off)");
+    }
+}
+
 void poll_tex_overrides_frame() {
+    if (g_tex_overrides_enabled) apply_tex_requests();
+    g_dumped_count.store(static_cast<unsigned>(g_dumped_tex_keys.size()), std::memory_order_relaxed);
     if (!g_tex_overrides_enabled || !g_tex_hot_reload || g_tracked_tex_keys.empty() || frame_count() % 120 != 0) return;
     for (std::uint64_t key : g_tracked_tex_keys) {
         auto it = g_tex_index.find(key);
@@ -2433,9 +2578,9 @@ void poll_tex_overrides_frame() {
     }
 }
 
-void load_tex_index_file(const std::filesystem::path &tsv_path) {
+std::size_t load_tex_index_file(const std::filesystem::path &tsv_path, bool pack = false) {
     std::ifstream f(tsv_path);
-    if (!f) return;
+    if (!f) return 0;
     const std::filesystem::path base_dir = tsv_path.parent_path();
     std::string line;
     std::size_t count = 0;
@@ -2448,7 +2593,8 @@ void load_tex_index_file(const std::filesystem::path &tsv_path) {
             TexIndexEntry &e = g_tex_index[static_cast<std::uint64_t>(key)];
             e.orig_w = w;
             e.orig_h = h;
-            e.files.push_back({os::utf8(base_dir / os::path(rel_buf)), mtime_ns, fsize});
+            // a pack's picture is used whatever its date and size (they are the pack maker's, not this disk's)
+            e.files.push_back({os::utf8(base_dir / os::path(rel_buf)), pack ? ~0ull : mtime_ns, pack ? ~0ull : fsize, pack});
             if (e.active_path.empty()) e.active_path = e.files.back().png_path;
             note_tex_size_in_index(w, h);
             ++count;
@@ -2458,9 +2604,33 @@ void load_tex_index_file(const std::filesystem::path &tsv_path) {
         g_tex_overrides_enabled = true;
         if (g_state_vram_1x.size() < kMemorySize) g_state_vram_1x.assign(kMemorySize, 0);
         if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
-        std::fprintf(stderr, "[gpu] indexed %zu moddable textures from %s (live 1x/HD .png overrides active)\n", count, os::utf8(tsv_path).c_str());
+        std::fprintf(stderr, "[gpu] indexed %zu %s from %s (live 1x/HD .png overrides active)\n", count, pack ? "pack textures" : "moddable textures", os::utf8(tsv_path).c_str());
     }
+    return count;
 }
+
+void load_tex_packs() {
+    g_packs.clear();
+    if (g_packs_dir.empty()) return;
+    std::error_code ec;
+    const std::filesystem::path root = os::path(g_packs_dir);
+    if (!std::filesystem::is_directory(root, ec)) return;
+    std::vector<std::filesystem::path> dirs;
+    for (const auto &d : std::filesystem::directory_iterator(root, ec))
+        if (d.is_directory(ec)) dirs.push_back(d.path());
+    std::sort(dirs.begin(), dirs.end());
+    for (const std::filesystem::path &d : dirs) {
+        const std::string name = os::utf8(d.filename());
+        if (name.empty() || name[0] == '-' || name[0] == '_' || name[0] == '.') continue;
+        const std::filesystem::path tsv = d / "textures_index.tsv";
+        if (!std::filesystem::is_regular_file(tsv, ec)) continue;
+        g_packs.push_back({name, load_tex_index_file(tsv, true)});
+    }
+    unsigned n = 0;
+    for (const TexPack &p : g_packs) n += static_cast<unsigned>(p.count);
+    g_pack_count = static_cast<unsigned>(g_packs.size()), g_pack_pictures = n;
+}
+
 
 void init_tex_overrides() {
     parse_prompt_env();
@@ -2502,6 +2672,22 @@ void init_tex_overrides() {
         }
         std::fprintf(stderr, "[gpu] texture dump enabled: writing drawn textures to %s (%zu already indexed)\n", os::utf8(dump_p).c_str(), g_dumped_tex_keys.size());
     }
+
+    // rawdanger-recomp v0.10.28: the packs come after the engine's own pictures, whatever else is set
+    g_packs_dir = os::env("PS2_TEX_PACKS");
+    g_runtime_dump_dir = os::env("PS2_TEX_DUMP_DIR");   // where Settings > Debug's dump writes (PS2_TEX_DUMP dumps from the start)
+    if (os::env("PS2_TEX_PACKS_ON") == "0") g_packs_on = false;
+    struct Packs {
+        ~Packs() {
+            if (g_packs_dir.empty()) return;
+            load_tex_packs();
+            // the space for replaced pictures is made at the start: with a packs folder it is there, for a pack added or a dump
+            // turned on later (Settings > Debug)
+            g_tex_overrides_enabled = true;
+            if (g_state_vram_1x.size() < kMemorySize) g_state_vram_1x.assign(kMemorySize, 0);
+            if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
+        }
+    } packs_after;
 
     std::string opt = os::env("PS2_TEX_OVERRIDES");
     const std::string opt_dir = os::env("PS2_TEX_OVERRIDE_DIR");
@@ -3037,15 +3223,15 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
                 if (path.find(dir) != std::string::npos) return true;
             return false;
         };
-        const bool jp = g_jp_textures.load(std::memory_order_relaxed);
+        const bool jp = g_jp_textures.load(std::memory_order_relaxed), packs_on = g_packs_on.load(std::memory_order_relaxed);
         const std::string *want = nullptr;
         for (const TexCandidateFile &cf : e.files)
-            if (is_jp(cf.png_path) == jp) { want = &cf.png_path; break; }
+            if (is_jp(cf.png_path) == jp && (packs_on || !cf.pack)) { want = &cf.png_path; break; }
         // the Japanese look replaces only what it has a picture for: a texture with only an ordinary picture (the Options
         // background with the PC rows' words) keeps it; a texture with only a Japanese one is the game's own otherwise
         if (!want && jp)
             for (const TexCandidateFile &cf : e.files)
-                if (!is_jp(cf.png_path)) { want = &cf.png_path; break; }
+                if (!is_jp(cf.png_path) && (packs_on || !cf.pack)) { want = &cf.png_path; break; }
         if (!want) return 0xFFFFFFFFu;
         if (e.active_path != *want) {
             if (e.cached_dec != 0xFFFFFFFFu && !e.dirty) e.kept[e.active_path] = e.cached_dec;
@@ -3064,7 +3250,15 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
 
     std::uint32_t png_w = 0, png_h = 0;
     std::vector<std::uint32_t> words;
-    if (!decode_png_rgba_ps2(e.active_path, png_w, png_h, words)) {
+    if (!prompts && !rings && is_pack_path(e, e.active_path)) {
+        // v0.10.28: a pack's picture comes from the stream: the game's own picture until it is decoded (no wait while drawing)
+        bool failed = false;
+        if (!stream_tex(e.active_path, png_w, png_h, words, failed)) return 0xFFFFFFFFu;
+        if (failed) {
+            e.dirty = false;
+            return 0xFFFFFFFFu;
+        }
+    } else if (!decode_png_rgba_ps2(e.active_path, png_w, png_h, words)) {
         e.dirty = false;
         return 0xFFFFFFFFu;
     }
@@ -8447,6 +8641,25 @@ unsigned smaa_quality() { return ps2::gs::gpu::g_smaa_quality.load(); }
 void gpu_bench_request(unsigned reps) { ps2::gs::gpu::g_bench_request = std::clamp(reps, 1u, 500u); }
 void set_sharp_2d(unsigned sharp) { ps2::gs::gpu::g_sharp_request = static_cast<int>(std::min(sharp, 2u)); }
 void set_jp_textures(bool on) { ps2::gs::gpu::g_jp_textures = on; }
+void set_texture_packs(bool on) {
+    if (ps2::gs::gpu::g_packs_on.exchange(on) != on) ps2::gs::gpu::g_tex_requests.fetch_or(1);
+}
+bool texture_packs() { return ps2::gs::gpu::g_packs_on.load(); }
+void reload_textures() { ps2::gs::gpu::g_tex_requests.fetch_or(1); }
+void set_texture_dump(bool on, const std::string &dir) {
+    if (on) {
+        std::lock_guard<std::mutex> lock(ps2::gs::gpu::g_runtime_dump_mutex);
+        if (!dir.empty()) ps2::gs::gpu::g_runtime_dump_dir = dir;
+    }
+    ps2::gs::gpu::g_tex_requests.fetch_or(on ? 2 : 4);
+}
+bool texture_dump() { return ps2::gs::gpu::g_tex_dump_enabled; }
+void texture_counts(unsigned &packs, unsigned &pictures, unsigned &dumped, unsigned &streamed) {
+    packs = ps2::gs::gpu::g_pack_count.load(), pictures = ps2::gs::gpu::g_pack_pictures.load();
+    dumped = ps2::gs::gpu::g_dumped_count.load();
+    streamed = ps2::gs::gpu::g_streamed_count.load();
+}
+bool texture_replacing() { return ps2::gs::gpu::g_tex_overrides_enabled; }
 void set_internal_scale(unsigned scale) { ps2::gs::gpu::g_scale_request = std::clamp(scale, 1u, 8u); }
 unsigned internal_scale() { return ps2::gs::gpu::g_scale; }
 unsigned max_internal_scale() { return ps2::gs::gpu::g_max_scale; }

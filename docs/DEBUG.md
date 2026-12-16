@@ -140,6 +140,17 @@ docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and 
   - `PS2_GPU_STRIPS` (lists per strip of a tile; 2: split tiles, a workgroup per two rows), `PS2_GPU_UPLOAD_BLOCKS=0`
     (uploads as before, not in 8 x 8 squares), `PS2_BLIT_SHADER=<file.wgsl>` (the present pass from a file, as `PS2_GS_SHADER`).
   - **Settings > Display > Overscan crop** (upstream's: off, 3, 5, 7, 10 %).
+- **Texture packs** (docs/TEXTURE_PACKS.md): **Settings > Debug > Texture packs** (on or off at once, kept in keys.ini
+  `texture_packs`; the row counts the packs, their pictures and how many were loaded), **read the folder again** (a pack added
+  or changed, no restart), and **Dump the textures the game draws** (each one once, into `texture_dump\`, from that moment).
+  `PS2_TEX_PACKS=<folder>` (the launcher: `textures\` next to RawDangerPC.exe), `PS2_TEX_DUMP_DIR=<folder>`,
+  `PS2_TEX_PACKS_ON=0`. The log says `[gpu] indexed N pack textures from ...` and `[gpu] loaded live Nx .png texture override`.
+- **Code translated ahead of time**: the build now gets all 79 code overlays of the disc (tools/rd_overlay.py images), so the
+  first visit of an area, a menu or the map no longer waits for the live translation. If a wait still happens, the log says
+  `[ee-live ...] no translated code at 0x...: translating it now, the game waits` with the window and image: that is code
+  the images missed (send the log).
+- **Game menus**: the Options screen's PC rows need no painted art any more (the window draws missing labels and values in
+  the game's font); docs/UI.md has the menus, the message windows and the text functions found so far.
 - **Profiling** (`PS2_PROFILE=<file> PS2_PROFILE_FROM=<frame>`, Linux) now counts only the emulation thread's own CPU time by
   default (upstream made the same change as our `PS2_PROFILE_THREAD=1`, which is gone); `PS2_PROFILE_ALL=1` counts every
   thread. Without it, on a PC with a software Vulkan (lavapipe) the driver's copies were two thirds of the samples. Measured in

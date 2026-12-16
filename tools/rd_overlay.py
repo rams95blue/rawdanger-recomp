@@ -12,6 +12,10 @@ the BSS (header +0x14) and runs the static constructors (+0x18/+0x1C).
       copies every OVERLAY\\DISC\\*.BIN out of ROOT.DAT and writes index.json
       (name, ROOT.DAT offset, size, sha1, first 64 header bytes).
 
+  rd_overlay.py images --iso <disc> --out games/<name>/overlays --entries games/<name>/entries.txt
+      (v0.10.28) every overlay as a code window image for ps2-native-recomp, so the build translates them
+      ahead of time: no wait the first time an area, a menu or the map opens.
+
   rd_overlay.py recomp --overlays work/overlays --elf work/us/SLUS_215.01
                        --recompiler <ps2_recomp> --out recomp/out/overlays
       recompiles every overlay at its load address (see below) and writes
@@ -375,6 +379,108 @@ def cmd_recomp(a):
           f"({sum(f for _, _, f in done)} files, {sum(len(t) for _, t, _ in done)} table entries)")
 
 
+# ----------------------------------------------------------------------------- images (ps2-native-recomp)
+
+def _phdrs(elf):
+    phoff, = struct.unpack_from("<I", elf, 28)
+    phentsize, phnum = struct.unpack_from("<HH", elf, 42)
+    for i in range(phnum):
+        yield struct.unpack_from("<8I", elf, phoff + i * phentsize)
+
+
+def _window_reach(elf):
+    """{window base: end}: the executable segments with no code in the file (scripts/windows.py window_segments), in 16 KiB units."""
+    def empty(v):
+        return not v[4] or (v[1] + v[4] <= len(elf) and not any(elf[v[1]:v[1] + v[4]]))
+    loads = [v for v in _phdrs(elf) if v[0] == 1 and v[5] and v[6] & 1 and v[2] < 0x02000000]
+    files = [v for v in loads if not empty(v)]
+    reach = {}
+    for v in loads:
+        if empty(v) or any(v[2] == o[2] and v[1] != o[1] for o in files):
+            first, end = v[2] & ~0x3FFF, min(0x02000000, (v[2] + v[5] + 0x3FFF) & ~0x3FFF)
+            reach[first] = max(reach.get(first, 0), end)
+    return reach
+
+
+class _BlobOverlay(Overlay):
+    def __init__(self, name, blob):   # an overlay read from the disc, not from a file
+        self.path, self.blob = name, blob
+        if blob[:4] != b"MWo3":
+            raise ValueError(f"{name}: not an MWo3 overlay")
+        (_, self.ov_id, self.load, self.text, self.data, self.bss, self.ctors, self.dtors) = struct.unpack_from("<8I", blob, 0)
+        self.name = os.path.splitext(name.split("\\")[-1])[0].upper()
+        self.ident = "".join(c if c.isalnum() else "_" for c in self.name)
+        self.lo, self.hi = self.load + 0x40, self.load + 0x40 + self.text
+
+
+def cmd_images(a):
+    """v0.10.28: every code overlay of a disc as a code window image for ps2-native-recomp (scripts/port.sh translates the
+    images in games/<name>/overlays ahead of time), with the function starts found in it as entry tokens. Without them the
+    first visit of each area, menu or the map waits while the code is translated (1 to 10 s), and the engine's live cache
+    keeps only 8 images per window."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from rd_iso import Iso9660
+    with Iso9660(a.iso) as iso:
+        fat_e, dat_e = iso.find("ROOT.FAT"), iso.find("ROOT.DAT")
+        cnf = iso.find("SYSTEM.CNF")
+        if not fat_e or not dat_e or not cnf:
+            sys.exit(f"{a.iso}: no ROOT.FAT / ROOT.DAT / SYSTEM.CNF (not a Raw Danger disc?)")
+        boot = iso.read_file(cnf).decode("ascii", "replace").split("cdrom0:\\")[-1].split(";")[0].strip()
+        elf_e = iso.find(boot)
+        elf = iso.read_file(elf_e) if elf_e else b""
+        fat = iso.read_file(fat_e)
+        if fat[:4] != b"FAT ":
+            sys.exit("ROOT.FAT: not a FAT index")
+        overlays = []
+        for i in range(struct.unpack_from("<I", fat, 4)[0]):
+            off, size, no = struct.unpack_from("<III", fat, HDR + i * 12)
+            name = fat[no:fat.index(b"\0", no)].decode("ascii", "replace")
+            if name.upper().startswith("OVERLAY\\") and name.upper().endswith(".BIN"):
+                iso.f.seek(dat_e.lba * 2048 + off)
+                overlays.append(_BlobOverlay(name, iso.f.read(size)))
+    reach = _window_reach(elf) if elf else {}
+    main_calls, main_ptrs = set(), set()
+    if elf:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "main.elf")
+            open(path, "wb").write(elf)
+            try:
+                main_calls, main_ptrs = main_elf_refs(path)
+            except Exception as e:   # the main program's pointers only add starts
+                print(f"note: main program references not read ({e})")
+    os.makedirs(a.out, exist_ok=True)
+    for f in os.listdir(a.out):   # the images an earlier run made (their names hold an overlay's name, not a CRC)
+        if f.endswith(".bin") and "_RD_" in f:
+            os.remove(os.path.join(a.out, f))
+    tokens, made, code = [], 0, 0
+    for ov in overlays:
+        if not ov.text:
+            continue   # data only (ATLAS_DATA_n)
+        base = ov.load & ~0x3FFF
+        end = ov.load + len(ov.blob) + ov.bss
+        if base in reach:
+            end = min(end, reach[base])
+        end = max(end, ov.hi, base + 0x400)
+        end = (end + 3) & ~3
+        image = bytearray(end - base)
+        part = ov.blob[:end - ov.load]
+        image[ov.load - base:ov.load - base + len(part)] = part
+        stem = f"{base:08X}_RD_{ov.ident}"
+        open(os.path.join(a.out, stem + ".bin"), "wb").write(image)
+        starts, _ = discover(ov, main_calls, main_ptrs)
+        tokens += [f"{stem}:{t - base:x}" for t in starts]
+        made += 1
+        code += ov.text
+    if a.entries:
+        lines = open(a.entries, encoding="utf-8").read().split("\n") if os.path.exists(a.entries) else []
+        lines = [ln for ln in lines if "_RD_" not in ln]
+        while lines and not lines[-1].strip():
+            lines.pop()
+        open(a.entries, "w", encoding="utf-8", newline="\n").write("\n".join(lines + tokens) + "\n")
+    print(f"{made} overlay images ({code / 1048576:.1f} MB of code, {len(tokens)} function starts) -> {a.out}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -389,6 +495,11 @@ def main(argv=None):
     r.add_argument("--out", required=True)
     r.add_argument("--only", help="comma list of overlay names (default: all)")
     r.set_defaults(fn=cmd_recomp)
+    i = sub.add_parser("images", help="every overlay of a disc as a code window image for ps2-native-recomp")
+    i.add_argument("--iso", required=True)
+    i.add_argument("--out", required=True, help="games/<name>/overlays")
+    i.add_argument("--entries", help="games/<name>/entries.txt: the function starts are written there")
+    i.set_defaults(fn=cmd_images)
     a = ap.parse_args(argv)
     a.fn(a)
 

@@ -1390,6 +1390,20 @@ namespace RawDangerLauncher
                 s.AppendLine("if ($LASTEXITCODE) { exit $LASTEXITCODE }");
                 side = true;
             }
+            {
+                // v0.10.28: every code overlay of the disc (areas, menus, the map) as an image the build translates ahead of time:
+                // without it each one is translated while the game waits the first time it opens (tools\rd_overlay.py images)
+                string ovTool = Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_overlay.py");
+                string gameDir = Path.Combine(Path.Combine(pnr, "games"), d.GameName);
+                string ovIso = job.Faster ? Games.Resolve(settings, Games.Get(Games.ReadApp(settings, d.GameName), "iso")) : job.Image;
+                if (System.IO.File.Exists(ovTool))
+                {
+                    s.AppendLine("Write-Output '== launcher: the code overlays, to translate ahead of time'");
+                    s.AppendLine("New-Item -ItemType Directory -Force -Path " + Ps(Path.Combine(gameDir, "overlays")) + " | Out-Null");
+                    s.AppendLine("& python -I " + Ps(ovTool) + " images --iso " + Ps(ovIso) + " --out " + Ps(Path.Combine(gameDir, "overlays")) +
+                                 " --entries " + Ps(Path.Combine(gameDir, "entries.txt")) + " 2>&1 | ForEach-Object { \"$_\" }");
+                }
+            }
             s.AppendLine("Write-Output ('command: ' + " + Ps(port.ToString()) + ")");
             s.AppendLine(port.ToString() + " 2>&1 | ForEach-Object { \"$_\" }");
             s.AppendLine("$portExit = $LASTEXITCODE");

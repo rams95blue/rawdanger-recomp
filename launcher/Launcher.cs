@@ -524,6 +524,21 @@ namespace RawDangerLauncher
                     vars.Add(new KeyValuePair<string, string>("PS2_NATIVE_OPTIONS", "1"));
                     vars.Add(new KeyValuePair<string, string>("PS2_NATIVE_OPTIONS_ART", optArt));
                 }
+                // v0.10.28: texture packs (textures\, each folder a pack: tools\rd_texpack.py) and where Settings > Debug dumps
+                // the textures the game draws (texture_dump\); the folder is made so that a pack has somewhere to go
+                try
+                {
+                    string packs = Path.Combine(Settings.ExeDir, "textures");
+                    Directory.CreateDirectory(packs);
+                    string readme = Path.Combine(packs, "README.txt");
+                    if (!System.IO.File.Exists(readme))
+                        System.IO.File.WriteAllText(readme, "Texture packs: each folder here with a textures_index.tsv is a pack (read in name order; a name\r\n" +
+                            "starting with - or _ is left out). Make one from dumped textures with: rd.py texpack make texture_dump EDITED textures\\NAME\r\n" +
+                            "Settings > Debug: dump the textures the game draws, read this folder again, packs on or off.\r\n");
+                    vars.Add(new KeyValuePair<string, string>("PS2_TEX_PACKS", packs));
+                    vars.Add(new KeyValuePair<string, string>("PS2_TEX_DUMP_DIR", Path.Combine(Settings.ExeDir, "texture_dump")));
+                }
+                catch (Exception e) { Program.Trace("texture packs folder: " + e.Message); }
                 if (!System.IO.File.Exists(envFile)) return vars;
                 // the texture overrides of this start: the font, and while the Japanese faces are on (Enhanced Edition) the Japanese
                 // pictures inside the maps and models (tools\rd_jp_overrides.py, made with the disc)

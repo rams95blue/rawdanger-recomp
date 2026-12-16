@@ -292,7 +292,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.28: a message of the engine's in the game's own message window (docs/UI.md)
                       kGameMessageRow = static_cast<std::size_t>(-33),
                       // v0.10.28: F9 recordings: ask what is tested, keep the pictures
-                      kRecordAskRow = static_cast<std::size_t>(-34), kRecordPicturesRow = static_cast<std::size_t>(-35);
+                      kRecordAskRow = static_cast<std::size_t>(-34), kRecordPicturesRow = static_cast<std::size_t>(-35),
+                      // v0.10.28: texture packs (textures\), read again, the dump (texture_dump\)
+                      kTexPackRow = static_cast<std::size_t>(-36), kTexReloadRow = static_cast<std::size_t>(-37), kTexDumpRow = static_cast<std::size_t>(-38);
 // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
 // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
 // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
@@ -522,6 +524,9 @@ void open_debug_scene(bool map_select);  // below
 bool in_skipped_scene();
 void keep_scene_request();
 void set_notice(const std::string &text);
+#ifdef PS2_GPU
+void set_texture_packs_saved(bool on);
+#endif
 std::string g_keys_path;
 std::filesystem::file_time_type g_keys_time{};
 int g_mouse_sum_x = 0, g_mouse_sum_y = 0;
@@ -1163,6 +1168,9 @@ void load_keys() {
     for (const std::string &p : problems) std::fprintf(stderr, "[keys] %s, %s\n", g_keys_path.c_str(), p.c_str());
     g_keys = config;
     ps2::set_record_pictures(g_keys.record_pictures != 0);   // v0.10.28 (keys.ini record_pictures)
+#ifdef PS2_GPU
+    ps2::set_texture_packs(g_keys.texture_packs != 0);       // v0.10.28 (keys.ini texture_packs)
+#endif
     {
         static bool font_tried = false;
         if (!font_tried) {
@@ -2077,6 +2085,14 @@ void menu_paint(bool show_again) {
                 }
 #ifdef PS2_GPU
                 if (g_gpu_present) debug_row(kBenchRow, "GPU: measure one frame's work (by kind and per draw, into the log)", "measure");
+                if (g_gpu_present && ps2::texture_replacing()) {
+                    unsigned packs = 0, pictures = 0, dumped = 0, streamed = 0;
+                    ps2::texture_counts(packs, pictures, dumped, streamed);
+                    debug_row(kTexPackRow, "Texture packs (" + std::to_string(packs) + " packs, " + std::to_string(pictures) + " pictures, " + std::to_string(streamed) + " loaded)",
+                              ps2::texture_packs() ? "<  on  >" : "<  off >");
+                    debug_row(kTexReloadRow, "Texture packs: read the folder again (a pack added or changed)", "now");
+                    debug_row(kTexDumpRow, "Dump the textures the game draws, to make a pack (" + std::to_string(dumped) + " so far)", ps2::texture_dump() ? "<  on  >" : "<  off >");
+                }
 #endif
                 if (text_voice::available()) {
                     debug_row(kTextVoiceRow, "Dub of unvoiced lines (dub\\final_text: " + std::to_string(text_voice::played()) + " played, " +
@@ -3000,6 +3016,13 @@ void native_option_rows() {
             }, command(Command::ambient_occlusion));
         if (blur_section() >= 0)
             spin("PS2 filter", "The game's own picture filter", [] { return std::string(post_filter_on() ? "ON" : "OFF"); }, command(Command::game_blur));
+#ifdef PS2_GPU
+        unsigned packs = 0, pictures = 0, dumped = 0, streamed = 0;
+        if (g_gpu_present && ps2::texture_replacing()) ps2::texture_counts(packs, pictures, dumped, streamed);
+        if (packs)
+            spin("Texture packs", "Replaced pictures (textures)", [] { return std::string(ps2::texture_packs() ? "ON" : "OFF"); },
+                 [](int) { set_texture_packs_saved(!ps2::texture_packs()); });
+#endif
         if (text_voice::available())
             spin("AI voices", "Voices for the silent lines", [] { return std::string(g_keys.ai_voices ? "ON" : "OFF"); },
                  command(Command::ai_voices));
@@ -3030,6 +3053,17 @@ void native_option_rows() {
         rows.push_back(std::move(r));
     }
 }
+
+#ifdef PS2_GPU
+// rawdanger-recomp v0.10.28: the texture packs on or off, kept in keys.ini
+void set_texture_packs_saved(bool on) {
+    ps2::set_texture_packs(on);
+    g_keys.texture_packs = on ? 1 : 0;
+    rewrite_keys_file([on](const std::string &t) { return keymap::with_texture_packs(t, on ? 1 : 0); }, "texture packs");
+    g_recomp_note = on ? "Texture packs on (textures\\)" : "Texture packs off: the game's own pictures";
+    set_notice(on ? "Texture packs: on" : "Texture packs: off");
+}
+#endif
 
 // rawdanger-recomp: F10 / Settings > Controls: the keys at the left of the screen while playing, kept in keys.ini
 void toggle_keys_on_screen() {
@@ -3443,6 +3477,25 @@ void menu_command(quickmenu::Command c, int step) {
             g_recomp_note = "Queued: it shows while playing, once the game's window is free (close the menu)";
             break;
         }
+#ifdef PS2_GPU
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kTexPackRow) {
+            set_texture_packs_saved(!ps2::texture_packs());
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kTexReloadRow) {
+            ps2::reload_textures();
+            g_recomp_note = "The packs are read again at the next picture (the counts above follow)";
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kTexDumpRow) {
+            const bool on = !ps2::texture_dump();
+            ps2::set_texture_dump(on);
+            g_recomp_note = on ? "Each texture the game draws from now on goes to texture_dump\\ once (rd.py texpack makes a pack of the ones you edit)"
+                               : "Texture dump off";
+            std::fprintf(stderr, "[debug] texture dump: %s\n", on ? "on" : "off");
+            break;
+        }
+#endif
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kPresentSkipRow) {
             ps2::set_present_skip(!ps2::present_skip());
             g_recomp_note = ps2::present_skip() ? "Unchanged pictures are not handed to the screen again (less work for the card in menus and pauses)"

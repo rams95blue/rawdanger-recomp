@@ -38,6 +38,16 @@ void gpu_bench_request(unsigned reps);   // v0.10.17 (the F9 recording's aa colu
 void set_sharp_2d(unsigned sharp);
 // rawdanger-recomp: the Japanese release's pictures (texture overrides under jp/) on or off, at once
 void set_jp_textures(bool on);
+// rawdanger-recomp v0.10.28: texture packs (PS2_TEX_PACKS: a folder of packs, each a folder with a textures_index.tsv), on or off at
+// once; read again (a pack added or changed); the dump of the textures the game draws (into dir, or PS2_TEX_DUMP_DIR) from now on;
+// counts for the menus: packs, their pictures, pictures dumped, pack pictures decoded beside the game (streamed)
+void set_texture_packs(bool on);
+bool texture_packs();
+void reload_textures();
+void set_texture_dump(bool on, const std::string &dir = {});
+bool texture_dump();
+void texture_counts(unsigned &packs, unsigned &pictures, unsigned &dumped, unsigned &streamed);
+bool texture_replacing();   // the engine replaces textures at all (else packs and the dump need a start with PS2_TEX_PACKS)
 // rawdanger-recomp: the opacity of the cutscenes' black bars (full-width untextured black sprites at the top and bottom edge),
 // 0 (left out: the picture fills the screen) to 100 (as the game draws them)
 void set_bar_opacity(unsigned percent);

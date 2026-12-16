@@ -62,6 +62,7 @@ struct Config {
     int ai_voices = 1;
     int record_ask = 1;        // rawdanger-recomp v0.10.28: F9 asks what is tested before it records (keys.ini record_note)
     int record_pictures = 1;   // rawdanger-recomp v0.10.28: F9 recordings keep the pictures (keys.ini record_pictures; off: a few MB)         // rawdanger-recomp v0.10.28: the voice pack's AI voices (keys.ini ai_voices; the launcher reads it at a build)
+    int texture_packs = 1;     // rawdanger-recomp v0.10.28: the texture packs in textures\ (keys.ini texture_packs)
     int key_prompts = 1;       // rawdanger-recomp: the game's texts show the keys instead of the PlayStation symbols (0: the symbols)
     int black_bars = 100;      // rawdanger-recomp: the cutscenes' black bars, opacity in % (0: left out, the picture fills the screen)
     int sharpen = 0;           // rawdanger-recomp: contrast-adaptive sharpening of the picture: 0 off (the picture is crisp by itself since the copy fix), 1 low, 2 medium, 3 high
@@ -115,6 +116,7 @@ std::string with_reverb(const std::string &file_text, int on);
 std::string with_ai_voices(const std::string &file_text, int on);
 std::string with_record_ask(const std::string &file_text, int on);
 std::string with_record_pictures(const std::string &file_text, int on);
+std::string with_texture_packs(const std::string &file_text, int on);
 std::string without_old_roll(const std::string &file_text);
 // rawdanger-recomp v0.10.28: controller rebinding
 bool pad_bindable(int action);                                        // a pad button a controller source can work (D-pad, faces, shoulders, L3/R3, Start, Select)
