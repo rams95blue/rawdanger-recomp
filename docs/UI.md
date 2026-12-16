@@ -91,7 +91,48 @@ The pnach section `[Pause menu: PC rows]` points variant 2 at a longer list (0xF
 
 The title menu has START GAME, LOAD GAME, TUTORIAL and OPTION.
 
+## Scenes
+
+The scene table is at 0x3A7FF0: records of 24 bytes (name, start function, ...). 0x16ED40(n) asks for scene n (0x48F48C holds
+the next one); 0x16ED80 switches at the frame's end (0x48F488 the current one, 0x48F484 the one before).
+
+| n | name | start | n | name | start |
+|---|---|---|---|---|---|
+| 0 | DUMMY | 0x1822E0 | 21 | GAME | 0x181BF0 |
+| 1 | BOOTLOAD | 0x1822B0 | 22 | GAMEOVER | 0x181A40 |
+| 2 | WARNING | 0x182270 | 23 | IMENU (the item menu) | 0x1819F0 |
+| 3 | MCCHECK | 0x182250 | 24 | IRESENT | 0x181910 |
+| 4 | HDDCHECK | 0x182230 | 25 | ICOOKING | 0x181860 |
+| 5 | HTCHECK | 0x1821F0 | 26 | ISELMENU | 0x1817B0 |
+| 6 | LOGO | 0x1821D0 | 27 | MAP | 0x181660 |
+| 7 | PUBLOGO1 | 0x1821B0 | 28 | IM_READ | 0x1814D0 |
+| 8 | PUBLOGO2 | 0x182190 | 29 | RELATE | 0x181430 |
+| 9 | OPMOVIE | 0x182170 | 30 | TIMETBL | 0x1812A0 |
+| 10 | ENDMOVIE | 0x182150 | 31 | NAVI | 0x1810B0 |
+| 11 | TITLE | 0x1820F0 | 32 | RESULT | 0x180FA0 |
+| 12 | NEW GAME | 0x1820D0 | 33 | SHOWCASE | 0x180F50 |
+| 13 | LDGAMEOV | 0x182090 | 34 | RADIO | 0x180EC0 |
+| 14 | LOADGAME | 0x182050 | 35 | OMOIDE | 0x180DE0 |
+| 15 | NAMEEDIT | 0x182030 | 36 | MEMORIES | 0x180D40 |
+| 16 | SETTING | 0x181FC0 | 37 | COMPASS | 0x180CA0 |
+| 17 | TUTOMENU | 0x181F40 | 38 | EPI LOAD | 0x180C00 |
+| 18 | MCMENU | 0x181F00 | 39 | EPI SAVE | 0x180B00 |
+| 19 | GAMELOAD | 0x181E80 | 40 | DEBSEL | 0x180A50 |
+| 20 | GAMERES | 0x181CB0 | 41 | MAP SEL | 0x180A30 |
+
+The code overlays are loaded by id with 0x2A4C90(id). The table at 0x43A6B4 holds 8 bytes per overlay (name, then id in the low
+byte): 1 TITLE, 2 ATLAS, 3 GAMERESULT, 4 IMENU, 5 IMENU_READ, 6 OPTION, 7 NAVI, 8 ITEMREAD, 9 MCMENU, 10 RADIO, 11 OMOIDE,
+12 MEMORIES, 13 RELATE, 16 CMPSMENU, 17 ATLAS_T1, 18 to 23 ATLAS_1 to ATLAS_6, then the ATLAS_DATA ones. The map areas
+M*_*.BIN and AREA*.BIN are loaded by the level code.
+
 ## Map screen (to finish)
+
+- In the GAME scene, the step 0x181A50 checks 0x21E870 every frame and asks for scene 27 (MAP) when it is true. 0x21E870 is
+  false while the atlas lock timer (*(gp - 0x3A54) + 0xE4, also written to the log as "Atlas Lock Timer = %d") runs, when
+  the button with the game's mask 0x400 is not newly pressed (0x2DAE00(0, 0x400): pad block 0x6C3440, 0x680 bytes per pad,
+  +0xC the newly pressed buttons), when the map is not allowed (0x48FA04 == 0), while a message shows (0x1996E0, 0x1D02B0),
+  and in some of the hero's actions (0x14D100: 0x0F, 0x10, 0x13, 0x15, 0x16, 0x19, 0x1B).
+- The same step opens the item menu (IMENU, scene 23) through 0x2A4930.
 
 - Overlays: ATLAS.BIN, ATLAS_1 to ATLAS_6, ATLAS_T1, ATLAS_DATA_n.
 - Data: ATLAS\ATL0 to ATL5.DAT. These are 320 KB "FAT " archives: entries of 12 bytes from 0x108 (name offset, data offset, size). They hold TEX\13002.TM2 (115 KB, palette first), many small TEX entries and an unnamed block from 0x3B0 to 0x11C40.

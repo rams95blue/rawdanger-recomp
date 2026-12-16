@@ -208,7 +208,9 @@ Asked for and not done yet, roughly by size:
 5. ~~Menus' button pictures for keyboard and mouse~~: done in v0.9.3 for the four face buttons. The D-pad, L1 / R1 and SELECT pictures in the same strips stay as they are.
 6. **The hero's voice switching at once** (his lines are in sound banks loaded per area; the other characters' switch at once).
 7. **Detail distance**: the pop-in (the crowd's flat cut-outs, map pieces loaded by zone); the setting has not been found yet (the disc has no lower-detail models). v0.9.4: eleven global words that look like distances (0x48C0B8, 0x48C0F0, 0x48D714, 0x48FA44, 0x48C9BC/C0, 0x48BFB8, 0x48C1FC, 0x48DCD8, 0x48DC78, 0x48E9CC, 0x48C254/0x48C1B0) raised two to three times changed no pixel in a street, a raised view of the city and a captioned scene. Next: a place where things visibly pop in (an F9 report there), then the culling code itself.
-8. **Minimap** from the game's own map (R3).
+8. **Minimap** from the game's own map (R3). v0.10.28: the **Map** key (M) presses R3; the map's trigger, the scene table and the
+   overlays are in docs/UI.md. Next: how the map screen turns the hero's position into a place on the map (the ATLAS_n
+   overlays), then a corner map drawn by the window, live.
 9. ~~Uncapped frame rate~~: 60 steps a second at the game's own speed (the default since v0.10.13) and frame generation above it. See 21b for what is left.
 10. **Water**: movement and reflections.
 11. **Lights**: smoother light sources, dynamic shadows.

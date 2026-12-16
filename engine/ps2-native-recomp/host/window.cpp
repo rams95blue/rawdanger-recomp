@@ -1562,6 +1562,7 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     for (const auto &b : kButtons)
         if (any(b.action)) pressed |= b.mask;
     if (any(keymap::Rage)) pressed |= kL3 | kR3;
+    if (any(keymap::Map)) pressed |= kR3;   // v0.10.28: R3 opens the map while playing
     // two opposite keys together cancel each other
     const int ldx = (any(keymap::LeftRight) ? 1 : 0) - (any(keymap::LeftLeft) ? 1 : 0);
     const int ldy = (any(keymap::LeftDown) ? 1 : 0) - (any(keymap::LeftUp) ? 1 : 0);

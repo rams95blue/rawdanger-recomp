@@ -216,6 +216,12 @@
   `ai_voices`, shown when a voice pack is in `dub\`; the voiceless lines stop at once, the launcher reads it at the next Enhanced
   build for the silent English lines); **Settings > Debug > Skip pictures the game did not change** (upstream's
   `PS2_PRESENT_SKIP`, switchable, with its counts; not while frame generation or the lens rain moves over a still picture).
+- **v0.10.28, later** (same patch): controller rebinding and the **Controls** row; the game's own message windows for
+  engine messages; **pause menu rows** SETTINGS / CONTROLS / DEBUG; F9 notes and pictures off; the **engine text layer**
+  (host call 206); Options rows with no painted art (the window draws their words); the **overlay images** (all 79 code
+  overlays translated ahead of time, `tools/rd_overlay.py images`, run by the launcher before port.sh); **texture packs**
+  with streaming and a runtime dump (docs/TEXTURE_PACKS.md); the **Map** key (M, R3); fixes: `blit.wgsl` texel helpers lost
+  in the merge, the texture override sparse-page skip, the speakers of the message records (flags first).
 - **0069-rd-names-text-voice** (rawdanger-recomp v0.10.27): **system.cpp**: soft regions read the game's names table
   (PS2_SOFT_NAMES): a minor never gets a bust, an adult woman by the game's label or name always; the subtitle hook (host call
   204) gives each unvoiced line's key (CRC-32 of its text, its speaker or the player's character) to set_text_voice.

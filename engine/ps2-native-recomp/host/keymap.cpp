@@ -48,6 +48,7 @@ constexpr Info kInfo[ActionCount] = {
     {"select", ""},
     {"roll", "roll: while it is held, the walk keys push the right stick as well (for games that evade with the right stick; in Raw\n# Danger the right stick is the camera, so none by default)"},
     {"rage", "one key that presses L3 and R3 together"},
+    {"map", "the map (presses R3, which opens the map while playing)"},
     {"help", "a key that shows the key card at once (none by default: F1 opens the quick menu, whose Keys entry shows the card)"},
     {"menu", "another key for the quick menu (none by default: F1 opens it; on a controller: hold Select, then press Start, or press the Guide button)"},
 };
@@ -325,6 +326,7 @@ Config defaults() {
     // way the hero last walked, so Left Ctrl or Mouse X1 tipped the camera up)
     set(Roll, {});
     set(Rage, {SDL_SCANCODE_V});
+    set(Map, {SDL_SCANCODE_M});   // v0.10.28
     // rawdanger-recomp v0.10.28: the controller's buttons as they always were (the face buttons by place: A is Cross)
     for (int &p : c.pad) p = -1;
     c.pad[SDL_CONTROLLER_BUTTON_A] = Cross, c.pad[SDL_CONTROLLER_BUTTON_B] = Circle;
@@ -829,6 +831,7 @@ std::string card_text(const Config &c) {
     line("L2", list(c, L2));
     line("R2", list(c, R2));
     line("L3 and R3 together", list(c, Rage));
+    line("Map (R3)", list(c, Map));
     line("Start (pause, press start)", list(c, Start));
     line("Select", list(c, Select));
     line("D-pad (menus)", list(c, DpadUp) + ", " + list(c, DpadDown) + ", " + list(c, DpadLeft) + ", " + list(c, DpadRight));
@@ -864,6 +867,7 @@ std::vector<std::pair<std::string, std::string>> screen_rows(const Config &c, bo
     add("R2", all(R2));
     add("L3", all(L3));
     add("R3", all(R3));
+    add("Map", all(Map));
     add("Start", all(Start));
     add("Select", all(Select));
     add("D-pad", first(DpadUp) + " " + first(DpadLeft) + " " + first(DpadDown) + " " + first(DpadRight));
@@ -879,7 +883,7 @@ const char *action_label(int action) {
     static const char *const labels[kChangeableCount] = {
         "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Left stick Up", "Left stick Down", "Left stick Left", "Left stick Right",
         "Right stick Up", "Right stick Down", "Right stick Left", "Right stick Right", "Cross", "Circle", "Square", "Triangle",
-        "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select", "Roll", "Rage (L3 + R3)"};
+        "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select", "Roll", "Rage (L3 + R3)", "Map (R3)"};
     return action >= 0 && action < kChangeableCount ? labels[action] : action_name(action);
 }
 

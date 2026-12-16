@@ -1400,7 +1400,8 @@ namespace RawDangerLauncher
                 {
                     s.AppendLine("Write-Output '== launcher: the code overlays, to translate ahead of time'");
                     s.AppendLine("New-Item -ItemType Directory -Force -Path " + Ps(Path.Combine(gameDir, "overlays")) + " | Out-Null");
-                    s.AppendLine("& python -I " + Ps(ovTool) + " images --iso " + Ps(ovIso) + " --out " + Ps(Path.Combine(gameDir, "overlays")) +
+                    string ovPy = Path.Combine(Path.Combine(Path.Combine(Path.Combine(pnr, "tools"), "portable"), "python"), "python.exe");
+                    s.AppendLine("& " + (System.IO.File.Exists(ovPy) ? Ps(ovPy) : "python") + " -I " + Ps(ovTool) + " images --iso " + Ps(ovIso) + " --out " + Ps(Path.Combine(gameDir, "overlays")) +
                                  " --entries " + Ps(Path.Combine(gameDir, "entries.txt")) + " 2>&1 | ForEach-Object { \"$_\" }");
                 }
             }
