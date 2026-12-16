@@ -6,6 +6,10 @@
 # Used by the app's "Make one file" button; by hand:  bash scripts/pack_runner.sh <name>
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Git Bash turns a /c/dir path into C:/dir for a Windows program (cmake, ninja, clang, python), but not when the path holds an
+# apostrophe ("D:\Sam's Games"): the program then gets /c/dir and cannot find it. So such a path is handed over as C:/dir from the
+# start.
+case "$ROOT" in *"'"*) case "$(uname -s)" in MINGW*|MSYS*) ROOT=$(cd "$ROOT" && pwd -W) ;; esac ;; esac
 here="$ROOT/scripts"
 [ $# -eq 1 ] || { echo "usage: pack_runner.sh <game name>" >&2; exit 2; }
 name="$1"
@@ -32,13 +36,16 @@ fi
 . "$here/runtime.sh"
 . "$here/build_units.sh"
 . "$here/cxx.sh"
+. "$here/configure.sh"
 shared_runtime
 
 echo "== one-file runner for $name"
-config="static ${cxx_flags[*]} ${runtime_lib:-own runtime}"
+config="static sdl2-required ${cxx_flags[*]} ${runtime_lib:-own runtime}"
+check_configuration "$pack" PS2_GENERATED
 if [ ! -f "$pack/build.ninja" ] || [ "$(cat "$pack/.pack-config" 2> /dev/null)" != "$config" ]; then
   mkdir -p "$pack"
-  cmake -S "$ROOT" -B "$pack" -G Ninja -DCMAKE_BUILD_TYPE=$build_type "${cxx_flags[@]}" -DPS2_GENERATED="$generated" -DPS2_RUNTIME_LIB="$runtime_lib" -DPS2_WIN_STATIC=ON > /dev/null
+  rm -f "$pack/.pack-config"  # written again only when the configuration is whole
+  configure_folder "$pack" PS2_GENERATED -DCMAKE_BUILD_TYPE=$build_type "${cxx_flags[@]}" -DPS2_GENERATED="$generated" -DPS2_RUNTIME_LIB="$runtime_lib" -DPS2_WIN_STATIC=ON -DPS2_REQUIRE_SDL2=ON || exit 1
   echo "$config" > "$pack/.pack-config"
 fi
 ps2_ninja "$pack" ps2run || exit 1

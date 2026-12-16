@@ -9,6 +9,7 @@
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
 #include "ps2/vu.hpp"
+#include "ps2/vu_cut.hpp"
 #include "ps2/vu_live.hpp"
 #include "ps2/vu_ops.hpp"
 
@@ -23,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -36,6 +38,10 @@ std::uint32_t g_trace_vu1_pc = 0;  // entry of the vector program run last (show
 static void current_program(std::uint32_t &entry, std::uint64_t &key, bool &compiled);
 
 namespace {
+
+std::uint32_t vu0_wait_mask = 0;
+ProgramFn g_vu0_running_fn = nullptr;
+ProgramFn g_vu0_wait_fn = nullptr;
 
 struct Unit {
     Vu0Regs *regs;
@@ -53,6 +59,13 @@ struct Unit {
     // Solid 3 clears them next to an OPMSUB before testing its collision
     // triangles). Follows upstream b7371e8.
     std::int32_t fsset = -1;
+    // where this run of the interpreter started: a read of Q is decided from the pairs it can reach (q_read_kind)
+    std::uint32_t start = 0;
+    // XGKICK starts reading VU1 memory after a 1-instruction delay (2 cycles on real PS2 hardware),
+    // so a store in the immediately following instruction (e.g. SQI in the [E]-bit delay slot, as in
+    // PaRappa the Rapper 2) completes before the GIF reads the packet.
+    bool xgkick_pending = false;
+    std::uint32_t xgkick_addr = 0;
 };
 
 Vu0Regs g_vu1;
@@ -61,18 +74,33 @@ std::uint32_t g_top = 0, g_itop = 0;
 std::uint32_t g_vu1_entry = 0;  // where the VU1 program that runs was started (entry())
 
 struct QDelay {
-    std::uint32_t generation = 0, value = 0;
+    std::uint32_t generation = 0, start = 0, value = 0;
 };
 
 QDelay g_q_kind[2][2048];
+
+// The pairs reachable from where the interpreter started, kept for the last start of each unit (the code memory as it is now).
+struct QReach {
+    std::uint32_t generation = 0, start = ~0u;
+    std::vector<std::uint32_t> pcs;
+};
+QReach g_q_reach[2];
 
 void read_q(const Unit &u, vuops::FlagPipe &pipe, Vu0Regs &r, std::uint32_t pc, std::uint32_t hi) {
     if (!pipe.q_pending || !reads_q(hi)) return;
     const int n = u.code == g_vu1_code ? 1 : 0;
     QDelay &d = g_q_kind[n][(pc & u.code_mask) >> 3];
-    if (d.generation != g_generation[n]) {
+    if (d.generation != g_generation[n] || d.start != u.start) {
+        QReach &reach = g_q_reach[n];
+        if (reach.generation != g_generation[n] || reach.start != u.start) {
+            reach.generation = g_generation[n];
+            reach.start = u.start;
+            reach.pcs = reachable(u.code, u.code_mask, u.start);
+        }
         d.generation = g_generation[n];
-        d.value = q_read_kind(u.code, u.code_mask, pc);
+        d.start = u.start;
+        // a pair the start cannot reach (after a jump through a register) is left to the cycle counter
+        d.value = q_read_kind(u.code, u.code_mask, reach.pcs, u.start, pc);
     }
     if (d.value == kQNew) pipe.flush_q(r);
     else if (d.value == kQDynamic) pipe.sync_q(r);
@@ -80,6 +108,8 @@ void read_q(const Unit &u, vuops::FlagPipe &pipe, Vu0Regs &r, std::uint32_t pc, 
 
 std::uint64_t g_reported = 0;
 bool g_reference_dry = false;
+// PS2_VU_CHECK: the addresses the interpreter kicks while a sampled call is checked (null otherwise; the compiled side logs through kick()).
+std::vector<std::uint32_t> *g_check_kicks = nullptr;
 
 Unit unit_of(int n) {
     if (n == 0) return Unit{&g_cpu.vu0, g_vu0_code, g_vu0_mem, 4095u, 256u, g_cpu.vu0.tpc};
@@ -353,6 +383,11 @@ std::uint32_t fout(float f) {
 
 float norm(float f) { return fin(fout(f)); }
 
+// The add, subtract and multiply of fast_upper are cut toward zero as the console cuts them (ps2/vu_cut.hpp).
+using vucut::add_cut;
+using vucut::sub_cut;
+using vucut::mul_cut;
+
 void fast_upper(Vu0Regs &r, const Decoded &d, UpperOut &o) {
     o.target = -1;
     o.has_clip = false;
@@ -377,14 +412,14 @@ void fast_upper(Vu0Regs &r, const Decoded &d, UpperOut &o) {
         for (int i = 0; i < 4; ++i) if (d.dest & (8u >> i)) o.value.w[i] = fp::from_fixed(s.sw[i], d.frac);
         return;
     case kOpmula:
-        o.value.w[0] = fout(norm(fin(s.w[1]) * fin(t.w[2])));
-        o.value.w[1] = fout(norm(fin(s.w[2]) * fin(t.w[0])));
-        o.value.w[2] = fout(norm(fin(s.w[0]) * fin(t.w[1])));
+        o.value.w[0] = fout(norm(mul_cut(fin(s.w[1]), fin(t.w[2]))));
+        o.value.w[1] = fout(norm(mul_cut(fin(s.w[2]), fin(t.w[0]))));
+        o.value.w[2] = fout(norm(mul_cut(fin(s.w[0]), fin(t.w[1]))));
         return;
     case kOpmsub:
-        o.value.w[0] = fout(fin(r.acc.w[0]) - norm(fin(s.w[1]) * fin(t.w[2])));
-        o.value.w[1] = fout(fin(r.acc.w[1]) - norm(fin(s.w[2]) * fin(t.w[0])));
-        o.value.w[2] = fout(fin(r.acc.w[2]) - norm(fin(s.w[0]) * fin(t.w[1])));
+        o.value.w[0] = fout(sub_cut(fin(r.acc.w[0]), norm(mul_cut(fin(s.w[1]), fin(t.w[2])))));
+        o.value.w[1] = fout(sub_cut(fin(r.acc.w[1]), norm(mul_cut(fin(s.w[2]), fin(t.w[0])))));
+        o.value.w[2] = fout(sub_cut(fin(r.acc.w[2]), norm(mul_cut(fin(s.w[0]), fin(t.w[1])))));
         return;
     default: break;
     }
@@ -396,11 +431,11 @@ void fast_upper(Vu0Regs &r, const Decoded &d, UpperOut &o) {
     case kI: for (int i = 0; i < 4; ++i) b[i] = r.i; break;
     }
     switch (d.kind) {
-    case kAdd: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(s.w[i]) + fin(b[i])); break;
-    case kSub: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(s.w[i]) - fin(b[i])); break;
-    case kMul: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(s.w[i]) * fin(b[i])); break;
-    case kMadd: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(r.acc.w[i]) + norm(fin(s.w[i]) * fin(b[i]))); break;
-    case kMsub: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(r.acc.w[i]) - norm(fin(s.w[i]) * fin(b[i]))); break;
+    case kAdd: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(add_cut(fin(s.w[i]), fin(b[i]))); break;
+    case kSub: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(sub_cut(fin(s.w[i]), fin(b[i]))); break;
+    case kMul: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(mul_cut(fin(s.w[i]), fin(b[i]))); break;
+    case kMadd: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(add_cut(fin(r.acc.w[i]), norm(mul_cut(fin(s.w[i]), fin(b[i]))))); break;
+    case kMsub: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(sub_cut(fin(r.acc.w[i]), norm(mul_cut(fin(s.w[i]), fin(b[i]))))); break;
     case kMax: for (int i = 0; i < 4; ++i) o.value.w[i] = fp::max(s.w[i], b[i]); break;
     case kMin: for (int i = 0; i < 4; ++i) o.value.w[i] = fp::min(s.w[i], b[i]); break;
     default: break;
@@ -559,32 +594,37 @@ struct BranchView {
         std::uint16_t before[16] = {};
         std::uint8_t def = 0;
     };
-    Step hist[4] = {};
+    // A ring of four: at(0) is the instruction before the one about to run, at(3) the oldest. A new step takes the
+    // place of the oldest, so nothing is shifted per instruction.
+    Step ring[4] = {};
+    unsigned head = 0;
     std::uint16_t view[16] = {};
+    const Step &at(unsigned age) const { return ring[(head + age) & 3u]; }
 
     // Before an instruction runs: what its branch, if it is one, reads.
     void arm(Unit &u, const Vu0Regs &r) {
-        const unsigned reg = hist[0].def;
+        const unsigned reg = at(0).def;
         if (reg == 0 || (reg & 0x80u)) {
             u.branch_vi = nullptr;
             return;
         }
         unsigned j = 0;
         for (unsigned i = 0; i < 4; ++i) {
-            if (hist[i].def == reg) j = i;
+            if (at(i).def == reg) j = i;
             else break;
         }
         std::memcpy(view, r.vi, sizeof view);
-        view[reg] = hist[j].before[reg];
+        view[reg] = at(j).before[reg];
         u.branch_vi = view;
     }
     // Keep the registers as they are before this instruction for the next one.
     void snapshot(const Vu0Regs &r, std::uint16_t (&now)[16]) const { std::memcpy(now, r.vi, sizeof now); }
     void commit(const std::uint16_t (&was)[16], std::uint32_t lo, std::uint32_t hi) {
-        for (int i = 3; i > 0; --i) hist[i] = hist[i - 1];
-        std::memcpy(hist[0].before, was, sizeof hist[0].before);
+        head = (head - 1u) & 3u;
+        Step &s = ring[head];
+        std::memcpy(s.before, was, sizeof s.before);
         const unsigned reg = vi_written_reg(lo, hi);
-        hist[0].def = static_cast<std::uint8_t>(reg == 0 ? 0 : branch_delay_exempt(lo) ? (0x80u | reg) : reg);
+        s.def = static_cast<std::uint8_t>(reg == 0 ? 0 : branch_delay_exempt(lo) ? (0x80u | reg) : reg);
     }
 };
 
@@ -695,7 +735,14 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
         // ITOP in the VIF0. Sharing them lost VU1 its TOP whenever the VIF0 started a program, and gave VU0 whatever VU1 had latched.
         case 0x68: store_vi(r, it, u.code == g_vu1_code ? g_top : 0u); break;
         case 0x69: store_vi(r, it, u.code == g_vu1_code ? g_itop : vif::itop(0)); break;
-        case 0x6C: xgkick(u, r.vi[is]); break;
+        case 0x6C:
+            if (u.xgkick_pending) {
+                if (g_check_kicks) g_check_kicks->push_back(u.xgkick_addr);
+                xgkick(u, u.xgkick_addr);
+            }
+            u.xgkick_pending = true;
+            u.xgkick_addr = r.vi[is];
+            break;
         case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x78: case 0x79: case 0x7A: case 0x7C: case 0x7D: case 0x7E:
             vuops::efu(r, index, fs, fsf);
             break;
@@ -793,6 +840,16 @@ std::uint32_t tpc(int unit) { return regs(unit).tpc; }
 void set_tops(std::uint32_t top, std::uint32_t itop) {
     g_top = top;
     g_itop = itop;
+}
+
+bool vu0_polling() { return vu0_wait_mask != 0; }
+void cancel_vu0_poll() {
+    vu0_wait_mask = 0;
+    g_vu0_wait_fn = nullptr;
+}
+void vu0_yield(std::uint32_t mask) {
+    vu0_wait_mask = mask;
+    g_vu0_wait_fn = g_vu0_running_fn;
 }
 
 void run_fast(int n, std::uint32_t address);
@@ -923,18 +980,33 @@ bool run_compiled_vu0(std::uint32_t address) {
     static const bool interpret_only = std::getenv("PS2_VU0_INTERPRET") != nullptr;
     if (!fn || interpret_only) return false;
     static const bool verify = std::getenv("PS2_VU0_VERIFY") != nullptr;
-    if (!verify) { fn(g_cpu.vu0, g_vu0_mem); return true; }
+    if (!verify) {
+        g_cpu.vu0.tpc = address & 4095u;
+        g_vu0_running_fn = fn;
+        fn(g_cpu.vu0, g_vu0_mem);
+        if (!vu0_wait_mask) g_vu0_running_fn = nullptr;
+        return true;
+    }
     // Both executions start from identical state. Retain the exact result on a
     // mismatch and blacklist the program, so verification never installs bad state.
     const Vu0Regs before = g_cpu.vu0;
     std::uint8_t memory[4096], after_memory[4096];
     std::memcpy(memory, g_vu0_mem, sizeof memory);
+    g_cpu.vu0.tpc = address & 4095u;
+    g_vu0_running_fn = fn;
     fn(g_cpu.vu0, g_vu0_mem);
+    const std::uint32_t compiled_wait = vu0_wait_mask;
     const Vu0Regs after = g_cpu.vu0;
     std::memcpy(after_memory, g_vu0_mem, sizeof after_memory);
+    cancel_vu0_poll();
+    g_vu0_running_fn = nullptr;
     g_cpu.vu0 = before;
     std::memcpy(g_vu0_mem, memory, sizeof memory);
     run_reference(0, address);
+    if (compiled_wait) {
+        vu0_wait_mask = compiled_wait;
+        g_vu0_wait_fn = fn;
+    }
     auto &checked = g_vu0_checked;
     auto &mismatches = g_vu0_mismatches;
     ++checked;
@@ -1273,16 +1345,35 @@ void run_entry(int unit, std::uint32_t pc) {
             if (check_vs_interpreter && !checking && ++sampled % 64 == 0) {
                 // The interpreter is the reference: run the compiled function
                 // and, from the same state, the interpreter, and report the
-                // first registers or memory they disagree on.
-                static std::uint64_t checked = 0, mismatches = 0;
+                // first registers, memory or kick addresses they disagree on.
+                // A compiled function that leaves its code (a computed jump
+                // whose target it does not hold, an instruction it does not
+                // compile) is finished in the interpreter before the compare,
+                // as a plain run would finish it: such calls used to be left
+                // out, and a game whose programs jump around through JR/JALR
+                // was then hardly checked at all (issue #146).
+                static std::uint64_t checked = 0, mismatches = 0, finished = 0;
                 static std::uint8_t before_mem[16384], run_mem[16384];
                 const Vu0Regs before = g_vu1;
                 std::memcpy(before_mem, g_vu1_mem, sizeof before_mem);
                 std::int64_t escape = -1;
                 const std::uint64_t key = program_key_moved(g_vu1_code, reachable(g_vu1_code, 16383u, pc & 16383u), pc & 16383u, 16383u);
+                std::vector<std::uint32_t> run_kicks, reference_kicks;
                 g_capture = &escape;
+                g_kick_log = &run_kicks;
                 fn(g_vu1, g_vu1_mem);
+                g_kick_log = nullptr;
                 g_capture = nullptr;
+                if (escape >= 0) {
+                    // The rest of the call, for real (its kicks go to the GIF), in the interpreter loop itself: interpret()
+                    // would only queue the entry while a chain is running.
+                    ++finished;
+                    checking = true;
+                    g_check_kicks = &run_kicks;
+                    run_fast(1, static_cast<std::uint32_t>(escape));
+                    g_check_kicks = nullptr;
+                    checking = false;
+                }
                 const Vu0Regs after = g_vu1;
                 std::memcpy(run_mem, g_vu1_mem, sizeof run_mem);
                 g_vu1 = before;
@@ -1291,10 +1382,12 @@ void run_entry(int unit, std::uint32_t pc) {
                 // would only queue the entry while a chain is running.
                 checking = true;
                 g_reference_dry = true;
+                g_check_kicks = &reference_kicks;
                 run_fast(1, pc);
+                g_check_kicks = nullptr;
                 g_reference_dry = false;
                 checking = false;
-                if (escape < 0 && (std::memcmp(&after, &g_vu1, sizeof after) != 0 || std::memcmp(run_mem, g_vu1_mem, sizeof run_mem) != 0)) {
+                if (std::memcmp(&after, &g_vu1, sizeof after) != 0 || std::memcmp(run_mem, g_vu1_mem, sizeof run_mem) != 0 || run_kicks != reference_kicks) {
                     if (++mismatches <= 20) {
                         int vf = -1;
                         for (int i = 0; i < 32 && vf < 0; ++i)
@@ -1304,18 +1397,22 @@ void run_entry(int unit, std::uint32_t pc) {
                             if (after.vi[i] != g_vu1.vi[i]) vi = i;
                         std::uint32_t word = ~0u;
                         for (int i = 0; i < 16384 && word == ~0u; ++i) word = run_mem[i] ^ g_vu1_mem[i] ? i : ~0u;
-                        std::fprintf(stderr, "[vu-check] key %016llX entry %04X call %llu: vf%d vi%d q/p/i/r %d flags %d mem %d\n", static_cast<unsigned long long>(key),
-                                     pc & 16383u, static_cast<unsigned long long>(checked), vf, vi,
+                        std::size_t kick = 0;
+                        while (kick < run_kicks.size() && kick < reference_kicks.size() && run_kicks[kick] == reference_kicks[kick]) ++kick;
+                        std::fprintf(stderr, "[vu-check] key %016llX entry %04X call %llu: vf%d vi%d q/p/i/r %d flags %d mem %d kicks %zu/%zu (first differing kick %d)%s\n",
+                                     static_cast<unsigned long long>(key), pc & 16383u, static_cast<unsigned long long>(checked), vf, vi,
                                      after.q != g_vu1.q || after.p != g_vu1.p || after.i != g_vu1.i || after.r != g_vu1.r,
-                                     after.mac != g_vu1.mac || after.status != g_vu1.status || after.clip != g_vu1.clip, word == ~0u ? -1 : static_cast<int>(word));
+                                     after.mac != g_vu1.mac || after.status != g_vu1.status || after.clip != g_vu1.clip, word == ~0u ? -1 : static_cast<int>(word),
+                                     run_kicks.size(), reference_kicks.size(), run_kicks == reference_kicks ? -1 : static_cast<int>(kick),
+                                     escape >= 0 ? ", the compiled code left at an address it does not hold" : "");
                     }
                 }
                 ++checked;
                 if (checked == 1 || checked % 100 == 0)
-                    std::fprintf(stderr, "[vu-check-summary] sampled %llu calls, %llu mismatches\n", static_cast<unsigned long long>(checked), static_cast<unsigned long long>(mismatches));
+                    std::fprintf(stderr, "[vu-check-summary] sampled %llu calls, %llu mismatches (%llu left the compiled code and were finished in the interpreter)\n",
+                                 static_cast<unsigned long long>(checked), static_cast<unsigned long long>(mismatches), static_cast<unsigned long long>(finished));
                 g_vu1 = after;
                 std::memcpy(g_vu1_mem, run_mem, sizeof g_vu1_mem);
-                if (escape >= 0) interpret(1, static_cast<std::uint32_t>(escape));
                 return;
             }
             static const bool timed = std::getenv("PS2_VU_TIME") != nullptr;
@@ -1413,6 +1510,7 @@ void run_fast(int n, std::uint32_t address) {
     vuops::FlagPipe pipe;
     pipe.start(r);
     u.pipe = &pipe;
+    u.start = address & u.code_mask;
     std::uint32_t vf_ready[32][4] = {}, vi_ready[16] = {};
     std::uint32_t pc = address & u.code_mask, npc = (pc + 8u) & u.code_mask;
     bool ending = false;
@@ -1447,6 +1545,9 @@ void run_fast(int n, std::uint32_t address) {
         std::uint16_t was[16];
         view.snapshot(r, was);
         view.arm(u, r);
+        const bool kick_now = u.xgkick_pending;
+        const std::uint32_t kick_addr = u.xgkick_addr;
+        if (kick_now) u.xgkick_pending = false;
         if (hi & 0x80000000u) {
             r.i = lo;
         } else {
@@ -1455,6 +1556,10 @@ void run_fast(int n, std::uint32_t address) {
             lower(u, lo, current, target, branch);
             if (branch) npc = target;
             if (branch && record_jumps && n == 1 && ((lo >> 25) == 0x24u || (lo >> 25) == 0x25u)) lookup(target);
+        }
+        if (kick_now) {
+            if (g_check_kicks) g_check_kicks->push_back(kick_addr);
+            xgkick(u, kick_addr);
         }
         u.branch_vi = nullptr;
         view.commit(was, lo, hi);
@@ -1481,6 +1586,11 @@ void run_fast(int n, std::uint32_t address) {
         r.vf[0].w[3] = fp::kOne;
         r.vi[0] = 0;
         if (ending) {
+            if (u.xgkick_pending) {
+                u.xgkick_pending = false;
+                if (g_check_kicks) g_check_kicks->push_back(u.xgkick_addr);
+                xgkick(u, u.xgkick_addr);
+            }
             pipe.flush_q(r);
             r.tpc = pc;
             return;
@@ -1503,8 +1613,22 @@ void run_fast(int n, std::uint32_t address) {
     }
 }
 
+void vu0_vi_written(unsigned reg) {
+    if (!(vu0_wait_mask & (1u << reg))) return;
+    vu0_wait_mask = 0;
+    if (ProgramFn fn = g_vu0_wait_fn) {
+        g_vu0_wait_fn = nullptr;
+        g_vu0_running_fn = fn;
+        fn(g_cpu.vu0, g_vu0_mem);
+        if (!vu0_wait_mask) g_vu0_running_fn = nullptr;
+        return;
+    }
+    run_reference(0, g_cpu.vu0.tpc);
+}
+
 void run(int n, std::uint32_t address) {
     if (n == 0) {
+        if (vu0_polling()) return;
         static const bool report = [] {
             if (std::getenv("PS2_VU0_STATS") || std::getenv("PS2_VU0_VERIFY")) std::atexit([] {
                 std::fprintf(stderr, "[vu0] compiled %llu interpreted %llu checked %llu mismatches %llu\n",
@@ -1542,11 +1666,13 @@ void run_reference(int n, std::uint32_t address) {
     vuops::FlagPipe pipe;
     pipe.start(r);
     u.pipe = &pipe;
+    u.start = address & u.code_mask;
     std::uint32_t vf_ready[32][4] = {}, vi_ready[16] = {};
     Decoded *cache = g_decoded[n];
     std::uint32_t pc = address & u.code_mask, npc = (pc + 8u) & u.code_mask;
     bool ending = false;
     BranchView view;
+    std::uint32_t last_poll = ~0u, last_poll_step = 0;
     for (std::uint32_t steps = 0; steps < 1'000'000; ++steps) {
         if (!(steps & 0xFFu) && halted()) return;  // the window was closed: a program that does not end must not hold the close up for seconds
         std::uint32_t lo, hi;
@@ -1570,13 +1696,40 @@ void run_reference(int n, std::uint32_t address) {
         std::uint16_t was[16];
         view.snapshot(r, was);
         view.arm(u, r);
+        const bool kick_now = u.xgkick_pending;
+        const std::uint32_t kick_addr = u.xgkick_addr;
+        if (kick_now) u.xgkick_pending = false;
         if (hi & 0x80000000u) {
             r.i = lo;
         } else {
             std::uint32_t target = npc;
             lower(u, lo, current, target, branch);
             if (branch) npc = target;
+            if (branch && n == 0 && pc == ((current + 8u) & u.code_mask) && !ending) {
+                const bool self_poll = target == current;
+                const bool back3_poll = target == ((current - 16u) & u.code_mask);
+                if (self_poll || back3_poll) {
+                    // See the back-edge taken twice, past any delayed VI write entering the loop.
+                    const std::uint32_t expected_stride = self_poll ? 2u : 4u;
+                    if (current == last_poll && steps - last_poll_step == expected_stride) {
+                        const std::uint32_t loop_pc = target;
+                        const unsigned mask = vu0_poll_mask(u.code, loop_pc);
+                        if (mask) {
+                            pipe.flush_q(r);
+                            r.tpc = loop_pc;
+                            vu0_wait_mask = mask;
+                            return;
+                        }
+                    }
+                    last_poll = current;
+                    last_poll_step = steps;
+                }
+            }
             if (branch && n == 0 && (lo >> 25) == 0x25u) note_vu0_call(target);
+        }
+        if (kick_now) {
+            if (g_check_kicks) g_check_kicks->push_back(kick_addr);
+            xgkick(u, kick_addr);
         }
         u.branch_vi = nullptr;
         view.commit(was, lo, hi);
@@ -1596,6 +1749,11 @@ void run_reference(int n, std::uint32_t address) {
         r.vf[0].w[3] = fp::kOne;
         r.vi[0] = 0;
         if (ending) {
+            if (u.xgkick_pending) {
+                u.xgkick_pending = false;
+                if (g_check_kicks) g_check_kicks->push_back(u.xgkick_addr);
+                xgkick(u, u.xgkick_addr);
+            }
             if (log_calls && n == 0) log_state("vu0ret");
             pipe.flush_q(r);
             r.tpc = pc;
@@ -1639,7 +1797,9 @@ void trace_dump(const char *path) {
     for (int i = 0; i < 32; ++i) {
         float v[4];
         std::memcpy(v, &g_vu1.vf[i], 16);
-        std::fprintf(f, "vf%02d %g %g %g %g\n", i, v[0], v[1], v[2], v[3]);
+        std::uint32_t w[4];
+        std::memcpy(w, &g_vu1.vf[i], 16);
+        std::fprintf(f, "vf%02d %g %g %g %g | %08X %08X %08X %08X\n", i, v[0], v[1], v[2], v[3], w[0], w[1], w[2], w[3]);
     }
     for (int qw = 0; qw < 1024; ++qw) {
         float v[4];
@@ -1653,6 +1813,8 @@ void trace_dump(const char *path) {
 
 void state(ps2::state::Stream &s) {
     s.tag("vu");
+    if (s.version() >= 11) s.pod(vu0_wait_mask);
+    else if (s.loading()) cancel_vu0_poll();
     s.pod(g_vu1);
     s.pod(g_top);
     s.pod(g_itop);
@@ -1667,3 +1829,13 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+
+#if defined(PS2_VU4_CHECK_KNOWN)
+// The check build of the recompiler's "known flushed" operands (vu.hpp fl<K>): an operand it claimed to be flushed that is not.
+namespace ps2::vu::v4 {
+void known_flush_miss(u32x4 x) {
+    static std::atomic<unsigned> n{0};
+    if (n++ < 20) std::fprintf(stderr, "[vu-known] an operand said to be flushed is not: %08X %08X %08X %08X (pc 0x%08X)\n", x[0], x[1], x[2], x[3], ps2::g_cpu.pc);
+}
+}
+#endif

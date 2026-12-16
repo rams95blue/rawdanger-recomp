@@ -5,6 +5,7 @@
 // The IOP side is a synthetic module importing cdvdman #8 (sceCdGetError), #24 (sceCdReadClock), #50 and #51.
 #include "hw.hpp"
 #include "iop/kernel.hpp"
+#include "iop/sif.hpp"
 #include "ps2/memory.hpp"
 
 #include <cstdio>
@@ -35,9 +36,9 @@ std::vector<std::uint8_t> module() {
     put(0x84, 0x80u); put(0x8C, 0xA0u);                                     // entry +0x80, text size
     put(0x100, 0x41E00000u); put(0x108, 0x101u);
     std::memcpy(elf.data() + 0x10C, "cdvdman", 7);
-    const std::uint32_t indexes[] = {8, 24, 50, 51};
-    for (int i = 0; i < 4; ++i) { put(0x114 + 8 * i, 0x03E00008u); put(0x118 + 8 * i, 0x24000000u | indexes[i]); }
-    put(0x134, 0u); put(0x138, 0u);
+    const std::uint32_t indexes[] = {8, 14, 24, 50, 51, 77};
+    for (int i = 0; i < 6; ++i) { put(0x114 + 8 * i, 0x03E00008u); put(0x118 + 8 * i, 0x24000000u | indexes[i]); }
+    put(0x144, 0u); put(0x148, 0u);
     put(0x180, 0x03E00008u);                                                 // module start (+0x80): jr ra; nop
     return elf;
 }
@@ -52,15 +53,33 @@ std::uint32_t call(std::uint32_t offset, std::uint32_t a0, std::uint32_t a1 = 0)
     return c.r[2];
 }
 std::uint32_t get_error() { return call(0x14, 0); }
-std::uint32_t read_clock(std::uint32_t at) { return call(0x1C, at); }
-std::uint32_t cd_sc(std::uint32_t code, std::uint32_t param = 0) { return call(0x24, code, param); }
-std::uint32_t cd_rc(std::uint32_t at) { return call(0x2C, at); }
+std::uint32_t tray_req(std::uint32_t param, std::uint32_t at) { return call(0x1C, param, at); }
+std::uint32_t read_clock(std::uint32_t at) { return call(0x24, at); }
+std::uint32_t cd_sc(std::uint32_t code, std::uint32_t param = 0) { return call(0x2C, code, param); }
+std::uint32_t cd_rc(std::uint32_t at) { return call(0x34, at); }
+std::uint32_t cd_st_seekf(std::uint32_t lsn) { return call(0x3C, lsn); }
 
 std::uint8_t byte(std::uint32_t at) { return *iop::ram_ptr(at); }
 bool bcd_in(std::uint8_t v, unsigned lo, unsigned hi) {
     if ((v & 0xF) > 9 || (v >> 4) > 9) return false;
     const unsigned n = (v >> 4) * 10 + (v & 0xF);
     return n >= lo && n <= hi;
+}
+
+// Call cdvdfsv S-command 5 (EE sceCdTrayReq) over SIF RPC (server 0x80000593, method 5) and return {result, traycnt}.
+std::pair<std::uint32_t, std::uint32_t> ee_tray_req(std::uint32_t mode) {
+    constexpr std::uint32_t kXor = 0xACACACACu, kScmd = 0x80000593u;
+    constexpr std::uint32_t kList = 0x1E00000, kPacket = 0x1E00100, kArgs = 0x1E00200, kRecv = 0x1E00300;
+    ps2::st32(kArgs, mode);
+    ps2::st32(kRecv, 0xFEEDFEEDu);
+    ps2::st32(kRecv + 4, 0xFEEDFEEDu);
+    std::uint32_t packet[14] = {56, 0, 0x8000000Au, 0, 0, 0, 0, 0, 5, 4, kRecv, 8, 0, kScmd ^ kXor};
+    std::memcpy(ps2::g_ram + kPacket, packet, sizeof packet);
+    const std::uint32_t list[8] = {kArgs, 0xDEADBEF0u, 4, 0, kPacket, 0x0001E000u, sizeof packet, 0};
+    std::memcpy(ps2::g_ram + kList, list, sizeof list);
+    ps2::sif::set_dma(kList, 2);
+    iop::run(4096);
+    return {ps2::ld32(kRecv), ps2::ld32(kRecv + 4)};
 }
 }
 
@@ -124,6 +143,45 @@ int main() {
     // 5. a code that cdvdman does not know gives 0, and the pointer stays untouched
     iop::set_ram32(kParam, 0x1234);
     check(cd_sc(0xFFFFFF00u, kParam) == 0 && iop::ram32(kParam) == 0x1234, "an unknown code gives 0 and leaves *param");
+
+    // 6. sceCdTrayReq(SCECdTrayCheck=2): reports 1 once after boot/reset so modules detect the initial disc, then 0,
+    // and shares the same flag between IOP cdvdman and EE cdvdfsv S-command 5.
+    iop::set_ram32(kParam, 0x9999);
+    check(tray_req(0, kParam) == 1 && iop::ram32(kParam) == 0, "SCECdTrayOpen reports 0 without consuming tray_check");
+    check(tray_req(2, kParam) == 1 && iop::ram32(kParam) == 1, "first SCECdTrayCheck reports traycnt = 1");
+    check(tray_req(2, kParam) == 1 && iop::ram32(kParam) == 0, "second SCECdTrayCheck reports traycnt = 0");
+    {
+        const auto [res, cnt] = ee_tray_req(2);
+        check(res == 1 && cnt == 0, "EE S-cmd 5 sees 0 after IOP cdvdman consumed tray_check");
+    }
+
+    // 7. sceCdStSeekF (#77) links to HLE and returns 1
+    check(iop::ram32(g_base + 0x3C) >> 26 == iop::kHleOpcode, "cdvdman #77 (sceCdStSeekF) links to HLE");
+    check(cd_st_seekf(1234) == 1, "sceCdStSeekF returns 1");
+
+    // 8. After reset, EE S-command 5 (sceCdTrayReq) observes traycnt = 1 once, then 0 on both EE and IOP.
+    iop::reset();
+    hw::reset();
+    const int id2 = iop::load_module_buffer(module(), "driver.irx", "");
+    check(id2 > 0, "synthetic IOP module reloads after reset");
+    if (id2 > 0) {
+        g_base = kernel::modules().at(id2).base;
+        iop::run(8192);
+        {
+            const auto [res, cnt] = ee_tray_req(0);
+            check(res == 1 && cnt == 0, "EE S-cmd 5 SCECdTrayOpen reports 0 without consuming tray_check");
+        }
+        {
+            const auto [res, cnt] = ee_tray_req(2);
+            check(res == 1 && cnt == 1, "EE S-cmd 5 first SCECdTrayCheck reports traycnt = 1");
+        }
+        {
+            const auto [res, cnt] = ee_tray_req(2);
+            check(res == 1 && cnt == 0, "EE S-cmd 5 second SCECdTrayCheck reports traycnt = 0");
+        }
+        iop::set_ram32(kParam, 0x9999);
+        check(tray_req(2, kParam) == 1 && iop::ram32(kParam) == 0, "IOP cdvdman sees 0 after EE S-cmd 5 consumed tray_check");
+    }
 
     if (failed) { std::fprintf(stderr, "%d check(s) failed\n", failed); return 1; }
     std::puts("cdvd sceCdSC and sceCdRC: ok");

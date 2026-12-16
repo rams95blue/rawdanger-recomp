@@ -282,7 +282,7 @@ struct Recorder {
     std::string buffer;
     fs::path path;
     fs::path state;  // the quick save it began from, empty for the power-on
-    PadSample last[2];
+    PadSample last[kPads];
     bool first = true;
     std::uint64_t chain = 0;
     std::uint64_t began = 0;
@@ -338,7 +338,9 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     else g_rec.buffer += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
     g_rec.buffer += "recorded " + stamp() + "\n";
     if (g_options.rtc_epoch) g_rec.buffer += "rtc " + std::to_string(g_options.rtc_epoch) + "\n";
-    g_rec.buffer += "pace " + std::to_string(kernel::pace_every()) + "\n";  // refreshes per picture (ps2/pace.hpp); a replay holds the game the same way
+    // refreshes per picture (ps2/pace.hpp), with 'copy' when the hold follows the game's drawing into the shown buffer; a replay holds the
+    // game the same way
+    g_rec.buffer += "pace " + std::to_string(kernel::pace_every()) + (kernel::pace_sign() == pace::Sign::copy ? " copy" : "") + "\n";
     const char *card_line = "card none\n";
     if (!g_options.memcard_path.empty()) {
         if (card_at == CardAt::state) {
@@ -384,7 +386,7 @@ void replay_end(int status, const std::string &why) {
 }
 
 // the pad states of this frame (system.cpp, latch_pads)
-void pads_hook(PadSample (&pads)[2], unsigned &apply) {
+void pads_hook(PadSample (&pads)[kPads], unsigned &apply) {
     if (g_rep.active) {
         if (g_rep.finished) return;
         if (g_rep.first) {
@@ -406,9 +408,11 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply) {
         return;
     }
     if (!g_rec.file) return;
-    if (g_rec.first) apply = 3;  // the first frame gives the game the whole state, whatever the state it was loaded from held
+    // With the multitap off a recording is the two controller ports it always was: same lines, same replays.
+    const int ports = ps2::pad_count();
+    if (g_rec.first) apply = ports == 4 ? 15u : 3u;  // the first frame gives the game the whole state, whatever the state it was loaded from held
     char line[96];
-    for (int p = 0; p < 2; ++p) {
+    for (int p = 0; p < ports; ++p) {
         if (!g_rec.first && pads[p] == g_rec.last[p]) continue;
         g_rec.last[p] = pads[p];
         const PadSample &s = pads[p];
@@ -819,7 +823,7 @@ std::string report_info(bool emergency, const fs::path &dir, bool has_state, boo
     };
     t += "Problem report of ps2run (pressed F9 in the game window)\n\n";
     add("written:", stamp() + " (local time)");
-    const double fps_target = g_options.pal ? 50.0 : 60.0;
+    const double fps_target = g_options.pal ? 50.0 : 60000.0 / 1001.0;
     add("frame:", std::to_string(g_frames) + " (about " + minutes_text(static_cast<double>(g_frames) / fps_target) + " of game time)");
     add("time since start:", minutes_text(std::chrono::duration<double>(Clock::now() - g_started).count()));
     char speed[200];
@@ -843,6 +847,7 @@ std::string report_info(bool emergency, const fs::path &dir, bool has_state, boo
     // The thread lists are read on this thread, between two instructions. An emergency report is written by the window while the
     // emulation is stuck, where the maps could be half changed, so it gets none.
     t += "\nthreads (what each game thread waits for):\n";
+    t += kernel::routine_report("    ");  // an interrupt handler or callback the EE is stuck in, safe to read here
     if (emergency) {
         t += "    (not listed: the emulation did not answer, so the lists could not be read safely)\n";
     } else {
@@ -851,9 +856,11 @@ std::string report_info(bool emergency, const fs::path &dir, bool has_state, boo
         t += kernel::thread_report() + iop::thread_report();
         const std::string calls = sif::open_calls_text();
         t += calls.empty() ? std::string("    no RPC call the EE sent is waiting for a reply\n") : calls;
+        // Interrupts on or off, the INTC/DMAC mask and status and the handlers the game installed. Read on this thread too.
+        t += "\nEE interrupts (are they on, and which handlers could run):\n" + kernel::interrupt_report("    ");
     }
     const std::string first = g_options.first_log ? g_options.first_log(80) : std::string();
-    const std::string startup = pick_lines(first, {"[gpu]", "[window]", "[audio] sound device", "[pad]"});
+    const std::string startup = pick_lines(first, {"[env]", "[switches]", "[gpu]", "[window]", "[audio] sound device", "[pad]"});
     t += "\nfrom the start of the log:\n" + (startup.empty() ? std::string("    (not captured)\n") : startup);
     return t;
 }
@@ -900,8 +907,11 @@ void report(bool emergency) {
             inputs_card = with_suffix(g_rec.path, ".ps2");  // the recording's own card copy, if it has one (header line "card file")
         }
     }
-    const std::string log = g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured in this run)\n");
-    const std::string info = report_info(emergency, dir, has_state, has_card, has_picture, state.size());
+    // The home folder shows as "~" in the text files of the report (ps2/hide_home.hpp): a report is posted in public,
+    // and the paths in it would name the player. The log copy has it already; the paths of info.txt and the recording's header do not.
+    const std::string log = os::hide_home(g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured in this run)\n"));
+    const std::string info = os::hide_home(report_info(emergency, dir, has_state, has_card, has_picture, state.size()));
+    if (!inputs.empty()) inputs = os::hide_home(std::move(inputs));  // only the report's copy: the recording itself keeps the real paths
     worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h, log, info, has_state, has_card, has_picture, inputs = std::move(inputs), inputs_state, inputs_card]() {
         std::string why;
         bool ok = write_whole(dir / "info.txt", info.data(), info.size(), why);
@@ -1437,7 +1447,7 @@ bool report_recording() { return quick::g_ses.on.load(); }   // v0.10.22: an F9 
 int replay_status() { return quick::g_rep.status; }
 void record_begin_run() { quick::record_run_start(); }
 
-// Reads the file named by --replay: lines "p1|p2 <frame> <buttons hex> <rx> <ry> <lx> <ly> <l2> <r2> <connected>", "h <frame> <hash>",
+// Reads the file named by --replay: lines "p1".."p4 <frame> <buttons hex> <rx> <ry> <lx> <ly> <l2> <r2> <connected>", "h <frame> <hash>",
 // "start state <name> frame <n>" / "start power-on frame 0", "e <frame>"; other lines are the header or comments.
 bool replay_begin() {
     std::FILE *f = os::open(g_options.replay_path, "rb");
@@ -1450,13 +1460,14 @@ bool replay_begin() {
     char line[256];
     bool magic = false;
     unsigned pace_every = 1;  // a recording without a 'pace' line was made before the picture pace existed: off
+    pace::Sign pace_sign = pace::Sign::flip;  // 'pace 2' with no word after it: the hold followed the shown buffer's changes
     while (std::fgets(line, sizeof line, f)) {
         unsigned long long frame = 0, begin = 0;
         unsigned buttons, a0, a1, a2, a3, l2, r2, conn;
         char name[200];
         int port = 0;
         if (std::strncmp(line, "ps2-inputs 1", 12) == 0) magic = true;
-        else if (std::sscanf(line, "p%d %llu %x %u %u %u %u %u %u %u", &port, &frame, &buttons, &a0, &a1, &a2, &a3, &l2, &r2, &conn) == 10 && (port == 1 || port == 2)) {
+        else if (std::sscanf(line, "p%d %llu %x %u %u %u %u %u %u %u", &port, &frame, &buttons, &a0, &a1, &a2, &a3, &l2, &r2, &conn) == 10 && (port >= 1 && port <= 4)) {
             PadSample s;
             s.buttons = static_cast<std::uint16_t>(buttons);
             s.axes[0] = static_cast<std::uint8_t>(a0);
@@ -1477,6 +1488,7 @@ bool replay_begin() {
             r.began = begin;
         } else if (std::sscanf(line, "pace %u", &a0) == 1 && a0 >= 1 && a0 <= 8) {
             pace_every = a0;
+            pace_sign = std::sscanf(line, "pace %u %199s", &a0, name) == 2 && std::strcmp(name, "copy") == 0 ? pace::Sign::copy : pace::Sign::flip;
         } else if (std::sscanf(line, "rtc %llu", &begin) == 1) {
             if (!g_options.rtc_epoch) g_options.rtc_epoch = begin;  // the clock the game read when this was recorded (--rtc wins)
         } else if (std::sscanf(line, "check-every %u slices %u", &a0, &a1) == 2 && a0 == quick::kCheckEvery && a1 >= 1 && a1 <= 4096 && kRamSize % a1 == 0) {
@@ -1490,7 +1502,8 @@ bool replay_begin() {
         return false;
     }
     r.active = true;
-    if (static_cast<int>(pace_every) != kernel::pace_every()) kernel::pace_setup(static_cast<int>(pace_every), "as the recording was made");
+    if (static_cast<int>(pace_every) != kernel::pace_every() || pace_sign != kernel::pace_sign())
+        kernel::pace_setup(static_cast<int>(pace_every), pace_sign, "as the recording was made");
     std::fprintf(stderr, "[replay] %s: frames %llu to %llu, %zu checkpoints\n", g_options.replay_path.c_str(), static_cast<unsigned long long>(r.began),
                  static_cast<unsigned long long>(r.end), r.checks.size());
     return true;

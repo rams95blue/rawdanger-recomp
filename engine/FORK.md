@@ -3,9 +3,19 @@
 `engine\ps2-native-recomp` is rawdanger-recomp's fork of [exoteric33/ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp)
 (MIT, see its `LICENSE`), shipped inside the project so `RawDangerPC.exe` needs nothing else.
 
-- Upstream base: commit `9b0eef16ecd5df327eb23eb5adaf844251c2f29f` (2026-11-18; before: `0cc2658` of 2026-11-11, updated in v0.6.5 with
-  68 upstream changes: film decoder speed-ups, interrupt and sound DMA timing, faster drawing, translator fixes for delay
-  slots, VU fixes, CHD discs, texture overrides).
+- Upstream base: commit `be847189167a1ea90966fb6f5b53a57278506bec` (2026-12-13), merged in v0.10.28 with 303 upstream changes
+  since `9b0eef16` (2026-11-18): a translator that handles more of the game's code (delay slots patched code jumps back into,
+  VU0 known values), sprites and triplets of packed GS writes handled faster, a skip of pictures the game did not change, tile
+  lists per strip, uploads in 8 x 8 squares, the depth a sprite writes tracked for copies, texture overrides per palette, an
+  overscan crop, a long stop of the drawing thread that keeps the window answering on Windows, memory cards as files, a
+  profiler that counts only the emulation thread, `PS2_EE_SPEED`, `PS2_WAIT_STATS`. (Before: `9b0eef16`, and `0cc2658` of
+  2026-11-11, updated in v0.6.5.) Where both sides changed the same code, ours was kept and upstream's added beside it: our
+  live 1-8x resolution (upstream's 1-4x switch left out), our tabbed menu (with upstream's overscan crop in Display), our
+  present path (frame generation, SMAA, lens rain) with upstream's picture skip when nothing moves over it, our profiler
+  option replaced by upstream's default, `PS2_EE_OVERCLOCK=K` kept as `PS2_EE_SPEED=K*100`. Upstream's problem-report sender
+  (`app\report-send.ps1`) belongs to its own app, which RawDangerPC.exe does not run: nothing is sent from a player's PC.
+- **All our changes on the new base** in one patch: `patches\native\fork-on-be84718.patch` (`git diff be84718` of this folder).
+  The numbered patches below (0001-0069) are the history: each applies on `9b0eef16` after the ones before it.
 - Our changes on top, each also kept as a patch in `patches\native\` so they can be re-applied on a newer upstream:
   - `0001-pnr-game-printf-and-sifdma-trace.patch`: syscall 0x7D prints the game's own debug text (used with
     `SLUS-21501_2905C5C6.debug.pnach`), `PS2_TRACE_SIFDMA`.
@@ -202,6 +212,10 @@
   with the one before on the writer thread, held back by memory (768 MB) rather than count. `ps2::smaa_quality()`.
   Settings: "smooth edges" says when the picture is bigger than the window (its reduction already smooths; the edge blend is
   not run then).
+- **v0.10.28** (no numbered patch: in `fork-on-be84718.patch`): the merge above; **Settings > Sound > AI voices** (keys.ini
+  `ai_voices`, shown when a voice pack is in `dub\`; the voiceless lines stop at once, the launcher reads it at the next Enhanced
+  build for the silent English lines); **Settings > Debug > Skip pictures the game did not change** (upstream's
+  `PS2_PRESENT_SKIP`, switchable, with its counts; not while frame generation or the lens rain moves over a still picture).
 - **0069-rd-names-text-voice** (rawdanger-recomp v0.10.27): **system.cpp**: soft regions read the game's names table
   (PS2_SOFT_NAMES): a minor never gets a bust, an adult woman by the game's label or name always; the subtitle hook (host call
   204) gives each unvoiced line's key (CRC-32 of its text, its speaker or the player's character) to set_text_voice.
@@ -338,4 +352,8 @@
 
 ## Updating from upstream
 
-Replace the folder with the new upstream tree, `git apply` every patch in `patches\native\` in order, build one game.
+Since v0.10.28: a three-way merge, as done for `be84718`. In a scratch git repository: upstream's base commit, our folder
+committed on top of it, then `git merge` of upstream's newer commit; resolve the conflicts (keep ours where it is the game's
+feature, add upstream's beside it), build the runtime and a game, compare a VRAM dump and a profile of the same state against
+the build before (docs\DEBUG.md, v0.10.28), port the game once from scratch (the translator changes too), then write
+`fork-on-<new base>.patch` with `git diff <new base>`. Before v0.10.28: the new upstream tree, then every numbered patch in order.

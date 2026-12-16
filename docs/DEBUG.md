@@ -125,13 +125,37 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
-## v0.10.28 (in progress): profiling one thread
+## v0.10.28 (in progress): the engine on upstream's latest, profiling one thread, AI voices switch
 
-- `PS2_PROFILE=<file> PS2_PROFILE_FROM=<frame> PS2_PROFILE_THREAD=1` (Linux): the sampler counts only the emulation thread's own CPU
-  time. Without it the process timer counts every thread, and on a PC with a software Vulkan (lavapipe) the driver's copies were
-  two thirds of the samples. Measured in the banquet hall (300 frames from the u1 state, headless): drawing (GS) 31 %, the VU1
-  programs 30 %, the game's code 21 %, VU other 7 %, VIF/DMA 5 %; `exact_add` (which words a batch's sprites write) 5.7 %, now
-  worked out per row (identical pictures; the thread's samples 3,609 to 3,379).
+- **The engine is merged with upstream** (exoteric33/ps2-native-recomp `be84718`, 2026-12-13: 303 changes since our base
+  `9b0eef16`). Its switches that help find a slowdown:
+  - **Settings > Debug > Skip pictures the game did not change** (`PS2_PRESENT_SKIP`: on by default, `0` off, `check` presents
+    every picture but reads each "unchanged" one back to prove it): a picture with nothing drawn, uploaded or copied since the
+    last one is not handed to the screen again (menus, pauses, loading). The row shows how many were skipped and shown. Never
+    while frame generation's paced pictures or the lens rain move over a still game picture.
+  - `PS2_WAIT_STATS=1`: where the emulation thread's time went, per frame: its own CPU time, how long it waited for the
+    window, the vector thread and the picture pace, and the rest (the `[wait-stats]` lines at the end).
+  - `PS2_EE_SPEED=<100..400>`: the EE's clock in per cent (upstream's form of our `PS2_EE_OVERCLOCK=K`, which still works:
+    K x 100, up to 4).
+  - `PS2_GPU_STRIPS` (lists per strip of a tile; 2: split tiles, a workgroup per two rows), `PS2_GPU_UPLOAD_BLOCKS=0`
+    (uploads as before, not in 8 x 8 squares), `PS2_BLIT_SHADER=<file.wgsl>` (the present pass from a file, as `PS2_GS_SHADER`).
+  - **Settings > Display > Overscan crop** (upstream's: off, 3, 5, 7, 10 %).
+- **Profiling** (`PS2_PROFILE=<file> PS2_PROFILE_FROM=<frame>`, Linux) now counts only the emulation thread's own CPU time by
+  default (upstream made the same change as our `PS2_PROFILE_THREAD=1`, which is gone); `PS2_PROFILE_ALL=1` counts every
+  thread. Without it, on a PC with a software Vulkan (lavapipe) the driver's copies were two thirds of the samples. Measured in
+  the banquet hall (300 frames from the u1 state, headless): drawing (GS) 31 %, the VU1 programs 30 %, the game's code 21 %, VU
+  other 7 %, VIF/DMA 5 %; `exact_add` (which words a batch's sprites write) 5.7 %, now worked out per row (identical pictures;
+  the thread's samples 3,609 to 3,379). The merge, measured the same way: the old
+  translated game on the new runtime took the same time (3,044 samples against 2,998 and 3,053), and **the game ported again
+  from scratch with the merged translator took 2,575 and 2,645** (about 13 % less), the same picture (graphics memory hash
+  e4596308 in every merged run). Measure a fresh port with `PS2_VU_LIVE=1` and a second run: a fresh port has only the vector
+  programs its exploring run saw (132 against the 271 of an old, often-played build), the rest run in the VU interpreter
+  (`ps2::vu::run_fast`, 58 % of the thread) until live translation has compiled them, which a window always does and a
+  headless run only with `PS2_VU_LIVE`. What the merge may gain on a real graphics card (strip lists, upload squares, skipped
+  pictures) a software Vulkan cannot show (the F9 recording, Settings > Debug > Stats).
+- **Settings > Sound > AI voices** (when a voice pack is in `dub\`; keys.ini `ai_voices = on | off`): the lines the voice pack
+  gives a voice to. Off stops the voiceless lines at once; the silent English lines are part of the built disc, so the launcher
+  leaves them out (or puts them back) at the next Enhanced Edition build, which reads this setting.
 
 ## v0.10.27: who the characters are, the dub of unvoiced lines
 

@@ -215,7 +215,7 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out) {
     }
     const cost::Timer time_it(cost::kDisc);
     const std::size_t want = static_cast<std::size_t>(count) * kSector;
-    if (cost::g_on) cost::g_disc_bytes += want;
+    if (cost::on()) cost::g_disc_bytes += want;
     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
     const std::size_t got = g_reader(static_cast<std::uint64_t>(sector) * kSector, out, want);
     {   // rawdanger-recomp: PS2_TRACE_DISC_ALL=1 prints every disc read (start sector, count), e.g. to check a rebuilt image

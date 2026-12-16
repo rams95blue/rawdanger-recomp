@@ -186,7 +186,7 @@ namespace RawDangerLauncher
         public string CastPictures = "";   // another folder with the cast pictures and music; empty = the art folder
         public string Unofficial = "0";    // also RetroAchievements' unofficial (experimental) achievements, 1 / 0
         public string MusicOn = "1";       // launcher music (a music file in the art folder), 1 on / 0 off
-        public string VoicePackAsk = "1";  // v0.10.28: 1 the voice pack is offered when the Enhanced Edition is built, 0 not again
+        public string VoicePack = "1";  // v0.10.28: 1 the voice pack is fetched quietly when the Enhanced Edition is built, 0 never
         public string MusicVolume = "0.25";  // launcher music volume, 0 ... 1
         public string BuildGentle = "1";   // builds leave the PC usable: fewer compiler jobs, below-normal priority (0 = all cores)
         public string BuildJobs = "";      // a fixed number of compiler jobs (empty = worked out from the cores and memory)
@@ -220,7 +220,7 @@ namespace RawDangerLauncher
                     else if (key == "Language") s.Language = value;
                     else if (key == "CastPictures") s.CastPictures = value;
                     else if (key == "Music") s.MusicOn = value;
-                    else if (key == "VoicePackAsk") s.VoicePackAsk = value;
+                    else if (key == "VoicePack") s.VoicePack = value;
                     else if (key == "MusicVolume") s.MusicVolume = value;
                     else if (key == "Window") s.Window = value;
                     else if (key == "EngineCheck2") s.EngineCheck = value;   // (v0.7.4: a new name, so the old "on" of earlier versions is not kept)
@@ -330,7 +330,7 @@ namespace RawDangerLauncher
             sb.AppendLine("Language=" + Language);
             sb.AppendLine("CastPictures=" + CastPictures);
             sb.AppendLine("Music=" + MusicOn);
-            sb.AppendLine("VoicePackAsk=" + VoicePackAsk);
+            sb.AppendLine("VoicePack=" + VoicePack);
             sb.AppendLine("MusicVolume=" + MusicVolume);
             sb.AppendLine("Window=" + Window);
             sb.AppendLine("EngineCheck2=" + EngineCheck);
@@ -653,6 +653,8 @@ namespace RawDangerLauncher
                     psi.EnvironmentVariables["PS2_MOUSE_LOOK_PITCH"] = "0x5FDB88,0.00358,59,-9,12";   // v0.8.6: -9 (about 55 degrees up, with [Free camera tilt]) to 12 (about 65 down); the game: -3.6 to 1.2
                     psi.EnvironmentVariables["PS2_MOUSE_LOOK_WHEN"] = "0x48F488=21";
                     psi.EnvironmentVariables["PS2_DEBUG_HERO"] = "5EAC80,48F3E4,EB,368,36C,370,374";   // v0.9.2: Settings > Game > Heal and warm / Keep healthy and warm: the characters' table, the player's number, 235 of them, health and body temperature (value, most)
+                    // (v0.10.28: whenever a voice pack is there, so Settings > Sound shows its AI voices switch)
+                    if (DubPack.Installed() != "") { try { Directory.CreateDirectory(DubPack.TextFolder); } catch (Exception) { } }
                     if (Directory.Exists(DubPack.TextFolder)) psi.EnvironmentVariables["PS2_DUB_TEXT"] = DubPack.TextFolder;   // v0.10.27: the dub of unvoiced lines (host/text_voice.cpp)
                     psi.EnvironmentVariables["PS2_SOFT_NAMES"] = "406628,14";   // v0.10.27: the game's table of character names (label, surname, first name, flags, number = the character's + 1): who is a woman, who is a minor (soft regions, docs/CHARACTERS.md)
                     psi.EnvironmentVariables["PS2_NOCLIP"] = "40,48F4E0+160,5FD690";   // v0.10.20: Settings > Debug > Noclip: a character's place, the active camera block's word and its place, the world-to-screen matrix

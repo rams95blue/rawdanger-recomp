@@ -51,6 +51,7 @@ struct Config {
     int menu_skin = -1;        // rawdanger-recomp: the F1 menu's look: 0 hazard (yellow on black), 1 Japanese (blue on white, the
                                // launcher's Japanese skin); -1 = from the game's language (PS2_LANGUAGE / PS2_MENU_SKIN)
     int reverb = 1;            // rawdanger-recomp: the sound chip's reverb (0 off)
+    int ai_voices = 1;         // rawdanger-recomp v0.10.28: the voice pack's AI voices (keys.ini ai_voices; the launcher reads it at a build)
     int key_prompts = 1;       // rawdanger-recomp: the game's texts show the keys instead of the PlayStation symbols (0: the symbols)
     int black_bars = 100;      // rawdanger-recomp: the cutscenes' black bars, opacity in % (0: left out, the picture fills the screen)
     int sharpen = 0;           // rawdanger-recomp: contrast-adaptive sharpening of the picture: 0 off (the picture is crisp by itself since the copy fix), 1 low, 2 medium, 3 high
@@ -101,6 +102,7 @@ std::string with_master_volume(const std::string &file_text, int percent);
 std::string with_integer_scale(const std::string &file_text, int on);
 std::string with_menu_skin(const std::string &file_text, int skin);
 std::string with_reverb(const std::string &file_text, int on);
+std::string with_ai_voices(const std::string &file_text, int on);   // the 'ai_voices' line (on / off)
 std::string with_key_prompts(const std::string &file_text, int on);
 std::string with_black_bars(const std::string &file_text, int percent);
 std::string with_sharpen(const std::string &file_text, int level);

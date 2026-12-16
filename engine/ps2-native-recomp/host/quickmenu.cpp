@@ -118,12 +118,12 @@ constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F3", "F4", "", ""};
 // Settings: one page, six tabs (the Game and Debug tabs list rows the window fills: the game's own options, the test switches)
 constexpr const char *kTabNames[Menu::kTabs] = {"DISPLAY", "PICTURE", "SOUND", "CONTROLS", "GAME", "DEBUG"};
 constexpr int kAchievementRows = 7;   // rawdanger-recomp: achievements lines shown at a time (bigger panel)
-constexpr Command kDisplay[] = {Command::scale, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::popup_size, Command::back};
-constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "F11", "", "", "", "", "", "", "Esc"};
+constexpr Command kDisplay[] = {Command::scale, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::popup_size, Command::back};
+constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "", "F11", "", "", "", "", "", "", "Esc"};
 constexpr Command kPicture[] = {Command::field_of_view, Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::wet_look, Command::black_bars, Command::lens_rain, Command::back};
 constexpr const char *kPictureKeys[] = {"", "F2", "", "", "", "", "", "", "", "", "", "Esc"};
-constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::subtitles, Command::back};
-constexpr const char *kSoundKeys[] = {"", "", "", "Esc"};
+constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::subtitles, Command::ai_voices, Command::back};
+constexpr const char *kSoundKeys[] = {"", "", "", "", "Esc"};
 constexpr Command kControls[] = {Command::change_keys, Command::keys_on_screen, Command::mouse_look, Command::camera_orbit, Command::free_camera, Command::head_follow, Command::anim_layers, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::key_prompts, Command::back};
 constexpr const char *kControlsKeys[] = {"", "F10", "", "", "", "", "", "", "", "", "", "Esc"};
 struct TabList { const Command *commands; const char *const *keys; int n; };
@@ -421,6 +421,9 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     }
     case Command::black_bars: return "Cutscene black bars:  < " + (v.black_bars <= 0 ? std::string("removed") : std::to_string(v.black_bars) + " % opaque") + " >";
     case Command::reverb: return std::string("Reverb (rooms, tunnels):  < ") + (v.reverb ? "on" : "off") + " >";
+    case Command::ai_voices:
+        if (v.ai_voices < 0) return "AI voices: no voice pack (the launcher gets it when it builds the Enhanced Edition)";
+        return std::string("AI voices (lines the game leaves silent):  < ") + (v.ai_voices ? "on" : "off") + " >";
     case Command::subtitles:
         if (v.subtitles < 0) return "Subtitles: English (the Japanese ones are made with the Enhanced Edition)";
         return std::string("Subtitles:  < ") + (v.subtitles ? "Japanese" : "English") + " >";
@@ -493,6 +496,10 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
                    (v.language_now == "English" ? "  (Japanese: add the JP disc in the launcher)" : v.language_now == "Japanese" ? "  (English: add the US disc in the launcher)" : "");
         return quit_armed ? "Restart in " + v.language_other + "?  Save in the game first.  Enter / Cross again"
                           : "Language: " + v.language_now + "  > play in " + v.language_other + " (restarts, saves carried over)";
+    case Command::overscan: {   // (upstream: the CRT margins trimmed so the picture fills the window)
+        static const char *const kCrop[] = {"off", "3%", "5%", "7%", "10%"};
+        return std::string("Overscan crop:  < ") + kCrop[v.overscan >= 0 && v.overscan <= 4 ? v.overscan : 0] + " >";
+    }
     default: return "";
     }
 }
@@ -673,8 +680,8 @@ Command Menu::side() const {
     if (page_ != Page::graphics || tab_ >= kGameTab) return Command::none;
     const Command c = kTabLists[tab_].commands[selected_];
     return c == Command::look || c == Command::scale || c == Command::graphics_api || c == Command::frame_generation || c == Command::fps_limit || c == Command::sharp_2d || c == Command::fullscreen || c == Command::widescreen || c == Command::pause_unfocused || c == Command::menu_game_runs ||
-                   c == Command::master_volume || c == Command::integer_scale || c == Command::lens_rain || c == Command::antialias || c == Command::menu_skin ||
-                   c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
+                   c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::antialias || c == Command::menu_skin ||
+                   c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
                    c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view
                ? c : Command::none;
 }
@@ -1033,7 +1040,7 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
         const bool unusable = (commands[i] == Command::widescreen && values.widescreen < 0) || (commands[i] == Command::language && values.language_other.empty()) ||
                               (commands[i] == Command::game_blur && values.game_blur < 0) || (commands[i] == Command::key_prompts && values.key_prompts < 0) ||
                               (commands[i] == Command::mouse_look && values.mouse_look < 0) || (commands[i] == Command::camera_orbit && values.camera_orbit < 0) ||
-                              (commands[i] == Command::free_camera && values.free_camera < 0) || (commands[i] == Command::subtitles && values.subtitles < 0) || (commands[i] == Command::head_follow && values.head_follow < 0) || (commands[i] == Command::anim_layers && values.anim_layers < 0);
+                              (commands[i] == Command::free_camera && values.free_camera < 0) || (commands[i] == Command::subtitles && values.subtitles < 0) || (commands[i] == Command::ai_voices && values.ai_voices < 0) || (commands[i] == Command::head_follow && values.head_follow < 0) || (commands[i] == Command::anim_layers && values.anim_layers < 0);
         c.text((pad + bar_pad) * s, y + 3 * s, s, lines[i], lit ? (quit ? kText : kBarText) : unusable ? kDim : kText);
         const std::string key = keys[i];
         c.text(out.width - (pad + bar_pad) * s - static_cast<int>(key.size()) * 6 * s + s, y + 3 * s, s, key, lit ? (quit ? kText : kBarDim) : kDim);

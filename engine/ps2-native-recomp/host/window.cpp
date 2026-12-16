@@ -104,9 +104,10 @@ SDL_Renderer *g_renderer = nullptr;
 SDL_Texture *g_texture = nullptr;
 SDL_AudioDeviceID g_audio = 0;
 ps2sound::SoundPipe *g_pipe = nullptr;  // the game's sound: pushed by the emulation thread, played (and stretched) by the device thread, host/stretch.hpp
-// the keyboard drives the first controller port along with the first game controller, a second one is player 2
-SDL_GameController *g_pads[2] = {};
-// PS2_PAD_LOG=1 prints every change of what the two controller ports send to the game, and every rumble request
+// the keyboard drives the first controller port along with the first game controller, a second one is player 2; with
+// PS2_MULTITAP=1 the first four controllers fill the first port's four multitap slots
+SDL_GameController *g_pads[4] = {};
+// PS2_PAD_LOG=1 prints every change of what the controller ports send to the game, and every rumble request
 bool g_pad_log = false;
 std::uint32_t g_tex_w = 0, g_tex_h = 0;
 std::uint64_t g_last = 0;
@@ -267,7 +268,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.26: soft regions (a bust's sides, long hair)
                       kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
                       // v0.10.27: the dub of unvoiced lines
-                      kTextVoiceRow = static_cast<std::size_t>(-30), kTextVoiceLogRow = static_cast<std::size_t>(-31);
+                      kTextVoiceRow = static_cast<std::size_t>(-30), kTextVoiceLogRow = static_cast<std::size_t>(-31),
+                      // v0.10.28: upstream's skip of unchanged pictures
+                      kPresentSkipRow = static_cast<std::size_t>(-32);
 // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
 // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
 // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
@@ -553,6 +556,12 @@ std::uint32_t video_bits() {
     return (g_blank_picture ? 128u : 0u) | static_cast<std::uint32_t>(g_look) | (g_keys.integer_scale ? 8u : 0u) | (g_keys.smaa >= 1 && g_keys.smaa <= 5 ? 16u : 0u) | (static_cast<std::uint32_t>(std::clamp(g_keys.sharpen, 0, 3)) << 5);
 }
 bool g_look_forced = false;
+constexpr int kOverscanCount = 5;  // 0=off, 1=3%, 2=5%, 3=7%, 4=10%
+int g_overscan = 0;
+
+void apply_video_options() {   // rawdanger-recomp: our bits (video_bits) and upstream's overscan crop in bits 8-10
+    ps2::set_video_options(video_bits() | (static_cast<std::uint32_t>(g_overscan) << 8));
+}
 
 // v0.10.13: the inner resolution of a scale choice (auto: at least as tall as the screen), and supersampling's: twice the screen's
 // height, at most what the graphics hold (8x; Direct3D 12 less, gpu.cpp says so and holds it)
@@ -629,8 +638,8 @@ quickmenu::Picture g_menu_picture;
 SDL_Texture *g_menu_texture = nullptr;  // the panel for the SDL renderer (PS2_SDL_RENDERER=1)
 int g_menu_texture_w = 0, g_menu_texture_h = 0;
 Uint32 g_menu_opened_ticks = 0;
-bool g_block_input[2] = {};
-int g_stick_step[2] = {};  // the left stick moving the highlight: -1 up, 1 down, 0 near the middle
+bool g_block_input[4] = {};
+int g_stick_step[4] = {};  // the left stick moving the highlight: -1 up, 1 down, 0 near the middle
 // The inner resolution (PS2_SCALE): the one of this run, and the one keys.ini holds for the next start (the menu changes that one).
 int g_scale_now = 1, g_scale_next = 1;
 bool g_scale_locked = false;  // PS2_SCALE was set before the start: keys.ini does not count
@@ -813,9 +822,9 @@ void stick(SDL_GameController *pad, SDL_GameControllerAxis ax, SDL_GameControlle
 }
 
 void rumble(int port) {
-    static double last_strong[2] = {};
-    static bool last_weak[2] = {};
-    static Uint32 sent[2] = {};
+    static double last_strong[4] = {};
+    static bool last_weak[4] = {};
+    static Uint32 sent[4] = {};
     SDL_GameController *pad = g_pads[port];
     if (!pad) return;
     const std::uint16_t motors = ps2::pad_rumble(port);
@@ -847,23 +856,31 @@ const char *pad_kind(SDL_GameController *pad) {
 
 const char *or_unknown(const char *name) { return name ? name : "a controller"; }
 
-// a new controller takes the first free port, the second one plugs in player 2
+// a new controller takes the first free port, the second one plugs in player 2; with a multitap there are four
 void open_pad(int device) {
+    // The pad test (host/pad_test.cpp) plugs virtual controllers in and expects them in the first ports: with PS2_PAD_NO_HARDWARE=1
+    // a real controller that is plugged in stays out, so it cannot take a port from the test's own pads.
+    static const bool no_hardware = [] {
+        const std::string value = ps2::os::env("PS2_PAD_NO_HARDWARE");
+        return !value.empty() && value != "0";
+    }();
+    if (no_hardware && !SDL_JoystickIsVirtual(device)) return;
     const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device);
     for (SDL_GameController *pad : g_pads)
         if (pad && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) == id) return;
-    for (int port = 0; port < 2; ++port)
+    for (int port = 0; port < ps2::pad_count(); ++port)
         if (!g_pads[port]) {
             g_pads[port] = SDL_GameControllerOpen(device);
             if (g_pads[port]) std::fprintf(stderr, "[pad] %s (%s) in port %d\n", or_unknown(SDL_GameControllerName(g_pads[port])), pad_kind(g_pads[port]), port + 1);
             else std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", device, SDL_GetError());
             return;
         }
-    std::fprintf(stderr, "[pad] %s is not used: both ports have a controller\n", or_unknown(SDL_GameControllerNameForIndex(device)));
+    std::fprintf(stderr, "[pad] %s is not used: %s have a controller\n", or_unknown(SDL_GameControllerNameForIndex(device)),
+                 ps2::pad_count() == 4 ? "the four ports" : "both ports");
 }
 
 void close_pad(SDL_JoystickID id) {
-    for (int port = 0; port < 2; ++port) {
+    for (int port = 0; port < ps2::pad_count(); ++port) {
         SDL_GameController *&pad = g_pads[port];
         if (!pad || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) != id) continue;
         std::fprintf(stderr, "[pad] %s unplugged from port %d\n", or_unknown(SDL_GameControllerName(pad)), port + 1);
@@ -1113,7 +1130,7 @@ void load_keys() {
     lens_rain::set_level(g_keys.lens_rain);
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
-    ps2::set_video_options(video_bits());
+    apply_video_options();
     remember_keys_time();
     std::fprintf(stderr, "[keys] %s: %s%zu problem%s; mouse stick %s\n", g_keys_path.c_str(), have ? "read, " : "defaults, ", problems.size(),
                  problems.size() == 1 ? "" : "s", g_keys.mouse_stick == 0 ? "off" : g_keys.mouse_stick == 1 ? "left" : "right");
@@ -1574,7 +1591,7 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
 }
 
 void poll_port(int port) {
-    static bool plugged[2] = {};
+    static bool plugged[4] = {};
     SDL_GameController *pad = g_pads[port];
     if (port > 0 && plugged[port] != (pad != nullptr)) {
         plugged[port] = pad != nullptr;
@@ -1590,8 +1607,8 @@ void poll_port(int port) {
         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
         // already have reached the game: the way is Select first.) A Select of the keyboard (Tab) is not held back.
-        static Uint32 select_since[2] = {}, select_tap_until[2] = {};
-        static bool select_combo[2] = {};
+        static Uint32 select_since[4] = {}, select_tap_until[4] = {};
+        static bool select_combo[4] = {};
         const bool sel = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK), st = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START);
         const Uint32 now = SDL_GetTicks();
         bool select_to_game = false;
@@ -1646,7 +1663,7 @@ void poll_port(int port) {
     } else {
         rumble(port);  // while the game waits its rumble is not sent again, so it stops after 200 ms
     }
-    static std::uint64_t last[2] = {~0ull, ~0ull};
+    static std::uint64_t last[4] = {~0ull, ~0ull, ~0ull, ~0ull};
     const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
                                 (static_cast<std::uint64_t>(ly) << 40) | (static_cast<std::uint64_t>(l2) << 48) | (static_cast<std::uint64_t>(r2) << 56);
     if (state == last[port]) return;
@@ -1706,7 +1723,7 @@ void cycle_look(int step = 1) {
     // the upscale filter (raw pixels, soft, sharp, FSR 1); the anti-aliasing (bit 0: smooth edges) stays as it is
     g_look = ((g_look / 2 + step + 4) % 4) * 2 + (g_look & 1);
     g_keys.look = g_look;
-    ps2::set_video_options(video_bits());
+    apply_video_options();
     g_notice_text = std::string("Picture look (F2): ") + keymap::look_name(g_look);
     g_notice_until = SDL_GetTicks() + 4000;
     refresh_title();
@@ -1796,6 +1813,7 @@ void menu_paint(bool show_again) {
         v.sharp_now = g_sharp_now;
         v.sharp_next = g_sharp_next;
         v.sharp_locked = g_sharp_locked;
+        v.overscan = g_overscan;
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
         v.pause_unfocused = g_keys.pause_unfocused != 0;
         v.menu_game_runs = g_keys.menu_game_runs != 0;
@@ -1835,6 +1853,7 @@ void menu_paint(bool show_again) {
         }
         if (const int blur = blur_section(); blur >= 0) v.game_blur = post_filter_on() ? 1 : 0;
         v.reverb = ps2::reverb();
+        v.ai_voices = text_voice::available() ? g_keys.ai_voices : -1;
         v.subtitles = ps2::subtitles_available() && subtitles_jp::loaded() ? g_keys.subtitles_jp : -1;
         v.key_prompts = std::getenv("PS2_PROMPT_FONT_KEY") ? g_keys.key_prompts : -1;
         v.black_bars = g_keys.black_bars;
@@ -1934,6 +1953,12 @@ void menu_paint(bool show_again) {
                     debug_row(kSoftRow, "Soft regions (a bust's sides, long hair; with Body language)", kSoftModes[std::clamp(ps2::soft_mode(), 0, 3)]);
                     debug_row(kSoftMarkRow, "Soft regions: give the nearest character's model a bust (again: take it away)", "now");
                     debug_row(kSoftLogRow, "Soft regions: each model, region and swing in the log", ps2::soft_log() ? "<  on  >" : "<  off >");
+                    {
+                        unsigned long long shown = 0, skipped = 0;
+                        ps2::present_skip_counts(shown, skipped);
+                        debug_row(kPresentSkipRow, "Skip pictures the game did not change (" + std::to_string(skipped) + " skipped, " + std::to_string(shown) + " shown)",
+                                  ps2::present_skip() ? "<  on  >" : "<  off >");
+                    }
                 }
 #ifdef PS2_GPU
                 if (g_gpu_present) debug_row(kBenchRow, "GPU: measure one frame's work (by kind and per draw, into the log)", "measure");
@@ -2072,7 +2097,7 @@ void close_menu(const char *why) {
     if (g_menu.native()) quickmenu::set_skin(g_skin_chosen);   // the game's look was borrowed for this page only
     if (!g_menu.is_open()) return;
     g_menu.close();
-    g_block_input[0] = g_block_input[1] = true;
+    for (bool &blocked : g_block_input) blocked = true;
     menu_paint();  // takes the panel away (shown at once, before the game's next picture)
     SDL_ShowCursor(SDL_DISABLE);
     apply_mouse_mode();
@@ -2835,7 +2860,7 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.look = g_look;
         g_keys.smaa = aa >= 2 ? aa - 1 : 0;
         if (g_keys.smaa >= 1 && g_keys.smaa <= 5) ps2::set_smaa_quality(g_keys.smaa == 5 ? 8u : static_cast<unsigned>(g_keys.smaa));
-        ps2::set_video_options(video_bits());
+        apply_video_options();
         if (!g_look_forced) rewrite_keys_file([](const std::string &t) { return keymap::with_look(t, g_look); }, "look");
         rewrite_keys_file([](const std::string &t) { return keymap::with_smaa(t, g_keys.smaa); }, "smaa");
         static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA", "supersampling"};
@@ -2958,7 +2983,7 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     case Command::sharpen: {
         g_keys.sharpen = (g_keys.sharpen + step + 4) % 4;
-        ps2::set_video_options(video_bits());
+        apply_video_options();
         rewrite_keys_file([](const std::string &t) { return keymap::with_sharpen(t, g_keys.sharpen); }, "sharpen");
         static const char *const kLevels[] = {"off", "low", "medium", "high"};
         set_notice(std::string("Sharpen: ") + kLevels[g_keys.sharpen]);
@@ -2985,6 +3010,13 @@ void menu_command(quickmenu::Command c, int step) {
         rewrite_keys_file([](const std::string &t) { return keymap::with_subtitles(t, g_keys.subtitles_jp); }, "subtitles");
         set_notice(g_keys.subtitles_jp ? "Subtitles: Japanese (from the next line)" : "Subtitles: English");
         break;
+    case Command::ai_voices:
+        if (!text_voice::available()) break;
+        g_keys.ai_voices = g_keys.ai_voices ? 0 : 1;
+        text_voice::set_on(g_keys.ai_voices != 0);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_ai_voices(t, g_keys.ai_voices); }, "AI voices");
+        set_notice(g_keys.ai_voices ? "AI voices: on (the silent English lines follow at the next Enhanced build)" : "AI voices: off (the silent English lines leave at the next Enhanced build)");
+        break;
     case Command::reverb:
         g_keys.reverb = ps2::reverb() ? 0 : 1;
         ps2::set_reverb(g_keys.reverb != 0);
@@ -3001,7 +3033,7 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     case Command::integer_scale:
         g_keys.integer_scale = g_keys.integer_scale ? 0 : 1;
-        ps2::set_video_options(video_bits());
+        apply_video_options();
         rewrite_keys_file([](const std::string &t) { return keymap::with_integer_scale(t, g_keys.integer_scale); }, "whole-number scaling");
         set_notice(std::string("Whole-number scaling: ") + (g_keys.integer_scale ? "on (every console row the same height)" : "off (fills the window)"));
         break;
@@ -3178,6 +3210,13 @@ void menu_command(quickmenu::Command c, int step) {
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kTextVoiceLogRow) {
             text_voice::set_log(!text_voice::log());
             g_recomp_note = text_voice::log() ? "Each unvoiced line's key in the log ([text-voice] en KEY: playing / no dub for it)" : "Unvoiced lines: nothing in the log";
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kPresentSkipRow) {
+            ps2::set_present_skip(!ps2::present_skip());
+            g_recomp_note = ps2::present_skip() ? "Unchanged pictures are not handed to the screen again (less work for the card in menus and pauses)"
+                                                : "Every picture is handed to the screen, changed or not (as before v0.10.28)";
+            std::fprintf(stderr, "[debug] skip unchanged pictures: %s\n", ps2::present_skip() ? "on" : "off");
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSoftRow) {
@@ -3363,6 +3402,14 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(std::string("Text and menus: ") + keymap::sharp_2d_word(g_sharp_next));
         std::fprintf(stderr, "[menu] 2D art %s, now\n", keymap::sharp_2d_word(g_sharp_next));
         break;
+    case Command::overscan: {
+        static const char *const kCrop[] = {"off", "3%", "5%", "7%", "10%"};
+        g_overscan = (g_overscan + step + kOverscanCount) % kOverscanCount;
+        apply_video_options();
+        set_notice(std::string("Overscan crop: ") + kCrop[g_overscan]);
+        std::fprintf(stderr, "[menu] overscan crop: %s\n", kCrop[g_overscan]);
+        break;
+    }
     case Command::fullscreen: toggle_fullscreen(); break;
     case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
     case Command::key_edit: g_key_note.clear(); break;     // (the highlighted line waits for a key now)
@@ -3538,7 +3585,10 @@ bool menu_event(const SDL_Event &e) {
     case SDL_CONTROLLERAXISMOTION:
         if (e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
             // the left stick moves the highlight once per push
-            int &was = g_stick_step[g_pads[1] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[1])) == e.caxis.which ? 1 : 0];
+            int port = 0;
+            for (int p = 0; p < 4; ++p)
+                if (g_pads[p] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[p])) == e.caxis.which) port = p;
+            int &was = g_stick_step[port];
             const int now = e.caxis.value < -20000 ? -1 : e.caxis.value > 20000 ? 1 : (std::abs(e.caxis.value) < 8000 ? 0 : was);
             if (now && now != was) move(now);
             was = now;
@@ -3691,7 +3741,7 @@ void poll() {
     if (in_skipped_scene()) skipped_until = SDL_GetTicks() + 1000;
     if (const bool blank = static_cast<Sint32>(skipped_until - SDL_GetTicks()) > 0; blank != g_blank_picture) {
         g_blank_picture = blank;
-        ps2::set_video_options(video_bits());
+        apply_video_options();
     }
     SDL_Event e;
     while (timed_poll_event(e)) {
@@ -3795,8 +3845,7 @@ void poll() {
     }
     window_stage("reading the controllers");
     const auto after_events = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
-    poll_port(0);
-    poll_port(1);
+    for (int port = 0; port < ps2::pad_count(); ++port) poll_port(port);
     show_notice();
     {
         const bool want = !g_menu.is_open() && g_note_text.empty() && (native_scene() || native_pause());
@@ -4035,7 +4084,7 @@ void pace() {
         const double started = audio_seconds();
         const double frequency = static_cast<double>(SDL_GetPerformanceFrequency());
         const double steer = std::clamp((g_pipe->queued_ms() - kSteerMs) / kSteerMs * 0.02, -0.01, 0.01);
-        const auto period = static_cast<std::uint64_t>(frequency / (ps2::g_options.pal ? 50.0 : 60.0) * (1.0 + steer));
+        const auto period = static_cast<std::uint64_t>(frequency / (ps2::g_options.pal ? 50.0 : 60000.0 / 1001.0) * (1.0 + steer));
         const std::uint64_t now = SDL_GetPerformanceCounter();
         // more than two frames behind (a load, a hold): start counting again from now rather than rushing to catch up
         if (g_last && now < g_last + 2 * period) {
@@ -4070,7 +4119,7 @@ void pace() {
         return;
     }
     const std::uint64_t frequency = SDL_GetPerformanceFrequency();
-    const std::uint64_t period = frequency / (ps2::g_options.pal ? 50 : 60);
+    const std::uint64_t period = ps2::g_options.pal ? frequency / 50 : frequency * 1001 / 60000;  // NTSC fields are 59.94 a second (system.cpp, frame_cycles)
     const std::uint64_t now = SDL_GetPerformanceCounter();
     if (g_last && now - g_last < period) {
         SDL_Delay(static_cast<Uint32>((period - (now - g_last)) * 1000 / frequency));
@@ -4134,6 +4183,11 @@ void show_speed() {
     static std::uint64_t start = 0, frames = 0;
     static double cpu_start = 0.0, gpu_start = 0.0;
     const std::uint64_t now = SDL_GetPerformanceCounter();
+    const int cur_scale = static_cast<int>(ps2::video_scale());
+    if (cur_scale != g_scale_now) {
+        g_scale_now = g_scale_next = g_keys.scale = cur_scale;
+        rewrite_keys_file([cur_scale](const std::string &t) { return keymap::with_scale(t, cur_scale); }, "resolution");
+    }
     if (!start) {
         start = now;
         cpu_start = process_cpu_seconds();
@@ -4247,7 +4301,10 @@ struct WaitLog {
         frames = 0;
     }
 };
-WaitLog g_waits;
+WaitLog &waits() {  // made on first use, not when the program loads, so switches.txt can set PS2_PRESENT_LOG
+    static WaitLog log;
+    return log;
+}
 
 // PS2_FRAME_LOG=<file>: one line per emulated frame, to find what happens when a scene suddenly gets slow (docs/speed.md, the arena).
 // Columns: frame number, milliseconds since the previous frame, CPU milliseconds all the threads used meanwhile, milliseconds the emulation
@@ -4278,14 +4335,17 @@ struct FrameLog {
         if (ps2::frames_run() % 60 == 0) std::fflush(file);
     }
 };
-FrameLog g_frame_log;
+FrameLog &frame_log() {  // made on first use, so switches.txt can set PS2_FRAME_LOG
+    static FrameLog log;
+    return log;
+}
 
 void on_vblank() {
     show_speed();
     poll();
     present();
     pace();
-    if (g_frame_log.file) g_frame_log.frame(0.0, 0.0, queued_ms());
+    if (frame_log().file) frame_log().frame(0.0, 0.0, queued_ms());
     if (g_menu.is_open() && g_menu_hold.load()) {  // the quick menu: this thread is the window's too, so it answers the window while the game waits
         const double since = audio_seconds();
         while (g_menu.is_open() && g_menu_hold.load()) {
@@ -4373,7 +4433,10 @@ struct PushLog {
         path.clear();
     }
 };
-PushLog g_pushlog;
+PushLog &pushlog() {  // made on first use, so switches.txt can set PS2_AUDIO_PUSHLOG
+    static PushLog log;
+    return log;
+}
 
 struct Tone {
     int hz, ms;
@@ -4420,7 +4483,7 @@ void mix_beep(std::int16_t *samples, std::size_t frames) {
 // The sound chip's batches of 32 frames arrive here on the emulation thread.
 void queue_audio(const std::int16_t *samples, std::size_t frames) {
     const double now = audio_seconds();
-    g_pushlog.add(0, static_cast<int>(frames), now);
+    pushlog().add(0, static_cast<int>(frames), now);
     g_pipe->push(samples, frames, now);
 }
 
@@ -4462,7 +4525,7 @@ void write_audio_dumps() {
 void note_audio() {
     static std::uint64_t seen = 0, last_report = 0;
     write_audio_dumps();
-    g_pushlog.add(1, 0, audio_seconds());
+    pushlog().add(1, 0, audio_seconds());
     const std::uint64_t dry = g_pipe->stats().dry;
     const std::uint64_t now = SDL_GetPerformanceCounter();
     if (dry > seen && (!last_report || now - last_report > 5 * SDL_GetPerformanceFrequency())) {
@@ -4495,7 +4558,7 @@ void finish_audio() {
                          static_cast<double>(s.at_cap) / 48000.0, g_pipe->config().max_ratio);
         else
             std::fprintf(stderr, "[audio] stretching is off (PS2_AUDIO_STRETCH=0)\n");
-        g_pushlog.write();
+        pushlog().write();
         g_dump.close();
         g_heard.close();
     }
@@ -4520,6 +4583,25 @@ void fit_window_to_shape() {
         SDL_SetWindowSize(g_window, want, h);
         SDL_SetWindowPosition(g_window, x - (want - w) / 2, y);
     }
+}
+
+// Between open_window and run_window the runner loads what earlier runs compiled (the live vector programs and translated code windows,
+// main.cpp). That can take long: on one player's PC a single library of the cache took 11 s to load (a virus scanner most likely) and the
+// window took no message for about a minute. Windows marks such a window "not responding" after 5 s and ends the program when it is clicked
+// (exit code CFFFFFFF, no crash line in the log). So the work runs on a helper thread (with the emulation's big stack)
+// while this thread lets SDL take the window's messages. SDL_PumpEvents only queues the events: a close request waits in the queue for
+// run_window, which handles it as usual.
+void while_window_answers(const std::function<void()> &work) {
+    std::atomic<bool> finished{false};
+    ps2::host::BigStackThread helper([&] {
+        work();
+        finished.store(true);
+    });
+    while (!finished.load()) {
+        SDL_PumpEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    helper.join();
 }
 
 bool open_window(bool fullscreen) {
@@ -4789,7 +4871,18 @@ int run_window(const std::function<int()> &emulate) {
         subtitles_jp::load(f);   // (it says what it read, or why not)
     }
     text_voice::init();   // v0.10.27: the dub of unvoiced lines (PS2_DUB_TEXT)
+    if (text_voice::available()) text_voice::set_on(g_keys.ai_voices != 0);   // v0.10.28: Settings > Sound > AI voices (keys.ini ai_voices)
+#ifdef _WIN32
+    // The graphics start compiles the shaders: about 4 s with DXC on the test laptop (7 s without an answer from the window), 37 s with FXC
+    // on a weak PC (Tekken 5's log). Windows marks a window "not responding" after 5 s, so it runs as the cache loading does
+    // (while_window_answers). The live resolution switch, the same kind of work, gets the same through while_busy (system.hpp). wgpu's
+    // device, queue and pipelines may be made on any thread; the surface is made and set up below (attach_gpu), on this thread as before.
+    // Only on Windows: the other systems keep their path as it was.
+    while_window_answers([] { ps2::init_graphics(); });
+    ps2::g_options.while_busy = while_window_answers;
+#else
     ps2::init_graphics();
+#endif
     g_gpu_present = attach_gpu();
     std::fprintf(stderr, "[window] %s\n", g_gpu_present ? "presenting through WebGPU" : "presenting through SDL");
     if (!g_gpu_present && !create_renderer()) return 1;
@@ -4823,12 +4916,12 @@ int run_window(const std::function<int()> &emulate) {
             last = now;
             last_cpu = cpu;
         }
-        if (g_frame_log.file)
-            g_frame_log.frame(std::chrono::duration<double, std::milli>(t1 - t0).count(), WaitLog::ms(t1), queued_ms());
-        if (g_waits.on) {
-            g_waits.post += std::chrono::duration<double, std::milli>(t1 - t0).count();
-            g_waits.sound += WaitLog::ms(t1);
-            g_waits.emulation_frame();
+        if (frame_log().file)
+            frame_log().frame(std::chrono::duration<double, std::milli>(t1 - t0).count(), WaitLog::ms(t1), queued_ms());
+        if (waits().on) {
+            waits().post += std::chrono::duration<double, std::milli>(t1 - t0).count();
+            waits().sound += WaitLog::ms(t1);
+            waits().emulation_frame();
         }
     };
     ps2::start_render_thread();
@@ -4874,7 +4967,7 @@ int run_window(const std::function<int()> &emulate) {
             poll();
         }
         window_stage("drawing the pictures of the emulation (render_pending)");
-        if (!g_waits.on) {
+        if (!waits().on) {
             const bool pacing = ps2::paced_presents();
             const bool idle = ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, show_speed, pacing ? 2.0 : 8.0) == ps2::Rendered::idle;
             const int wait_ms = paced_present();
@@ -4892,8 +4985,8 @@ int run_window(const std::function<int()> &emulate) {
             window_stage("waiting for the emulation to post work (wait_render_work)");
             ps2::wait_render_work(4);
         }
-        g_waits.working.store(g_waits.working.load() + std::chrono::duration<double, std::milli>(t1 - t0).count());
-        if (idle) g_waits.idle.store(g_waits.idle.load() + WaitLog::ms(t1));
+        waits().working.store(waits().working.load() + std::chrono::duration<double, std::milli>(t1 - t0).count());
+        if (idle) waits().idle.store(waits().idle.load() + WaitLog::ms(t1));
     }
     emulation.join();
     ps2::flush_memory_card();

@@ -51,12 +51,6 @@ fn vs(@builtin(vertex_index) i: u32) -> VertexOut {
     return o;
 }
 
-fn texel(base: u32, x: i32, y: i32) -> vec4<f32> {
-    let cx = u32(clamp(x, 0, i32(blit.width) - 1));
-    let cy = u32(clamp(y, 0, i32(blit.height) - 1));
-    return unpack4x8unorm(pixels[base + cy * blit.width + cx]);
-}
-
 // Three ways to enlarge the picture to the window (bit 2 below). Sharp (the default of bit 1 = 0): every PS2 pixel stays a hard square and only
 // its border blends, the way an emulator shows it. Soft (bit 1): a plain smooth blend between neighbouring pixels everywhere,
 // which is closest to what a TV did to the picture. Sharp (bit 2): see sharp_scene.
@@ -76,8 +70,15 @@ fn sample(base: u32, uv: vec2<f32>) -> vec4<f32> {
     let f = p - origin;
     let x = i32(origin.x);
     let y = i32(origin.y);
-    let top = mix(texel(base, x, y), texel(base, x + 1, y), f.x);
-    let bottom = mix(texel(base, x, y + 1), texel(base, x + 1, y + 1), f.x);
+    // Precompute the two clamped columns and two clamped row bases once instead of repeating them per tap.
+    let max_x = i32(blit.width) - 1;
+    let max_y = i32(blit.height) - 1;
+    let x0 = u32(clamp(x, 0, max_x));
+    let x1 = u32(clamp(x + 1, 0, max_x));
+    let r0 = base + u32(clamp(y, 0, max_y)) * blit.width;
+    let r1 = base + u32(clamp(y + 1, 0, max_y)) * blit.width;
+    let top = mix(unpack4x8unorm(pixels[r0 + x0]), unpack4x8unorm(pixels[r0 + x1]), f.x);
+    let bottom = mix(unpack4x8unorm(pixels[r1 + x0]), unpack4x8unorm(pixels[r1 + x1]), f.x);
     return mix(top, bottom, f.y);
 }
 
@@ -115,29 +116,64 @@ fn row4(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>, w: vec4<f32>) ->
 // (the amount follows how much room there is to the nearest of 0 and 1), not from any source code.
 // The 4x4 source pixels around the position are read once (16 reads; the soft look reads 4) into named variables (an array that is
 // indexed while running was slower on the Intel chip), and the cubic and the four neighbour blends are all taken from them.
-fn sharp_scene(uv: vec2<f32>) -> vec3<f32> {
+// With `edges` the edge smoothing follows (edge_aa), and the five source pixels its test reads, which always lie in this 4x4 block,
+// are taken from these reads: the same values, without reading them again.
+fn sharp_scene(uv: vec2<f32>, edges: bool) -> vec3<f32> {
     let size = vec2<f32>(f32(blit.width), f32(blit.height));
     let p = uv * size - 0.5;
     let origin = floor(p);
     let f = p - origin;
     let x = i32(origin.x);
     let y = i32(origin.y);
-    let t00 = scene_texel(x + -1, y + -1);
-    let t01 = scene_texel(x + 0, y + -1);
-    let t02 = scene_texel(x + 1, y + -1);
-    let t03 = scene_texel(x + 2, y + -1);
-    let t10 = scene_texel(x + -1, y + 0);
-    let t11 = scene_texel(x + 0, y + 0);
-    let t12 = scene_texel(x + 1, y + 0);
-    let t13 = scene_texel(x + 2, y + 0);
-    let t20 = scene_texel(x + -1, y + 1);
-    let t21 = scene_texel(x + 0, y + 1);
-    let t22 = scene_texel(x + 1, y + 1);
-    let t23 = scene_texel(x + 2, y + 1);
-    let t30 = scene_texel(x + -1, y + 2);
-    let t31 = scene_texel(x + 0, y + 2);
-    let t32 = scene_texel(x + 1, y + 2);
-    let t33 = scene_texel(x + 2, y + 2);
+    // Precompute the 4 clamped X indices and 4 clamped Y row bases once instead of 16 times, and hoist the
+    // interlace blend branch out of the 16 reads so non-interlaced frames skip 16 uniform branches and
+    // interlaced frames coalesce reads per field buffer.
+    let max_x = i32(blit.width) - 1;
+    let max_y = i32(blit.height) - 1;
+    let x0 = u32(clamp(x - 1, 0, max_x));
+    let x1 = u32(clamp(x, 0, max_x));
+    let x2 = u32(clamp(x + 1, 0, max_x));
+    let x3 = u32(clamp(x + 2, 0, max_x));
+    let y0 = u32(clamp(y - 1, 0, max_y)) * blit.width;
+    let y1 = u32(clamp(y, 0, max_y)) * blit.width;
+    let y2 = u32(clamp(y + 1, 0, max_y)) * blit.width;
+    let y3 = u32(clamp(y + 2, 0, max_y)) * blit.width;
+    let cur = blit.current;
+    var t00 = unpack4x8unorm(pixels[cur + y0 + x0]).rgb;
+    var t01 = unpack4x8unorm(pixels[cur + y0 + x1]).rgb;
+    var t02 = unpack4x8unorm(pixels[cur + y0 + x2]).rgb;
+    var t03 = unpack4x8unorm(pixels[cur + y0 + x3]).rgb;
+    var t10 = unpack4x8unorm(pixels[cur + y1 + x0]).rgb;
+    var t11 = unpack4x8unorm(pixels[cur + y1 + x1]).rgb;
+    var t12 = unpack4x8unorm(pixels[cur + y1 + x2]).rgb;
+    var t13 = unpack4x8unorm(pixels[cur + y1 + x3]).rgb;
+    var t20 = unpack4x8unorm(pixels[cur + y2 + x0]).rgb;
+    var t21 = unpack4x8unorm(pixels[cur + y2 + x1]).rgb;
+    var t22 = unpack4x8unorm(pixels[cur + y2 + x2]).rgb;
+    var t23 = unpack4x8unorm(pixels[cur + y2 + x3]).rgb;
+    var t30 = unpack4x8unorm(pixels[cur + y3 + x0]).rgb;
+    var t31 = unpack4x8unorm(pixels[cur + y3 + x1]).rgb;
+    var t32 = unpack4x8unorm(pixels[cur + y3 + x2]).rgb;
+    var t33 = unpack4x8unorm(pixels[cur + y3 + x3]).rgb;
+    if (blit.blend != 0u) {
+        let prev = blit.previous;
+        t00 = (t00 + unpack4x8unorm(pixels[prev + y0 + x0]).rgb) * 0.5;
+        t01 = (t01 + unpack4x8unorm(pixels[prev + y0 + x1]).rgb) * 0.5;
+        t02 = (t02 + unpack4x8unorm(pixels[prev + y0 + x2]).rgb) * 0.5;
+        t03 = (t03 + unpack4x8unorm(pixels[prev + y0 + x3]).rgb) * 0.5;
+        t10 = (t10 + unpack4x8unorm(pixels[prev + y1 + x0]).rgb) * 0.5;
+        t11 = (t11 + unpack4x8unorm(pixels[prev + y1 + x1]).rgb) * 0.5;
+        t12 = (t12 + unpack4x8unorm(pixels[prev + y1 + x2]).rgb) * 0.5;
+        t13 = (t13 + unpack4x8unorm(pixels[prev + y1 + x3]).rgb) * 0.5;
+        t20 = (t20 + unpack4x8unorm(pixels[prev + y2 + x0]).rgb) * 0.5;
+        t21 = (t21 + unpack4x8unorm(pixels[prev + y2 + x1]).rgb) * 0.5;
+        t22 = (t22 + unpack4x8unorm(pixels[prev + y2 + x2]).rgb) * 0.5;
+        t23 = (t23 + unpack4x8unorm(pixels[prev + y2 + x3]).rgb) * 0.5;
+        t30 = (t30 + unpack4x8unorm(pixels[prev + y3 + x0]).rgb) * 0.5;
+        t31 = (t31 + unpack4x8unorm(pixels[prev + y3 + x1]).rgb) * 0.5;
+        t32 = (t32 + unpack4x8unorm(pixels[prev + y3 + x2]).rgb) * 0.5;
+        t33 = (t33 + unpack4x8unorm(pixels[prev + y3 + x3]).rgb) * 0.5;
+    }
     // one screen pixel in source pixels (at most one source pixel, so the neighbours stay inside the 4x4 block)
     let d = clamp(size / vec2<f32>(f32(blit.out_width), f32(blit.out_height)), vec2<f32>(0.0), vec2<f32>(0.99));
     let cx = catmull_rom(f.x);
@@ -149,38 +185,81 @@ fn sharp_scene(uv: vec2<f32>) -> vec3<f32> {
     let wyn = linear_weights(f.y - d.y);
     let wys = linear_weights(f.y + d.y);
     let c = row4(t00, t01, t02, t03, cx) * cy.x + row4(t10, t11, t12, t13, cx) * cy.y + row4(t20, t21, t22, t23, cx) * cy.z + row4(t30, t31, t32, t33, cx) * cy.w;
-    let n = row4(t00, t01, t02, t03, lx) * wyn.x + row4(t10, t11, t12, t13, lx) * wyn.y + row4(t20, t21, t22, t23, lx) * wyn.z + row4(t30, t31, t32, t33, lx) * wyn.w;
-    let s = row4(t00, t01, t02, t03, lx) * wys.x + row4(t10, t11, t12, t13, lx) * wys.y + row4(t20, t21, t22, t23, lx) * wys.z + row4(t30, t31, t32, t33, lx) * wys.w;
+    // Share the four horizontal linear blends between the north and south neighbours (identical arithmetic, half the row4s).
+    let r0_lx = row4(t00, t01, t02, t03, lx);
+    let r1_lx = row4(t10, t11, t12, t13, lx);
+    let r2_lx = row4(t20, t21, t22, t23, lx);
+    let r3_lx = row4(t30, t31, t32, t33, lx);
+    let n = r0_lx * wyn.x + r1_lx * wyn.y + r2_lx * wyn.z + r3_lx * wyn.w;
+    let s = r0_lx * wys.x + r1_lx * wys.y + r2_lx * wys.z + r3_lx * wys.w;
     let w = row4(t00, t01, t02, t03, wxm) * ly.x + row4(t10, t11, t12, t13, wxm) * ly.y + row4(t20, t21, t22, t23, wxm) * ly.z + row4(t30, t31, t32, t33, wxm) * ly.w;
     let e = row4(t00, t01, t02, t03, wxp) * ly.x + row4(t10, t11, t12, t13, wxp) * ly.y + row4(t20, t21, t22, t23, wxp) * ly.z + row4(t30, t31, t32, t33, wxp) * ly.w;
     let mn = min(min(min(n, s), min(w, e)), c);
     let mx = max(max(max(n, s), max(w, e)), c);
     let amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3<f32>(0.0001)), vec3<f32>(0.0), vec3<f32>(1.0)));
     let k = -amp * SHARPNESS;
-    return (c + (n + s + w + e) * k) / (1.0 + 4.0 * k);
+    let sharp = (c + (n + s + w + e) * k) / (1.0 + 4.0 * k);
+    if (!edges) { return sharp; }
+    // edge_aa's source pixel (the one uv falls in) is the block's (1, 1) or (2, 2) or a mix of the two per axis
+    let at = vec2<i32>(floor(uv * size));
+    let dx = at.x - x;
+    let dy = at.y - y;
+    if (dx < 0 || dx > 1 || dy < 0 || dy > 1) { return edge_aa(uv, sharp); }
+    let xl = dx == 1;
+    let yl = dy == 1;
+    // the corners of the 3x3 around it and its middle: block columns dx, dx + 1, dx + 2 and rows dy, dy + 1, dy + 2
+    let nw = luma(select(select(t00, t01, xl), select(t10, t11, xl), yl));
+    let ne = luma(select(select(t02, t03, xl), select(t12, t13, xl), yl));
+    let sw = luma(select(select(t20, t21, xl), select(t30, t31, xl), yl));
+    let se = luma(select(select(t22, t23, xl), select(t32, t33, xl), yl));
+    let m = luma(select(select(t11, t12, xl), select(t21, t22, xl), yl));
+    // (edge_tail reads the plain blend scene(uv) again: the same blend from the block's middle four gave a few window pixels one step
+    // apart, PS2_BLIT_CHECK, since the compiler rounds the position's arithmetic differently there)
+    return edge_tail(uv, sharp, nw, ne, sw, se, m);
 }
 
 fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.299, 0.587, 0.114)); }
-
-// The colour of one source pixel (no blending between pixels): the cheap read the edge test uses.
-fn scene_texel(x: i32, y: i32) -> vec3<f32> {
-    var c = texel(blit.current, x, y).rgb;
-    if (blit.blend != 0u) { c = (c + texel(blit.previous, x, y).rgb) * 0.5; }
-    return c;
-}
 
 fn edge_aa(uv: vec2<f32>, center: vec3<f32>) -> vec3<f32> {
     // Fast approximate edge AA, evaluated in image space. Flat regions return
     // unchanged, while edge direction controls subpixel reconstruction.
     // The edge test reads the five source pixels around this one (one read each, instead of a smooth
     // blend per neighbour): most of the picture is flat and stops here, so this is what the picture costs.
-    let texel_step = 1.0 / vec2<f32>(f32(blit.width), f32(blit.height));
     let c = vec2<i32>(floor(uv * vec2<f32>(f32(blit.width), f32(blit.height))));
-    let nw = luma(scene_texel(c.x - 1, c.y - 1));
-    let ne = luma(scene_texel(c.x + 1, c.y - 1));
-    let sw = luma(scene_texel(c.x - 1, c.y + 1));
-    let se = luma(scene_texel(c.x + 1, c.y + 1));
-    let m = luma(scene_texel(c.x, c.y));
+    // Precompute the 3 clamped columns and 3 clamped row bases once, and hoist blit.blend out of the 5 reads.
+    let max_x = i32(blit.width) - 1;
+    let max_y = i32(blit.height) - 1;
+    let xm = u32(clamp(c.x - 1, 0, max_x));
+    let x0 = u32(clamp(c.x, 0, max_x));
+    let xp = u32(clamp(c.x + 1, 0, max_x));
+    let ym = u32(clamp(c.y - 1, 0, max_y)) * blit.width;
+    let y0 = u32(clamp(c.y, 0, max_y)) * blit.width;
+    let yp = u32(clamp(c.y + 1, 0, max_y)) * blit.width;
+    let cur = blit.current;
+    var cnw = unpack4x8unorm(pixels[cur + ym + xm]).rgb;
+    var cne = unpack4x8unorm(pixels[cur + ym + xp]).rgb;
+    var csw = unpack4x8unorm(pixels[cur + yp + xm]).rgb;
+    var cse = unpack4x8unorm(pixels[cur + yp + xp]).rgb;
+    var cm = unpack4x8unorm(pixels[cur + y0 + x0]).rgb;
+    if (blit.blend != 0u) {
+        let prev = blit.previous;
+        cnw = (cnw + unpack4x8unorm(pixels[prev + ym + xm]).rgb) * 0.5;
+        cne = (cne + unpack4x8unorm(pixels[prev + ym + xp]).rgb) * 0.5;
+        csw = (csw + unpack4x8unorm(pixels[prev + yp + xm]).rgb) * 0.5;
+        cse = (cse + unpack4x8unorm(pixels[prev + yp + xp]).rgb) * 0.5;
+        cm = (cm + unpack4x8unorm(pixels[prev + y0 + x0]).rgb) * 0.5;
+    }
+    let nw = luma(cnw);
+    let ne = luma(cne);
+    let sw = luma(csw);
+    let se = luma(cse);
+    let m = luma(cm);
+    return edge_tail(uv, center, nw, ne, sw, se, m);
+}
+
+// The rest of edge_aa from the brightness of the five source pixels.
+fn edge_tail(uv: vec2<f32>, center: vec3<f32>, nw: f32, ne: f32, sw: f32, se: f32, m: f32) -> vec3<f32> {
+    let texel_step = 1.0 / vec2<f32>(f32(blit.width), f32(blit.height));
     let low = min(m, min(min(nw, ne), min(sw, se)));
     let high = max(m, max(max(nw, ne), max(sw, se)));
     if (high - low < max(0.0312, high * 0.125)) { return center; }
@@ -308,8 +387,27 @@ fn smooth_at(p: vec2<f32>) -> vec3<f32> {
     let f = p - origin;
     let x = i32(origin.x);
     let y = i32(origin.y);
-    let top = mix(scene_texel(x, y), scene_texel(x + 1, y), f.x);
-    let bottom = mix(scene_texel(x, y + 1), scene_texel(x + 1, y + 1), f.x);
+    // Precompute the two clamped columns and two clamped row bases once, and hoist blit.blend out of the 4 reads.
+    let max_x = i32(blit.width) - 1;
+    let max_y = i32(blit.height) - 1;
+    let x0 = u32(clamp(x, 0, max_x));
+    let x1 = u32(clamp(x + 1, 0, max_x));
+    let y0 = u32(clamp(y, 0, max_y)) * blit.width;
+    let y1 = u32(clamp(y + 1, 0, max_y)) * blit.width;
+    let cur = blit.current;
+    var s00 = unpack4x8unorm(pixels[cur + y0 + x0]).rgb;
+    var s01 = unpack4x8unorm(pixels[cur + y0 + x1]).rgb;
+    var s10 = unpack4x8unorm(pixels[cur + y1 + x0]).rgb;
+    var s11 = unpack4x8unorm(pixels[cur + y1 + x1]).rgb;
+    if (blit.blend != 0u) {
+        let prev = blit.previous;
+        s00 = (s00 + unpack4x8unorm(pixels[prev + y0 + x0]).rgb) * 0.5;
+        s01 = (s01 + unpack4x8unorm(pixels[prev + y0 + x1]).rgb) * 0.5;
+        s10 = (s10 + unpack4x8unorm(pixels[prev + y1 + x0]).rgb) * 0.5;
+        s11 = (s11 + unpack4x8unorm(pixels[prev + y1 + x1]).rgb) * 0.5;
+    }
+    let top = mix(s00, s01, f.x);
+    let bottom = mix(s10, s11, f.x);
     return mix(top, bottom, f.y);
 }
 
@@ -447,21 +545,31 @@ fn drops_over(uv: vec2<f32>, picture: vec3<f32>, on_ui: bool) -> vec3<f32> {
 @fragment
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     if ((blit.options & 128u) != 0u) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }   // rawdanger-recomp: a scene the player does not see
+    // Optional overscan crop (bits 8..10 of blit.options: 0=off, 1=3%, 2=5%, 3=7%, 4=10%)
+    // trims CRT overscan margins so the active picture fills the viewport edge-to-edge.
+    let crop_idx = (blit.options >> 8u) & 7u;
+    var crop = 0.0;
+    if (crop_idx == 1u) { crop = 0.03; }
+    else if (crop_idx == 2u) { crop = 0.05; }
+    else if (crop_idx == 3u) { crop = 0.07; }
+    else if (crop_idx == 4u) { crop = 0.10; }
+    let uv = in.uv * (1.0 - 2.0 * crop) + vec2<f32>(crop, crop);
     var c: vec3<f32>;
     if (blit.width > blit.out_width + blit.out_width / 16u || blit.height > blit.out_height + blit.out_height / 16u) {
-        c = reduced_scene(in.uv);
+        c = reduced_scene(uv);
     } else {
         if ((blit.options & 6u) == 6u) {
-            c = fsr_scene(in.uv);
+            c = fsr_scene(uv);
+            if ((blit.options & 1u) != 0u) { c = edge_aa(uv, c); }
         } else if ((blit.options & 4u) != 0u) {
-            c = sharp_scene(in.uv);
+            c = sharp_scene(uv, (blit.options & 1u) != 0u);   // (upstream: the edge smoothing inside the sharp path)
         } else {
-            c = scene(in.uv);
+            c = scene(uv);
+            if ((blit.options & 1u) != 0u) { c = edge_aa(uv, c); }
         }
-        if ((blit.options & 1u) != 0u) { c = edge_aa(in.uv, c); }
-        let sharpen_level = (blit.options >> 5u) & 3u;
-        if (sharpen_level != 0u) { c = sharpen(in.uv, c, sharpen_level); }
+        let sharpen_level = (blit.options >> 5u) & 3u;   // rawdanger-recomp: bits 5-6
+        if (sharpen_level != 0u) { c = sharpen(uv, c, sharpen_level); }
     }
-    if (lens.count > 0u || lens.mist > 0.01) { c = drops_over(in.uv, c, over_ui(in.uv)); }
+    if (lens.count > 0u || lens.mist > 0.01) { c = drops_over(uv, c, over_ui(uv)); }
     return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

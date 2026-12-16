@@ -27,11 +27,24 @@ namespace RawDangerLauncher
         // v0.10.25: the AI dub's picked lines (dub\final\*.wav next to RawDangerPC.exe, dub\README.md) are in the disc: a disc made
         // with other ones (or none) is made again. The stamp is "count total-bytes", as tools\rd_hybrid.py --dub writes it.
         public static string DubFolder() { return Path.Combine(Path.Combine(Settings.ExeDir, "dub"), "final"); }
-        public static string DubStamp()
+        // v0.10.28: the game's Settings > Sound > AI voices (keys.ini ai_voices, on unless "off"): off leaves the silent lines out of the
+        // next build, as when there is no voice pack
+        public static bool AiVoices(Settings s)
         {
             try
             {
-                if (!Directory.Exists(DubFolder())) return "0 0";
+                string keys = Path.Combine(Games.Folder(s, Name), "keys.ini");
+                if (!File.Exists(keys)) return true;
+                Match m = Regex.Match(File.ReadAllText(keys, Encoding.UTF8), @"(?m)^\s*ai_voices\s*=\s*(\S+)");
+                return !(m.Success && (m.Groups[1].Value.ToLowerInvariant() == "off" || m.Groups[1].Value == "0"));
+            }
+            catch (Exception) { return true; }
+        }
+        public static string DubStamp(Settings s)
+        {
+            try
+            {
+                if (!Directory.Exists(DubFolder()) || !AiVoices(s)) return "0 0";
                 long bytes = 0; int count = 0;
                 foreach (string f in Directory.GetFiles(DubFolder(), "*.wav")) { bytes += new FileInfo(f).Length; count++; }
                 return count + " " + bytes;
@@ -44,7 +57,7 @@ namespace RawDangerLauncher
                 if (line.Trim().StartsWith("dub = ")) return line.Trim().Substring(6).Trim();
             return "0 0";
         }
-        public static bool CurrentDisc(Settings s) { return BuiltDub(s) == DubStamp() && Layout(s).Contains("version = 4") && HasTextures(s) && Layout(s).Contains("sounds_jp_slots") && Layout(s).Contains("textures_movies") && Layout(s).Contains("media = 2") && Layout(s).Contains("eu = 1") && File.Exists(EuPnach(s)) && BuiltSteps(s) == s.Steps; }
+        public static bool CurrentDisc(Settings s) { return BuiltDub(s) == DubStamp(s) && Layout(s).Contains("version = 4") && HasTextures(s) && Layout(s).Contains("sounds_jp_slots") && Layout(s).Contains("textures_movies") && Layout(s).Contains("media = 2") && Layout(s).Contains("eu = 1") && File.Exists(EuPnach(s)) && BuiltSteps(s) == s.Steps; }
         // v0.10.2: the game steps a second the disc was made for (its code overlays' frame-rate constants, tools\rd_framerate.py)
         public static string BuiltSteps(Settings s)
         {

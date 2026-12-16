@@ -221,6 +221,7 @@ std::string short_input_name(int input) {
     return out;
 }
 std::string with_reverb(const std::string &file_text, int on) { return with_line(file_text, "reverb", std::string("reverb = ") + (on ? "on" : "off")); }
+std::string with_ai_voices(const std::string &file_text, int on) { return with_line(file_text, "ai_voices", std::string("ai_voices = ") + (on ? "on" : "off")); }
 std::string with_window_size(const std::string &file_text, int w, int h) {
     return with_line(file_text, "windowsize", "window_size = " + std::to_string(w) + "x" + std::to_string(h));
 }
@@ -403,7 +404,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         }
         if (name == "pace") {
             if (ps2::pace::parse(value)) config.pace = value;
-            else bad("pace is 30, 20, 15, 60 or off, ignored");
+            else bad("pace is 30, 20, 15, 60 or off (30 copy for a game with one shown buffer), ignored");
             continue;
         }
         if (name == "fpslimit") {
@@ -525,6 +526,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             if (v == "on" || v == "1") config.key_prompts = 1;
             else if (v == "off" || v == "0") config.key_prompts = 0;
             else bad("key_prompts is on or off, ignored");
+            continue;
+        }
+        if (name == "ai_voices") {
+            const std::string v = squash(value);
+            if (v == "on" || v == "1") config.ai_voices = 1;
+            else if (v == "off" || v == "0") config.ai_voices = 0;
+            else bad("ai_voices is on or off, ignored");
             continue;
         }
         if (name == "reverb") {
@@ -726,7 +734,8 @@ std::string default_file_text() {
         "# sharp_2d = sharp\n"
         "\n# The picture pace, for a game that runs too fast because it moves on once per picture: 30 holds it to one new picture every\n"
         "# second TV refresh, as a real PS2 shows it (20: every third). 60 or off turns it off, also for a game the program paces by\n"
-        "# itself. Used when the game starts. PS2_PACE, when it is set, wins over this line.\n"
+        "# itself. Used when the game starts. PS2_PACE, when it is set, wins over this line. When the log's last [pace] line says the game\n"
+        "# copies its pictures into one buffer, write 'copy' after the number (pace = 30 copy).\n"
         "# pace = 30\n";
     return t;
 }

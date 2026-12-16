@@ -1,4 +1,5 @@
-// NOT READY YET (work in progress): no voice pack is published; the button says so when GitHub has none.
+// NOT READY YET (work in progress): no voice pack is published; the button says so when GitHub has none, and the build's quiet
+// fetch (Quiet) then skips it without a word.
 // The AI dub's voice pack (dub\README.md): the lines the kit made (dub\final: the silent English lines; dub\final_text: the
 // unvoiced lines in English and Japanese), downloaded as one zip from the project's GitHub release "dub-pack" (dub_pack.zip,
 // made by dub\dub.py pack) and unpacked into dub\. The unvoiced lines play at once (the engine reads dub\final_text); the
@@ -37,51 +38,40 @@ namespace RawDangerLauncher
                           "無音だった台詞 " + silent + "、音声のない台詞 英語 " + en + " / 日本語 " + ja);
         }
 
-        // Asked when the Enhanced Edition is about to be built and dub\ has no voice pack: Yes downloads it (then the build goes on),
-        // No builds without it, Ignore = no and never ask again, Cancel = no build
-        public static DialogResult Offer(IWin32Window owner)
+        // v0.10.28: before an Enhanced Edition build, without a question: GitHub is asked (HEAD, 10 s at most) whether the release
+        // "dub-pack" has dub_pack.zip; none there, no network or any error: nothing is said and the build goes on. A pack already
+        // unpacked from the same file (its ETag / size and date, in dub\pack_source.txt) is not fetched again.
+        public static void Quiet(IWin32Window owner)
         {
-            using (Form f = new Form())
+            string stamp;
+            try
             {
-                f.Text = Lang.L("Voice pack (AI dub)", "ボイスパック（AI 吹き替え）");
-                f.FormBorderStyle = FormBorderStyle.FixedDialog;
-                f.StartPosition = FormStartPosition.CenterParent;
-                f.MaximizeBox = f.MinimizeBox = false;
-                f.ClientSize = new Size(560, 250);
-                Label l = new Label();
-                l.SetBounds(16, 14, 528, 180);
-                l.Text = Lang.L(
-                    "The voice pack gives voices to lines the game leaves silent, made with an AI voice model from each character's own recorded lines:\n\n"
-                    + "  - The silent English lines: about 30 lines whose US recording is only silence (name calls, a few NPCs). They go into this build's English voices.\n"
-                    + "  - The lines with no recording at all (thoughts, examined things, NPC talk), in English and Japanese, played when their text box opens. NOT READY YET: not in the pack until they are done.\n\n"
-                    + "Download it from GitHub before building? Without it the game is built as before; the button \"Voice pack\" in the header gets it later (then build again).",
-                    "ボイスパックは、ゲームで無音になっている台詞に、各キャラクター自身の録音から AI 音声モデルで作った声を付けます。\n\n"
-                    + "  - 無音の英語台詞：米国版の録音が無音の約 30 行（名前の呼びかけ、一部の NPC）。このビルドの英語音声に組み込まれます。\n"
-                    + "  - 録音のない台詞（考え、調べた物、NPC の会話）を英語と日本語で。テキストボックスが開くと再生。準備中：完成までパックに入りません。\n\n"
-                    + "ビルドの前に GitHub からダウンロードしますか？ なしでも従来どおりビルドされます。後からヘッダーの「ボイスパック」ボタンで入手できます（その後再ビルド）。");
-                f.Controls.Add(l);
-                string[] texts = { Lang.L("Download, then build", "ダウンロードしてビルド"), Lang.L("Build without it", "なしでビルド"), Lang.L("Don't ask again", "今後確認しない"), Lang.L("Cancel", "キャンセル") };
-                DialogResult[] results = { DialogResult.Yes, DialogResult.No, DialogResult.Ignore, DialogResult.Cancel };
-                int[] widths = { 170, 130, 120, 90 };
-                int x = 16;
-                for (int i = 0; i < 4; i++)
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;   // TLS 1.2
+                HttpWebRequest q = (HttpWebRequest)WebRequest.Create(Url);
+                q.Method = "HEAD";
+                q.Timeout = 10000;
+                q.AllowAutoRedirect = true;
+                q.UserAgent = "RawDangerPC/" + Program.Version + " (voice pack)";
+                using (HttpWebResponse r = (HttpWebResponse)q.GetResponse())
                 {
-                    Button b = new Button();
-                    b.SetBounds(x, 206, widths[i], 30);
-                    b.Text = texts[i];
-                    b.DialogResult = results[i];
-                    f.Controls.Add(b);
-                    x += widths[i] + 8;
-                    if (i == 0) f.AcceptButton = b;
-                    if (i == 3) f.CancelButton = b;
+                    if (r.StatusCode != HttpStatusCode.OK) { Program.Trace("voice pack: " + (int)r.StatusCode + ", skipped"); return; }
+                    string etag = r.Headers["ETag"];
+                    stamp = !string.IsNullOrEmpty(etag) ? etag : r.ContentLength + " " + r.LastModified.ToUniversalTime().ToString("s");
                 }
-                DialogResult r = f.ShowDialog(owner);
-                if (r == DialogResult.Yes) Download(owner);
-                return r;
+            }
+            catch (Exception e) { Program.Trace("voice pack: none on GitHub or no network (" + e.Message + "), skipped"); return; }
+            string mark = Path.Combine(Folder, "pack_source.txt");
+            try { if (Installed() != "" && File.Exists(mark) && File.ReadAllText(mark).Trim() == stamp) { Program.Trace("voice pack: up to date"); return; } }
+            catch (Exception) { }
+            if (Download(owner, true))
+            {
+                try { File.WriteAllText(mark, stamp); } catch (Exception) { }
+                Program.Trace("voice pack: unpacked (" + Installed() + ")");
             }
         }
 
-        public static void Download(IWin32Window owner)
+        // quiet: no message at the end (the build's own fetch); true when the pack was unpacked
+        public static bool Download(IWin32Window owner, bool quiet = false)
         {
             using (Form f = new Form())
             {
@@ -101,6 +91,7 @@ namespace RawDangerLauncher
                 f.Controls.Add(l); f.Controls.Add(bar); f.Controls.Add(cancel);
                 string temp = Path.Combine(Path.GetTempPath(), "RawDangerPC-dub_pack.zip");
                 string result = null;
+                bool ok = false;
                 WebClient wc = new WebClient();
                 cancel.Click += delegate { wc.CancelAsync(); };
                 wc.Headers[HttpRequestHeader.UserAgent] = "RawDangerPC/" + Program.Version + " (voice pack)";
@@ -128,7 +119,7 @@ namespace RawDangerLauncher
                     Thread t = new Thread((ThreadStart)delegate
                     {
                         string done;
-                        try { done = Unpack(temp); }
+                        try { done = Unpack(temp); ok = true; }
                         catch (Exception ex) { done = Lang.L("The voice pack could not be unpacked: ", "展開できませんでした: ") + ex.Message; }
                         try { File.Delete(temp); } catch (Exception) { }
                         f.BeginInvoke((MethodInvoker)delegate { result = done; f.Close(); });
@@ -143,7 +134,8 @@ namespace RawDangerLauncher
                 };
                 f.ShowDialog(owner);
                 wc.Dispose();
-                if (!string.IsNullOrEmpty(result)) MessageBox.Show(owner, result, Lang.L("Voice pack", "ボイスパック"));
+                if (!quiet && !string.IsNullOrEmpty(result)) MessageBox.Show(owner, result, Lang.L("Voice pack", "ボイスパック"));
+                return ok;
             }
         }
 

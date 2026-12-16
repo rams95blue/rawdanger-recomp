@@ -1256,14 +1256,10 @@ namespace RawDangerLauncher
             if (settings.PnrDir == "") { MessageBox.Show(Lang.L("The engine folder (engine\\ps2-native-recomp) is missing next to this program.", "エンジンフォルダ（engine\\ps2-native-recomp）がこのプログラムの隣にありません。"), Program.AppName); return; }
             list.RemoveAll(delegate(DiscInfo d) { return d == null || d.Error != ""; });
             if (list.Count == 0) return;
-            // v0.10.28: building the Enhanced Edition with no voice pack in dub\: what it is, and the choice to download it first (its
-            // silent English lines go into this build; DubPack.cs)
-            if (!faster && list.Exists(Enhanced.Is) && DubPack.Installed() == "" && settings.VoicePackAsk != "0")
-            {
-                DialogResult choice = DubPack.Offer(this);
-                if (choice == DialogResult.Ignore) { settings.VoicePackAsk = "0"; settings.Save(); }
-                else if (choice == DialogResult.Cancel) return;
-            }
+            // v0.10.28: building the Enhanced Edition gets the voice pack from GitHub without asking (new or changed only); none published,
+            // no network or a failed download: the build goes on without a word (DubPack.Quiet). The game's Settings > Sound > AI voices
+            // turns it on or off; launcher.ini VoicePack=0 never fetches it.
+            if (!faster && list.Exists(Enhanced.Is) && settings.VoicePack != "0") DubPack.Quiet(this);
             int gathered = BuildTools.Gather(settings);   // build tools saved elsewhere on this PC: no download for those
             if (gathered > 0) Program.Trace("build tools: copied " + gathered + " saved file(s) into the engine's downloads");
             finished.Clear();
@@ -1389,7 +1385,7 @@ namespace RawDangerLauncher
                 s.AppendLine("Write-Output '== launcher: making the Enhanced Edition disc (US disc + Japanese voices + the European corrections)'");
                 s.AppendLine("& python -I " + Ps(Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_hybrid.py")) + " --us " + Ps(d.ImagePath) + " --jp " + Ps(jp.ImagePath)
                              + (eu != null ? " --eu " + Ps(eu.ImagePath) + (settings.Steps != "20" ? " --steps " + settings.Steps : "") : "")
-                             + (Enhanced.DubStamp() != "0 0" ? " --dub " + Ps(Enhanced.DubFolder()) : "")
+                             + (Enhanced.DubStamp(settings) != "0 0" ? " --dub " + Ps(Enhanced.DubFolder()) : "")
                              + " --out " + Ps(job.Image) + " --version " + Ps(Program.Version) + " 2>&1 | ForEach-Object { \"$_\" }");
                 s.AppendLine("if ($LASTEXITCODE) { exit $LASTEXITCODE }");
                 side = true;

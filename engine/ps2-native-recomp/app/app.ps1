@@ -24,10 +24,50 @@ $GamesDir = Join-Path $Root 'games'
 $AppTitle = 'PS2 Native Recomp'
 $ToolsDownloadMb = 312   # portable.ps1 (284 MB) + wgpu-native (15 MB) + SDL2 (14 MB), see docs\portable.md
 
+# The player's home folder shows as "~" in the app's logs (app.log, build.log, pack.log and the build log on screen): players post
+# them in public, and C:\Users\<name>\... names them. The rules are those of the runner (runtime\include\ps2\hide_home.hpp):
+# the folder, its 8.3 short form and its Git Bash form (/c/Users/<name>), without case, \ and / alike, and only
+# where the folder stands on its own (C:\Users\al is not C:\Users\alice, D:\x\C:\Users\al is not inside it). A home folder shorter
+# than 3 characters is never replaced. PS2_LOG_FULL_PATHS=1 keeps the real paths, for local debugging.
+function New-HomePattern {
+    if ($env:PS2_LOG_FULL_PATHS -eq '1') { return $null }
+    $homes = New-Object 'Collections.Generic.List[string]'
+    $profileDir = [string]$env:USERPROFILE
+    $add = {
+        param([string]$h)
+        $h = $h.TrimEnd('\', '/')
+        if ($h.Length -lt 3 -or $h -match '^[A-Za-z]:$' -or $h -notmatch '[\\/]') { return }
+        if (-not $homes.Contains($h)) { $homes.Add($h) }
+    }
+    & $add $profileDir
+    if ($homes.Count -eq 0) { return $null }
+    try { & $add ((New-Object -ComObject Scripting.FileSystemObject).GetFolder($profileDir).ShortPath) } catch { }
+    if ($profileDir -match '^([A-Za-z]):(.*)$') { & $add ('/' + $Matches[1].ToLowerInvariant() + $Matches[2]) }
+    $parts = @($homes | Sort-Object Length -Descending | ForEach-Object {
+        (($_ -split '[\\/]') | ForEach-Object { [Text.RegularExpressions.Regex]::Escape($_) }) -join '[\\/]'
+    })
+    $name = '[\w.~$\\/-]'    # what may not stand right before the folder (a part of a name or a slash)
+    $after = '[^\w.~$\\/-]'  # what ends the name after it, besides a slash, the end, and a full stop followed by one of these
+    $pattern = '(?<!' + $name + ')(?:' + ($parts -join '|') + ')(?=[\\/]|\z|' + $after + '|\.(?:\z|' + $after + '))'
+    return New-Object Text.RegularExpressions.Regex($pattern, [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
+}
+$HomePattern = $null
+try { $HomePattern = New-HomePattern } catch { }
+
+function Hide-Home([string]$text) {
+    if ($null -eq $HomePattern -or [string]::IsNullOrEmpty($text)) { return $text }
+    return $HomePattern.Replace($text, '~')
+}
+
+# The problem report of "Send a report": New-ProblemReport and Hide-Private build it, and report-send.ps1 sends it to
+# the project's report inbox when the player presses Send. Nothing opens a browser or a mail program.
+. (Join-Path $PSScriptRoot 'report.ps1')
+. (Join-Path $PSScriptRoot 'report-send.ps1')
+
 function Write-AppLog([string]$text) {
     try {
         New-Item -ItemType Directory -Force -Path $GamesDir | Out-Null
-        Add-Content -LiteralPath (Join-Path $GamesDir 'app.log') -Value ('{0:s} {1}' -f (Get-Date), $text) -Encoding UTF8
+        Add-Content -LiteralPath (Join-Path $GamesDir 'app.log') -Value ('{0:s} {1}' -f (Get-Date), (Hide-Home $text)) -Encoding UTF8
     } catch { }
 }
 
@@ -242,6 +282,13 @@ function Get-InstallProblem {
     if ($Root.Length -gt 90) {
         return "The path of this folder is too long for the build tools (Windows stops at 260 characters):`n$Root`nPlease move the whole app folder to a short path such as C:\PS2Native, then start it again."
     }
+    # The build runs in Git Bash and CMake/Ninja. An apostrophe, &, ( ), $, a backtick, a comma, a space and any
+    # letters work in the folder name (tests/odd_path.py). These do not: a ; (it splits the PATH, and bash.exe cannot even start), a %
+    # (cmd.exe expands it in every link command), and [ ] (CMake finds no compiler id when it is started from bash in such a folder).
+    $bad = @(foreach ($ch in ';', '%', '[', ']') { if ($Root.Contains($ch)) { $ch } })
+    if ($bad.Count -gt 0) {
+        return "The name of this folder has a character the build tools cannot handle ($($bad -join ' ')):`n$Root`nPlease move the whole app folder to a folder whose path has none of them, such as C:\PS2Native, then start it again."
+    }
     $null
 }
 
@@ -432,6 +479,19 @@ $UpdateDir = Join-Path $Root 'tools\update'
 $CheckLimitSec = 10
 $CheckCompareLimitSec = 40
 $UpdateKeep = @('games', 'tools', 'build', 'generated', 'isos', 'third_party', 'wt', 'logs', 'downloads', '.git')
+# Subdirectories under tools\ that belong to the player's local install (downloaded compilers/python and the updater's own
+# staging area). Any other entry shipped inside tools\ (such as tools\ps2_disc_toolkit) is repo-tracked and updated normally.
+$UpdateToolsKeep = @('portable', 'update')
+
+function Test-UpdateKept([string]$rel) {
+    $norm = $rel.Replace('/', '\').ToLower()
+    if ($UpdateKeep -contains $norm) { return $true }
+    if ($norm -like 'tools\*') {
+        $sub = $norm.Substring(6).Split('\')[0]
+        if ($UpdateToolsKeep -contains $sub) { return $true }
+    }
+    $false
+}
 
 function Get-InstalledVersion {
     $file = Join-Path $UpdateDir 'installed.txt'
@@ -542,7 +602,9 @@ try {
         $sh.Sha = $newest
         $installed = ''
         try { $installed = (Get-Content -LiteralPath (Join-Path $dir 'installed.txt') -Raw).Trim() } catch { }
-        if ($installed -eq $newest) { $sh.Result = 'current'; return }
+        # Earlier versions of the updater skipped tools\ completely, leaving installs upgraded from v0.0.5 without
+        # tools\ps2_disc_toolkit even when installed.txt matched main. Fall through to the tree check if it is missing.
+        if ($installed -eq $newest -and (Test-Path -LiteralPath (Join-Path $root 'tools\ps2_disc_toolkit\cli.py') -PathType Leaf)) { $sh.Result = 'current'; return }
         # Not the version this app recorded (or none): are the files the same as the newest version's anyway?
         $tree = (Get-Text "$api/git/trees/${newest}?recursive=1" 'application/vnd.github+json') | ConvertFrom-Json
         $sh.Phase = 'compare'   # the network part is over; hashing the own files is not held to the short limit
@@ -634,7 +696,7 @@ try {
         }
         $f.LastWriteTimeUtc = $when
     }
-    foreach ($must in 'app\app.ps1', 'app\ui.cs', 'Start.cmd', 'scripts\port.sh', 'scripts\setup.sh', 'CMakeLists.txt') {
+    foreach ($must in 'app\app.ps1', 'app\ui.cs', 'app\report.ps1', 'app\report-send.ps1', 'Start.cmd', 'scripts\port.sh', 'scripts\setup.sh', 'CMakeLists.txt') {
         if (-not (Test-Path -LiteralPath (Join-Path $new $must))) { throw "invalid: $must is missing" }
     }
     $sh.Result = 'ready'
@@ -686,10 +748,19 @@ function Install-Update([string]$sha) {
     if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $old | Out-Null
     $newNames = @(Get-ChildItem -LiteralPath $new -Force | ForEach-Object { $_.Name } | Where-Object { $UpdateKeep -notcontains $_.ToLower() })
+    # tools\ is kept at the top level so tools\portable and tools\update stay untouched, while repo-tracked entries
+    # inside tools\ (e.g. tools\ps2_disc_toolkit) are installed and replaced individually.
+    $newTools = Join-Path $new 'tools'
+    if (Test-Path -LiteralPath $newTools -PathType Container) {
+        $newNames += @(Get-ChildItem -LiteralPath $newTools -Force | Where-Object { $UpdateToolsKeep -notcontains $_.Name.ToLower() } | ForEach-Object { "tools\$($_.Name)" })
+    }
     $manifest = Join-Path $UpdateDir 'files.txt'
     $oldNames = @()
     try { if (Test-Path -LiteralPath $manifest) { $oldNames = @(Get-Content -LiteralPath $manifest | Where-Object { $_ }) } } catch { }
-    $gone = @($oldNames | Where-Object { ($newNames -notcontains $_) -and ($UpdateKeep -notcontains $_.ToLower()) -and (Test-Path -LiteralPath (Join-Path $Root $_)) })
+    $gone = @($oldNames | Where-Object { ($newNames -notcontains $_) -and (-not (Test-UpdateKept $_)) -and (Test-Path -LiteralPath (Join-Path $Root $_)) })
+    if (@($newNames + $gone | Where-Object { $_ -like 'tools\*' }).Count -gt 0) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'tools'), (Join-Path $old 'tools') | Out-Null
+    }
     $undo = New-Object 'Collections.Generic.List[object]'
     try {
         foreach ($name in $gone) {
@@ -737,7 +808,8 @@ if (-not $created) {
 # ---------------------------------------------------------------------------------------------------------------------
 # Child processes
 
-$State = @{ Build = $null; Image = ''; Name = ''; Game = $null; Playing = $null; PlayStarted = [datetime]::MinValue; Seq = 0; Patch = $null; Newest = ''; UpdateJob = $null; Batch = $null; Restarting = $false; AutoUpdate = $false; CheckStarted = [datetime]::MinValue; PackOut = '' }
+$State = @{ Build = $null; Image = ''; Name = ''; Game = $null; Playing = $null; PlayStarted = [datetime]::MinValue; Seq = 0; Patch = $null; Newest = ''; UpdateJob = $null; Batch = $null; Restarting = $false; AutoUpdate = $false; CheckStarted = [datetime]::MinValue; PackOut = ''
+           Report = $null; ReportSystem = $null; ReportFrom = ''; ReportFilling = $false; ReportJob = $null; ReportSent = @{} }
 
 # PCSX2 patches of the chosen game (optional). Status: idle (not asked yet), working, found, none (the collection has no file for
 # this game) or error. Chosen holds the ticked section names; Items the tick boxes (Key = section name, S = what pnach.py says).
@@ -929,8 +1001,12 @@ function Add-Button($parent, [string]$name, [string]$text, [int]$x, [int]$y, [in
     $button
 }
 
-# Our own small icon (a disc on a blue tile), drawn in code.
-function New-AppIcon {
+# The project's icon (the red crab, assets\icon.ico, all sizes from 16 to 256 px). When the file is missing or cannot be read (an
+# app folder that got only part of an update), the old small icon (a disc on a blue tile) is drawn in code instead.
+function New-AppIcon([string]$file = (Join-Path $Root 'assets\icon.ico')) {
+    if (Test-Path -LiteralPath $file -PathType Leaf) {
+        try { return New-Object Drawing.Icon($file) } catch { }
+    }
     $bmp = New-Object Drawing.Bitmap 32, 32
     $g = [Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = 'AntiAlias'
@@ -956,7 +1032,7 @@ $form.Font = New-Font 11
 try { $form.Icon = New-AppIcon } catch { Write-AppLog $_.Exception.ToString() }
 
 $P = @{}   # the screens
-foreach ($screen in 'welcome', 'choose', 'patches', 'build', 'done', 'update', 'pack') {
+foreach ($screen in 'welcome', 'choose', 'patches', 'build', 'done', 'update', 'pack', 'report') {
     $panel = New-Object Ps2Ui.Page
     $panel.Name = "screen-$screen"
     $panel.Dock = 'Fill'
@@ -996,7 +1072,8 @@ $w.Controls.Add($U.gamesRule)
 $U.gamesEmpty = Add-Label $w 'gamesEmpty' 'Nothing built yet. A game you build shows up here like a save on a memory card, with a Play button.' 40 288 720 48 (New-Font 11.5) $C.Muted
 $U.installProblem = Add-Label $w 'installProblem' '' 40 288 720 150 (New-Font 11.5 $true) $C.Danger
 $U.start = Add-Button $w 'Start' 'Add a game' 240 502 320 58 'primary' 17
-$U.privacy = Add-Label $w 'privacy' 'Nothing is uploaded. Everything stays in this app''s folder (about 2 GB of disk space is needed).' 40 568 720 22 (New-Font 9.5) $C.Muted 'TopCenter'
+$U.sendReport = Add-Button $w 'SendReport' 'Send a report' 40 510 180 46 'secondary' 11
+$U.privacy = Add-Label $w 'privacy' 'Your games are never uploaded: everything stays in this app''s folder (about 2 GB of disk space is needed).' 40 568 720 22 (New-Font 9.5) $C.Muted 'TopCenter'
 # The games built before: one row each (Play, Extras, and Make it faster while vector programs wait to be compiled). Every built
 # game gets a row. Three rows fit; with more, the rows (gamesContent) move behind the clipping panel (again) when the mouse wheel
 # turns over the list or the scroll bar at its right edge is used, and a row that gets keyboard focus scrolls into view.
@@ -1142,6 +1219,7 @@ $U.details = Add-Button $w 'ShowDetails' 'Show details' 40 508 200 52 'secondary
 $U.cancel = Add-Button $w 'Cancel' 'Cancel' 600 508 160 52 'secondary' 13
 $U.retry = Add-Button $w 'TryAgain' 'Try again' 400 502 180 58 'primary' 14
 $U.buildBack = Add-Button $w 'BackToChoose' 'Back' 600 508 160 52 'secondary' 13
+$U.buildReport = Add-Button $w 'BuildReport' 'Send a report' 252 508 136 52 'secondary' 11
 
 # --- done: the game like a save on a memory card, then Play
 $w = $P['done']
@@ -1164,7 +1242,7 @@ $U.faster = Add-Button $U.fasterBox 'MakeFaster' 'Make it faster' 496 15 208 50 
 [void](Add-Label $w 'doneTip' 'Tip: in the game window, F1 opens the menu (saves, keys, picture) and F11 switches full screen on and off.' 40 470 720 22 (New-Font 10) $C.Muted 'TopCenter')
 $U.another = Add-Button $w 'BuildAnother' 'Add another game' 40 512 210 48 'secondary' 12
 $U.changeExtras = Add-Button $w 'ChangeExtras' 'Change extras...' 262 512 210 48 'secondary' 12
-$U.close = Add-Button $w 'Close' 'Close' 620 512 140 48 'secondary' 12
+$U.myGames = Add-Button $w 'MyGames' 'My games' 620 512 140 48 'secondary' 12
 
 # --- update: downloading the newest version, a failure, and the result of Build my games again
 $w = $P['update']
@@ -1189,13 +1267,79 @@ $U.updDone = Add-Button $w 'UpdateDone' 'Done' 440 502 320 60 'primary' 17
 
 # --- pack: the one file is made (Make one file)
 $w = $P['pack']
-[void](Add-Label $w 'packTitle' 'Your one file is ready' 38 16 720 54 (New-Font 26 $false $TitleFont) $C.Ink)
+$U.packTitle = Add-Label $w 'packTitle' 'Your one file is ready' 38 16 720 54 (New-Font 26 $false $TitleFont) $C.Ink
 $U.packCard = New-Glass $w 'PackCard' 40 84 720 330
 $U.packStatus = Add-Label $U.packCard 'packStatus' '' 18 14 684 60 (New-Font 14 $true) $C.Ink
 $U.packStatus.AutoEllipsis = $true
 $U.packDetail = Add-Label $U.packCard 'packDetail' '' 18 84 684 236 (New-Font 11) $C.Muted
 $U.packOpen = Add-Button $w 'OpenFolder' 'Open folder' 440 502 320 60 'primary' 17
 $U.packBack = Add-Button $w 'PackBack' 'Back' 40 508 200 52 'secondary' 13
+
+# Send a report: the game, an optional note, the report exactly as it is sent, one line on privacy, and Send. The
+# report goes to the project's report inbox in the background (app\report-send.ps1); nothing opens a browser or a mail program.
+$w = $P['report']
+[void](Add-Label $w 'reportTitle' 'Send a report' 38 12 330 54 (New-Font 26 $false $TitleFont) $C.Ink)
+[void](Add-Label $w 'reportGameLabel' 'Game:' 396 26 60 28 (New-Font 11.5 $true) $C.Ink 'MiddleRight')
+$U.reportGame = New-Object Windows.Forms.ComboBox
+$U.reportGame.Name = 'ReportGame'
+$U.reportGame.AccessibleName = 'Game to report'
+$U.reportGame.DropDownStyle = 'DropDownList'
+$U.reportGame.FlatStyle = 'Flat'
+$U.reportGame.BackColor = $C.Field
+$U.reportGame.ForeColor = $C.Ink
+$U.reportGame.Font = New-Font 11
+$U.reportGame.Location = New-Point 460 26
+$U.reportGame.Size = New-Size 300 28
+$w.Controls.Add($U.reportGame)
+# the note: optional; a grey hint sits in the empty box until the player clicks into it
+[void](Add-Label $w 'reportNoteLabel' 'Your note (optional)' 40 76 400 24 (New-Font 11.5 $true) $C.Ink)
+$U.reportNoteField = New-Object Ps2Ui.Field
+$U.reportNoteField.Name = 'ReportNoteFrame'
+$U.reportNoteField.Location = New-Point 40 100
+$U.reportNoteField.Size = New-Size 720 84
+$w.Controls.Add($U.reportNoteField)
+$U.reportNote = New-Object Windows.Forms.TextBox
+$U.reportNote.Name = 'ReportNote'
+$U.reportNote.AccessibleName = 'Your note (optional): what went wrong, where in the game, and your GitHub name or e-mail if you want an answer'
+$U.reportNote.Multiline = $true
+$U.reportNote.AcceptsReturn = $true
+$U.reportNote.WordWrap = $true
+$U.reportNote.ScrollBars = 'None'
+$U.reportNote.MaxLength = 4000   # the inbox keeps 4,000 characters of a note
+$U.reportNote.BorderStyle = 'None'
+$U.reportNote.BackColor = $C.Field
+$U.reportNote.ForeColor = $C.Ink
+$U.reportNote.Font = New-Font 11
+$U.reportNote.Location = New-Point 12 9
+$U.reportNote.Size = New-Size 696 66
+$U.reportNoteField.Controls.Add($U.reportNote)
+$U.reportHint = Add-Label $U.reportNote 'reportHint' 'What went wrong? Where in the game? Add your GitHub name or e-mail if you want an answer.' 0 0 696 26 (New-Font 11) $C.Muted
+$U.reportHint.BackColor = $C.Field
+$U.reportHint.Cursor = [Windows.Forms.Cursors]::IBeam
+$U.reportHint.Add_Click({ $U.reportNote.Focus() })
+$U.reportNote.Add_Enter({ $U.reportNoteField.Hot = $true; $U.reportNoteField.Invalidate(); $U.reportHint.Visible = $false })
+$U.reportNote.Add_Leave({ $U.reportNoteField.Hot = $false; $U.reportNoteField.Invalidate(); $U.reportHint.Visible = -not $U.reportNote.Text })
+[void](Add-Label $w 'reportBoxLabel' 'The report (this is what is sent):' 40 192 720 22 (New-Font 10.5) $C.Muted)
+$U.reportBox = New-Object Windows.Forms.TextBox
+$U.reportBox.Name = 'ReportText'
+$U.reportBox.AccessibleName = 'The report, exactly as it will be sent'
+$U.reportBox.Multiline = $true
+$U.reportBox.ReadOnly = $true
+$U.reportBox.ScrollBars = 'Vertical'
+$U.reportBox.WordWrap = $true
+$U.reportBox.MaxLength = 200000
+$U.reportBox.BorderStyle = 'FixedSingle'
+$U.reportBox.BackColor = $C.Field
+$U.reportBox.ForeColor = $C.Ink
+$U.reportBox.Font = New-Font 9 $false 'Consolas'
+$U.reportBox.Location = New-Point 40 214
+$U.reportBox.Size = New-Size 720 206
+$w.Controls.Add($U.reportBox)
+try { [void][Ps2App.Theme]::SetWindowTheme($U.reportBox.Handle, 'DarkMode_Explorer', $null) } catch { }
+$U.reportPrivacy = Add-Label $w 'reportPrivacy' 'Sends this report to the developer. No private information is in it, and nothing is sent until you press Send.' 40 426 720 24 (New-Font 10.5) $C.Muted
+$U.reportResult = Add-Label $w 'reportResult' '' 40 452 720 46 (New-Font 11 $true) $C.Good
+$U.reportBack = Add-Button $w 'ReportBack' 'Back' 40 508 140 52 'secondary' 13
+$U.reportSend = Add-Button $w 'ReportSend' 'Send' 500 502 260 58 'primary' 16
 
 function Show-Screen([string]$name) {
     foreach ($key in @($P.Keys)) { $P[$key].Visible = ($key -eq $name) }
@@ -1329,6 +1473,8 @@ function Get-ExitCodeText([int]$code) {
         'C00000FD' { 'the program ran out of stack memory' }
         'C0000409' { 'the program stopped itself after a failed check' }
         '00000003' { 'the program stopped itself after a failed check' }
+        # STATUS_APPLICATION_HANG: the window did not answer Windows for some seconds and was closed ("not responding"); nothing crashed
+        'CFFFFFFF' { 'the game window stopped answering and was closed (Windows showed it as "not responding")' }
         default { '' }
     }
     if ($why) { "code $hex, $why" } else { "code $hex" }
@@ -1349,12 +1495,17 @@ $playTimer.Add_Tick({
                 $meaning = Get-ExitCodeText $code
                 $log = Find-GameLog $State.PlayingName $State.PlayStarted
                 Write-AppLog "the game '$($State.PlayingName)' ended with $meaning; log: $(if ($log) { $log.FullName } else { 'none was written' })"
+                # Send a report is offered only where the app can leave the screen it shows (not during a build or an update)
+                $offer = $P['welcome'].Visible -or $P['done'].Visible
+                $ask = if ($offer) { "`n`nDo you want to send a report about it? You see everything in it before anything is sent." } else { '' }
+                $buttons = if ($offer) { 'YesNo' } else { 'OK' }
                 if ($log) {
-                    [void][Windows.Forms.MessageBox]::Show("The game '$($State.PlayingName)' stopped with an error ($meaning). If it keeps happening, the newest file in this folder says what went wrong:`n$($log.DirectoryName)", $AppTitle, 'OK', 'Information')
+                    $answer = [Windows.Forms.MessageBox]::Show("The game '$($State.PlayingName)' stopped with an error ($meaning). If it keeps happening, the newest file in this folder says what went wrong:`n$($log.DirectoryName)$ask", $AppTitle, $buttons, 'Information')
                 } else {
                     # no log of this run: the program did not get as far as writing one, so the folder above would be empty or hold old files
-                    [void][Windows.Forms.MessageBox]::Show("The game '$($State.PlayingName)' stopped with an error ($meaning) before it could write a log, so there is no new file in:`n$logs`nPlease send this message with your report (and the file games\app.log in the program folder).", $AppTitle, 'OK', 'Information')
+                    $answer = [Windows.Forms.MessageBox]::Show("The game '$($State.PlayingName)' stopped with an error ($meaning) before it could write a log, so there is no new file in:`n$logs`nPlease send this message with your report (and the file games\app.log in the program folder).$ask", $AppTitle, $buttons, 'Information')
                 }
+                if ($offer -and $answer -eq 'Yes') { Show-ReportScreen $State.PlayingName }
             }
         }
     } catch { $playTimer.Stop(); Write-AppLog $_.Exception.ToString() }
@@ -1373,6 +1524,7 @@ function Update-Welcome {
     $keepScroll = $U.gamesScroll.Value
     $show = ($games.Count -gt 0 -and -not $InstallProblem)
     $U.gamesEmpty.Visible = (-not $show) -and (-not $InstallProblem)
+    $U.sendReport.Visible = (-not $InstallProblem) -and (@(Get-ReportGames).Count -gt 0)
     $U.gamesHeader.Visible = -not $InstallProblem
     $U.gamesRule.Visible = -not $InstallProblem
     if (-not $show) { $U.gamesScroll.Reset(0, 0); return }
@@ -2042,7 +2194,7 @@ function Add-LogLine($b, [string]$line) { $b.Pending.Add($line) }
 
 function Flush-Log($b) {
     if ($b.Pending.Count -eq 0) { return }
-    $text = ($b.Pending -join "`r`n") + "`r`n"
+    $text = Hide-Home (($b.Pending -join "`r`n") + "`r`n")   # whole lines only, so a home folder is never cut in two
     $b.Pending.Clear()
     try { [IO.File]::AppendAllText($b.LogFile, $text, (New-Object Text.UTF8Encoding($false))) } catch { }
     if ($U.log.TextLength -gt 200000) { $U.log.Text = $U.log.Text.Substring($U.log.TextLength - 100000) }   # the file keeps everything
@@ -2079,7 +2231,7 @@ function Start-Build([string]$name, [string]$image, [bool]$faster = $false, $pat
     $U.buildExtras.Text = Get-BuildExtrasText $b
     Set-LogPlace
     Set-Status 'Getting ready' ''
-    $U.cancel.Visible = $true; $U.retry.Visible = $false; $U.buildBack.Visible = $false
+    $U.cancel.Visible = $true; $U.retry.Visible = $false; $U.buildBack.Visible = $false; $U.buildReport.Visible = $false
     Show-Screen 'build'
 
     $drive = [IO.Path]::GetPathRoot($Root)
@@ -2119,7 +2271,7 @@ function Start-Stage([int]$index) {
     $stage = $b.Plan[$index]
     $b.Stage = $stage
     $b.StageClock = [Diagnostics.Stopwatch]::StartNew()
-    $b.Chd = $false; $b.ChdPct = 0; $b.Step = 0; $b.Round = 0; $b.Testing = 0; $b.TestMax = 8; $b.TestSeen = $false; $b.TestClock = [Diagnostics.Stopwatch]::StartNew(); $b.LastLine = [DateTime]::Now; $b.F = 0.0; $b.ExitSeen = $null; $b.Error = ''; $b.Phase = 0; $b.Ninja = $null; $b.NinjaAt = [DateTime]::MinValue
+    $b.Chd = $false; $b.ChdPct = 0; $b.Step = 0; $b.Round = 0; $b.Testing = 0; $b.TestMax = 8; $b.TestSeen = $false; $b.TestClock = [Diagnostics.Stopwatch]::StartNew(); $b.LastLine = [DateTime]::Now; $b.F = 0.0; $b.ExitSeen = $null; $b.Error = ''; $b.Phase = 0; $b.Ninja = $null; $b.NinjaAt = [DateTime]::MinValue; $b.Copied = 0.0; $b.CopySizes = @{}
     $bash = Join-Path $ToolsDir 'mingit\usr\bin\bash.exe'
     switch ($stage.Id) {
         'tools' {
@@ -2206,6 +2358,14 @@ function Read-BuildLine($b, [string]$raw) {
         }
         'packextract' {
             if ($line -match '^\[ps2-disc-toolkit\] (\d+)/(\d+) files') { $b.F = [Math]::Max($b.F, [double]$Matches[1] / [Math]::Max(1.0, [double]$Matches[2])) }
+        }
+        'packbundle' {
+            # extract_disc.py bundle packs the disc's files smaller and says how far it is about every 2 %
+            if ($line -match '^\[ps2-bundler\] packing the disc data: (\d+) %') {
+                $b.F = [Math]::Max($b.F, 0.97 * [int]$Matches[1] / 100.0)
+                Set-Status 'Putting everything into one file' ('The game''s disc is packed smaller as it goes in: {0} % done. A big game takes a few minutes.' -f $Matches[1])
+            }
+            elseif ($line -match '^\[ps2-bundler\] the pack is 4 GiB or more') { Set-Status 'Putting everything into one file' 'The game is still bigger than 4 GB packed, so it becomes two files.' }
         }
         'port' {
             if ($line -match '^== \[(\d)/6\]') {
@@ -2294,10 +2454,35 @@ function Update-Progress($b) {
                 Set-Status 'Compiling the one-file program' ('Compiling file {0} of {1}. This is done once for each game.' -f $b.Ninja.N, $b.Ninja.M)
             }
         }
-        'packextract' { $f = [Math]::Max($b.F, 0.9 * (1 - [Math]::Exp(-$seconds / 60))) }
+        'packextract' {
+            # the bytes copied so far against the disc's size (looked at once a second), so the bar moves with the copying and does not
+            # jump at its end; the slow creep is only for the start, before the first big file grows
+            $f = [Math]::Max($b.F, 0.9 * (1 - [Math]::Exp(-$seconds / 60)))
+            if (([DateTime]::Now - $b.NinjaAt).TotalSeconds -ge 1) {
+                $b.NinjaAt = [DateTime]::Now
+                $copied = 0.0
+                # A folder listing gives a file that is still being written an old size until it is closed (God of War II's bar stood
+                # still for 18 s while its 4 GB file was copied). Asking the file itself gives its real size, so each
+                # file is asked when it is new and while it grew in the last 5 s; a finished file keeps its last size.
+                $now = [DateTime]::Now
+                try {
+                    foreach ($file in (New-Object IO.DirectoryInfo((Get-GameFile $b.Name 'disc_files'))).EnumerateFiles('*', 'AllDirectories')) {
+                        $s = $b.CopySizes[$file.FullName]
+                        if (-not $s -or ($now - $s.T).TotalSeconds -lt 5) {
+                            $real = (New-Object IO.FileInfo($file.FullName)).Length
+                            if (-not $s) { $s = @{ L = $real; T = $now }; $b.CopySizes[$file.FullName] = $s }
+                            elseif ($real -ne $s.L) { $s.L = $real; $s.T = $now }
+                        }
+                        $copied += [Math]::Max($s.L, $file.Length)
+                    }
+                } catch { }
+                $b.Copied = $copied
+            }
+            if ($b.Copied -gt 0) { $f = [Math]::Max($f, [Math]::Min(0.98, $b.Copied / [Math]::Max(1.0, [double]$b.Pack.Expect - 70MB))) }
+        }
         'packbundle' {
-            $f = 0.9 * (1 - [Math]::Exp(-$seconds / 30))
-            try { $f = [Math]::Max($f, [Math]::Min(0.98, ([double](New-Object IO.FileInfo($b.Pack.Out)).Length) / [double]$b.Pack.Expect)) } catch { }
+            # the bundler's "packing ... %" lines (Add-ChildLine); before the first one a slow creep
+            $f = [Math]::Max($b.F, [Math]::Min(0.03, $seconds / 600))
         }
         'port' {
             if ($b.Step -ge 1) {
@@ -2401,6 +2586,8 @@ function Get-FailureMessage($b) {
     if ($tail -match 'no \.iso, \.bin or \.img inside the archive') { return 'There is no disc image (.iso or .bin) inside that archive.' }
     if ($tail -match 'cue sheet names') { return 'The .cue file names a .bin file that is not in the same folder.' }
     if ($tail -match '7z not found') { return 'A .7z file needs the free program 7-Zip (7-zip.org). Install it, or unpack the .iso yourself.' }
+    if ($tail -match 'This is a PlayStation 1 disc') { return 'This is a PlayStation 1 disc. Only PlayStation 2 games can be built.' }
+    if ($tail -match 'the disc has no SYSTEM\.CNF') { return 'This is not a PS2 game disc (it has no SYSTEM.CNF file), or the disc image is damaged.' }
     if ($tail -match 'BOOT2') { return 'This disc has no PS2 game program that the app can start. Is it a PS2 game disc?' }
     if ($tail -match 'crashes the compiler even at its lowest setting') { return 'The build tools'' compiler crashed on one part of this game and could not get past it, even with less optimisation. Please send the build log (Show details has it) when you report it.' }
     switch ($b.Step) {
@@ -2443,6 +2630,7 @@ function Set-BuildFailed($b, [string]$message) {
     $U.detail.Text = "${extra}${hint}${advice}`nThe full log is saved here (Show details has it too):`n$($b.LogFile)"
     $U.bar.Visible = $false; $U.elapsed.Visible = $false; $U.percent.Visible = $false; $U.tip.Visible = $false
     $U.cancel.Visible = $false; $U.retry.Visible = $true; $U.buildBack.Visible = $true
+    $U.buildReport.Visible = -not $b.Pack
     Flush-Log $b
     Show-Screen 'build'
 }
@@ -2594,6 +2782,146 @@ $U.buildBack.Add_Click({
 })
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Send a report. The report is built from the game's folder (app\report.ps1), shown in full, and sent to the
+# project's report inbox only when the player presses Send (app\report-send.ps1). Nothing opens a browser or a mail program.
+
+# The games a report can be about: game folders with something to report (app.json, a build log or a game log), the newest first.
+function Get-ReportGames {
+    $found = @()
+    if (Test-Path -LiteralPath $GamesDir) {
+        foreach ($dir in Get-ChildItem -LiteralPath $GamesDir -Directory -ErrorAction SilentlyContinue) {
+            if (-not (Test-GameName $dir.Name)) { continue }
+            $times = @()
+            foreach ($file in 'app.json', 'build.log') {
+                $path = Join-Path $dir.FullName $file
+                if (Test-Path -LiteralPath $path) { $times += (Get-Item -LiteralPath $path).LastWriteTime }
+            }
+            $logs = Join-Path $dir.FullName 'logs'
+            if (Test-Path -LiteralPath $logs) {
+                $newest = Get-ChildItem -LiteralPath $logs -Filter 'ps2run_*.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                if ($newest) { $times += $newest.LastWriteTime }
+            }
+            if ($times.Count) { $found += [pscustomobject]@{ Name = $dir.Name; Last = ($times | Sort-Object -Descending | Select-Object -First 1) } }
+        }
+    }
+    @($found | Sort-Object Last -Descending | ForEach-Object { $_.Name })
+}
+
+function Show-ReportScreen([string]$name) {
+    $games = @(Get-ReportGames)
+    if ($games.Count -eq 0) {
+        [void][Windows.Forms.MessageBox]::Show('There is nothing to report yet: no game was built or played with this app.', $AppTitle, 'OK', 'Information')
+        return
+    }
+    if (-not $name -or $games -notcontains $name) { $name = $games[0] }
+    $State.ReportFrom = if ($P['build'].Visible) { 'build' } elseif ($P['done'].Visible) { 'done' } else { 'welcome' }
+    $State.ReportFilling = $true
+    $U.reportGame.Items.Clear()
+    foreach ($g in $games) { [void]$U.reportGame.Items.Add($g) }
+    $U.reportGame.SelectedItem = $name
+    $U.reportGame.Enabled = $games.Count -gt 1
+    $State.ReportFilling = $false
+    $U.reportNote.Text = ''
+    $U.reportNote.ReadOnly = $false
+    $U.reportHint.Visible = $true
+    Update-ReportText
+    Show-Screen 'report'
+}
+
+# A short fingerprint of a report's text: the same report (same game, same logs) is sent only once per app start.
+function Get-ReportKey([string]$text) {
+    $sha = [Security.Cryptography.SHA1]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))) } finally { $sha.Dispose() }
+}
+
+function Update-ReportText {
+    $name = [string]$U.reportGame.SelectedItem
+    $U.reportResult.Text = ''
+    $State.Report = $null
+    $form.Cursor = [Windows.Forms.Cursors]::WaitCursor
+    try {
+        if (-not $State.ReportSystem) { $State.ReportSystem = Get-ReportSystem }   # Windows, processor, graphics card: read once
+        $State.Report = New-ProblemReport (Join-Path $GamesDir $name) $Root ($State.ReportSystem.Clone())
+        $U.reportBox.Text = [Text.RegularExpressions.Regex]::Replace($State.Report.Text, '(?<!\r)\n', "`r`n")
+        $U.reportBox.SelectionStart = 0
+        $U.reportBox.ScrollToCaret()
+        Write-AppLog "report shown for the game $name ($($State.Report.Text.Length) characters)"
+    } catch {
+        $U.reportBox.Text = "The report could not be made: $($_.Exception.Message)"
+        Write-AppLog $_.Exception.ToString()
+    } finally { $form.Cursor = [Windows.Forms.Cursors]::Default }
+    $U.reportSend.Text = 'Send'
+    $ok = [bool]$State.Report
+    if ($ok) {
+        $sent = $State.ReportSent[(Get-ReportKey $State.Report.Text)]
+        if ($sent) {
+            $ok = $false
+            $U.reportSend.Text = 'Sent'
+            Set-ReportResult "This report was sent already. Your report number is $sent." $C.Good
+        }
+    }
+    Set-ButtonEnabled $U.reportSend ($ok -and -not $State.ReportJob)
+}
+
+function Set-ReportResult([string]$text, $color) {
+    $U.reportResult.ForeColor = $color
+    $U.reportResult.Text = $text
+}
+
+# Send: the report as the box shows it, plus the note, to the report inbox in the background. reportTimer picks up the answer, so the
+# window never freezes. Everything that could change the report waits until the answer is there.
+function Start-ReportSend {
+    if (-not $State.Report -or $State.ReportJob) { return }
+    if ($State.ReportSent[(Get-ReportKey $State.Report.Text)]) { return }
+    Set-ButtonEnabled $U.reportSend $false
+    Set-ButtonEnabled $U.reportBack $false
+    $U.reportGame.Enabled = $false
+    $U.reportNote.ReadOnly = $true
+    $U.reportSend.Text = 'Sending ...'
+    Set-ReportResult 'Sending the report ...' $C.Muted
+    $State.ReportJob = @{ Job = (Start-ReportOnline $State.Report $U.reportNote.Text ''); Key = (Get-ReportKey $State.Report.Text); Name = $State.Report.Name }
+    Write-AppLog "report sending for the game $($State.Report.Name)"
+    $reportTimer.Start()
+}
+
+function Receive-ReportSend {
+    $s = $State.ReportJob
+    if (-not $s) { $reportTimer.Stop(); return }
+    $answer = Receive-ReportOnline $s.Job
+    if ($null -eq $answer) { return }   # still sending
+    $reportTimer.Stop()
+    $State.ReportJob = $null
+    Set-ButtonEnabled $U.reportBack $true
+    $U.reportGame.Enabled = $U.reportGame.Items.Count -gt 1
+    if ($answer.Id) {
+        $State.ReportSent[$s.Key] = $answer.Id
+        $U.reportSend.Text = 'Sent'
+        Set-ReportResult "Sent. Your report number is $($answer.Id)." $C.Good
+        Write-AppLog "report sent for the game $($s.Name), number $($answer.Id)"
+    } else {
+        $U.reportNote.ReadOnly = $false
+        $U.reportSend.Text = 'Try again'
+        Set-ButtonEnabled $U.reportSend $true
+        Set-ReportResult $answer.Error $C.Danger
+        Write-AppLog "report for the game $($s.Name) not sent: $($answer.Error)"
+    }
+}
+
+$reportTimer = New-Object Windows.Forms.Timer
+$reportTimer.Interval = 200
+$reportTimer.Add_Tick({ try { Receive-ReportSend } catch { $reportTimer.Stop(); $State.ReportJob = $null; Write-AppLog $_.Exception.ToString(); Set-ButtonEnabled $U.reportBack $true; $U.reportSend.Text = 'Try again'; Set-ButtonEnabled $U.reportSend $true; Set-ReportResult 'The report was not sent: the app had a problem while sending it.' $C.Danger } })
+
+$U.sendReport.Add_Click({ Show-ReportScreen '' })
+$U.buildReport.Add_Click({ if ($State.Build) { Show-ReportScreen $State.Build.Name } else { Show-ReportScreen '' } })
+$U.reportGame.Add_SelectedIndexChanged({ if (-not $State.ReportFilling) { Update-ReportText } })
+$U.reportSend.Add_Click({ Start-ReportSend })
+$U.reportNote.Add_TextChanged({ if (-not $U.reportNote.Focused) { $U.reportHint.Visible = -not $U.reportNote.Text } })
+$U.reportBack.Add_Click({ if (-not $State.ReportJob) { $State.Report = $null; Show-Screen $(if ($State.ReportFrom) { $State.ReportFrom } else { 'welcome' }) } })
+# a multi-line box of .NET Framework has no Ctrl+A of its own
+$U.reportBox.Add_KeyDown({ param($sender, $e) if ($e.Control -and $e.KeyCode -eq 'A') { $sender.SelectAll(); $e.SuppressKeyPress = $true } })
+$U.reportNote.Add_KeyDown({ param($sender, $e) if ($e.Control -and $e.KeyCode -eq 'A') { $sender.SelectAll(); $e.SuppressKeyPress = $true } })
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Make it faster: compile the vector programs that were recorded while the game was played. The same port.sh as the build, with
 # --no-explore (about 10 seconds for God of War II instead of minutes) and the patch options the game was built with, which
 # app.json keeps. Shown on the Done screen and under the Play buttons of the welcome screen; the build screen is the usual one.
@@ -2638,11 +2966,18 @@ function Start-Faster([string]$name) {
 # Make one file: a built game packed into one .exe that runs on another PC.
 # Three steps through the same build screen: (1) scripts\pack_runner.sh makes the game's program once more, linked so that it needs
 # no other file (build\pack-<name>, a folder of its own: the normal build and Play are not touched); (2) extract_disc.py extract
-# copies the files off the disc image into games\<name>\disc_files, (3) extract_disc.py bundle writes <folder>\<name>.exe. The
+# copies the files off the disc image into games\<name>\disc_files, (3) extract_disc.py bundle packs them smaller (compressed blocks)
+# into <folder>\<name>.ps2pack.part and renames that to <folder>\<name>.exe at the end. The
 # copied disc files are deleted again afterwards (they are as big as the disc, only the pack needs them, and step 2 makes them
 # again in under a minute). The player's own disc image, built game and saves are never changed.
 
 $PackHint = 'Puts the game into one file you can copy to another PC. It is about as big as the disc. Only for your own copy.'
+
+# Windows does not start a program file of 4 GB or more ("This app can't run on your PC", issue #200). A game still that big
+# after packing comes as two files: <name>.exe and its data, <name>.ps2pack, which has to stay beside it (extract_disc.py bundle
+# decides from the packed size).
+$PackLimit = 4GB - 1
+function Get-PackDataFile([string]$out) { [IO.Path]::ChangeExtension($out, '.ps2pack') }
 
 # What a pack of this game needs, or why it cannot start: @{ Error = <plain sentence> } or @{ Iso; Size; Extras }.
 function Get-PackPlan([string]$name) {
@@ -2672,7 +3007,9 @@ function Remove-PackFiles([string]$name) {
 # After a pack that stopped (failed or cancelled): no copied disc files and no half-written file.
 function Clear-PackLeftovers($b) {
     Remove-PackFiles $b.Name
-    if ($b.Pack.Writing -and -not $b.Pack.Done) { try { Remove-Item -LiteralPath $b.Pack.Out -Force -ErrorAction Stop } catch { } }
+    if ($b.Pack.Writing -and -not $b.Pack.Done) {
+        foreach ($f in @($b.Pack.Out, (Get-PackDataFile $b.Pack.Out), ((Get-PackDataFile $b.Pack.Out) + '.part'))) { try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop } catch { } }
+    }
 }
 
 # The button "Make one file": say what it does, ask where to put it, then run.
@@ -2684,9 +3021,18 @@ function Start-PackAsk([string]$name) {
     $plan = Get-PackPlan $name
     if ($plan.ContainsKey('Error')) { [void][Windows.Forms.MessageBox]::Show($plan.Error, $AppTitle, 'OK', 'Information'); return }
     $size = Format-Size ($plan.Size + 70MB)
-    $text = "Make one file of '$name'?`n`nThis puts the game into one file you can copy to another PC. It is about as big as the disc (about $size). Only for your own copy."
+    $text = "Make one file of '$name'?`n`nThis puts the game into one file you can copy to another PC. The disc is packed smaller on the way, so the file is a little smaller than the disc (at most about $size). Only for your own copy."
+    if ($plan.Size -ge $PackLimit) {
+        # the disc alone is over 4 GB: packed it may still fit, so
+        # the bundler decides from the packed size and Complete-Pack says which it was
+        $text += "`n`nThis game is bigger than 4 GB, more than Windows can start as one program. If it is still that big packed, it becomes two files: $name.exe and $name.ps2pack. Then keep both together in the same folder."
+    } elseif ($plan.Size + 70MB -ge $PackLimit) {
+        $text += "`n`nThis game is close to 4 GB, more than Windows can start as one program: if the file would still reach that packed, it becomes two files instead, $name.exe and $name.ps2pack. Then keep both together in the same folder."
+    }
     if ($plan.Extras) { $text += "`n`nThe extras you chose (widescreen, 60 fps ...) are not part of the one file: it plays like the plain disc." }
-    $text += "`n`nThe first time takes a few minutes more, because the game's program is made once more for it. Next you choose the folder to save the file in."
+    # the one-file program is made once per game (Start-PackRun); when it is there already, the first-time note would be wrong
+    if (-not (Test-Path -LiteralPath (Join-Path $Root "build\pack-$name\ps2run.exe"))) { $text += "`n`nThe first time takes a few minutes more, because the game's program is made once more for it." }
+    $text += "`n`nNext you choose the folder to save the file in."
     if ([Windows.Forms.MessageBox]::Show($text, $AppTitle, 'OKCancel', 'Question') -ne 'OK') { return }
     $dialog = New-Object Windows.Forms.FolderBrowserDialog
     $dialog.Description = "Choose the folder for $name.exe (about $size)"
@@ -2697,7 +3043,7 @@ function Start-PackAsk([string]$name) {
     $dialog.Dispose()
     if (-not $folder) { return }
     $out = Join-Path $folder "$name.exe"
-    if ((Test-Path -LiteralPath $out) -and ([Windows.Forms.MessageBox]::Show("There is a file '$name.exe' in that folder already. Replace it?", $AppTitle, 'YesNo', 'Question') -ne 'Yes')) { return }
+    if (((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath (Get-PackDataFile $out))) -and ([Windows.Forms.MessageBox]::Show("There is a file '$name.exe' (or '$name.ps2pack') in that folder already. Replace it?", $AppTitle, 'YesNo', 'Question') -ne 'Yes')) { return }
     # room for the copied disc files here, and for the file where it goes
     foreach ($check in @(@{ Path = $Root; Need = ($plan.Size + 1GB); Where = 'the app''s folder' }, @{ Path = $folder; Need = ($plan.Size + 200MB); Where = 'the folder you chose' })) {
         $drive = [IO.Path]::GetPathRoot($check.Path)
@@ -2743,9 +3089,9 @@ function Start-PackRun([string]$name, [string]$folder) {
     $U.buildExtras.Text = "The file will be saved as: $out"
     Set-LogPlace
     Set-Status 'Getting ready' ''
-    $U.cancel.Visible = $true; $U.retry.Visible = $false; $U.buildBack.Visible = $false
+    $U.cancel.Visible = $true; $U.retry.Visible = $false; $U.buildBack.Visible = $false; $U.buildReport.Visible = $false
     $first = if (Test-Path -LiteralPath $runner) { 4 } else { 50 }   # the program is made once per game; later only a check
-    $b.Plan = @(@{ Id = 'packrunner'; Weight = $first }, @{ Id = 'packextract'; Weight = 24 }, @{ Id = 'packbundle'; Weight = 26 })
+    $b.Plan = @(@{ Id = 'packrunner'; Weight = $first }, @{ Id = 'packextract'; Weight = 18 }, @{ Id = 'packbundle'; Weight = 36 })
     $sum = 0.0
     foreach ($s in $b.Plan) { $sum += $s.Weight }
     $base = 0.0
@@ -2762,11 +3108,20 @@ function Complete-Pack($b) {
     if (-not (Test-Path -LiteralPath $out)) { Set-BuildFailed $b 'The file was not made. The log has the details.'; return }
     $b.Pack.Done = $true
     $size = (Get-Item -LiteralPath $out).Length
+    $data = Get-PackDataFile $out
+    $two = Test-Path -LiteralPath $data   # the bundler writes it only for a game of 4 GB or more
+    if ($two) { $size += (Get-Item -LiteralPath $data).Length }
     Remove-PackFiles $b.Name
     $State.Game = $b.Name
     $State.PackOut = $out
     $U.packStatus.Text = "Done: $out"
-    $U.packDetail.Text = ("Size: {0}. Copy this one file to another PC and double-click it: nothing else is needed.`n`n" -f (Format-Size $size)) +
+    $U.packTitle.Text = if ($two) { 'Your game files are ready' } else { 'Your one file is ready' }
+    $how = if ($two) {
+        "Size: {0}. This game is bigger than 4 GB, more than Windows can start as one program, so it is two files: {1} and {2}. Copy both together into the same folder on the other PC and double-click {1}.`n`n" -f (Format-Size $size), [IO.Path]::GetFileName($out), [IO.Path]::GetFileName($data)
+    } else {
+        "Size: {0}. Copy this one file to another PC and double-click it: nothing else is needed.`n`n" -f (Format-Size $size)
+    }
+    $U.packDetail.Text = $how +
         "Its saves and settings are kept in a folder called 'saves' next to the file. The first start can take up to ten seconds.`n`n" +
         "This is only for your own copy of the game: please do not share it.`n`n" +
         "The temporary copy of the disc files was deleted again; $($b.Name) here in the app is as it was."
@@ -3125,7 +3480,8 @@ $U.another.Add_Click({
     $U.chooseSub.Text = 'Pick your disc, choose extras if you like, then press Build.'
     Show-Screen 'choose'
 })
-$U.close.Add_Click({ $form.Close() })
+# My games goes back to the list of games on the first screen (the window's own X still closes the app).
+$U.myGames.Add_Click({ Show-Screen 'welcome' })
 
 $form.Add_FormClosing({
     param($sender, $e)
@@ -3145,6 +3501,8 @@ $form.Add_KeyDown({
     if ($e.KeyCode -ne 'Escape') { return }
     if ($P['choose'].Visible) { $e.Handled = $true; $U.chooseBack.PerformClick() }
     elseif ($P['patches'].Visible) { $e.Handled = $true; $U.patchesDone.PerformClick() }
+    elseif ($P['report'].Visible) { $e.Handled = $true; $U.reportBack.PerformClick() }
+    elseif ($P['done'].Visible) { $e.Handled = $true; $U.myGames.PerformClick() }
 })
 $form.Add_Shown({ $form.Activate() })
 # The game window was in front while it recorded vector programs: look again when this window comes back.

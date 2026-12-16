@@ -12,9 +12,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
+#include <cfenv>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -33,11 +36,21 @@ std::uint32_t entry();
 void interpret(int unit, std::uint32_t pc);
 // AOT VU0 checks for a host stop at the same interval as the reference loop.
 bool stopped();
+// The flag stopped() reads (ps2::halted(), set when the window is closed). Compiled VU1 programs read it every 256 rounds of their
+// loops as a plain load (vurecomp_gen.cpp, #177).
+extern const std::atomic<bool> *g_stop;
+// The way out of a compiled VU1 program after 1000000 rounds of its loops, or when the runner stops; the first says so with the
+// interpreter's line (vu_micro.cpp).
+inline void give_up(int unit, std::uint32_t address, std::uint32_t rounds) {
+    if (rounds >= 1000000u) std::fprintf(stderr, "[vu%d] program at 0x%04X did not end\n", unit, address);
+}
 // A compiled VU0 program that calls subroutines (vurecomp_gen.cpp, vu0_calls): the key of the program that starts at `entry` in the VU0
 // code memory as it is now, and the way out when a call goes somewhere the program does not know (the registers and data memory are
 // already back as they were at the start; the whole program runs in the interpreter).
 std::uint64_t vu0_key(std::uint32_t entry);
 void vu0_restart(std::uint32_t entry);
+// Pause a compiled VU0 program at a poll loop until the EE modifies a VI register in mask.
+void vu0_yield(std::uint32_t mask);
 
 using ProgramFn = void (*)(Vu0Regs &r, std::uint8_t *mem);
 
@@ -50,13 +63,14 @@ struct Program {
 void register_programs(const Program *programs, std::uint32_t count);
 
 // The functions of the runner that generated code calls. A library made while the game runs (runtime/src/vu_live.cpp) is not
-// linked to the runner: it gets these five in a table when it is loaded.
+// linked to the runner: it gets these five in a table when it is loaded, and the stop switch (g_stop).
 struct LiveHost {
     void (*interpret)(int unit, std::uint32_t pc);
     void (*kick)(int unit, std::uint32_t address);
     std::uint32_t (*top)();
     std::uint32_t (*itop)();
     std::uint32_t (*entry)();
+    const std::atomic<bool> *stop;
 };
 
 inline std::uint32_t lower_major(std::uint32_t lo) { return lo >> 25; }
@@ -97,6 +111,30 @@ inline bool is_branch(std::uint32_t lo) {
     const std::uint32_t op = lower_major(lo);
     return op == 0x20 || op == 0x21 || op == 0x24 || op == 0x25 || (op >= 0x28 && op <= 0x2F && op != 0x2A && op != 0x2B);
 }
+// A VU0 IBEQ/IBNE poll loop that can only make progress when the EE changes a VI register.
+// Matches either the 2-instruction form (IBEQ/IBNE -1; NOP) or the 4-instruction form
+// (IBEQ/IBNE exit; NOP; B -3; NOP, used by Ratchet: Deadlocked).
+// All upper slots and lower delay slots must be plain NOPs, including the control bits.
+inline unsigned vu0_poll_mask(const std::uint8_t *code, std::uint32_t pc) {
+    std::uint32_t lo, hi, delay_lo, delay_hi;
+    std::memcpy(&lo, code + pc, 4);
+    std::memcpy(&hi, code + pc + 4u, 4);
+    std::memcpy(&delay_lo, code + ((pc + 8u) & 4095u), 4);
+    std::memcpy(&delay_hi, code + ((pc + 12u) & 4095u), 4);
+    const unsigned op = lo >> 25, is = (lo >> 11) & 15u, it = (lo >> 16) & 15u;
+    if ((op != 0x28 && op != 0x29) || is == it ||
+        hi != 0x2ffu || delay_hi != 0x2ffu || delay_lo != 0x8000033cu) return 0;
+    const unsigned mask = ((1u << is) | (1u << it)) & ~1u;
+    if ((lo & 0x7ffu) == 0x7ffu) return mask;
+    std::uint32_t b_lo, b_hi, b_delay_lo, b_delay_hi;
+    std::memcpy(&b_lo, code + ((pc + 16u) & 4095u), 4);
+    std::memcpy(&b_hi, code + ((pc + 20u) & 4095u), 4);
+    std::memcpy(&b_delay_lo, code + ((pc + 24u) & 4095u), 4);
+    std::memcpy(&b_delay_hi, code + ((pc + 28u) & 4095u), 4);
+    if (b_hi == 0x2ffu && b_lo == 0x400007fdu && b_delay_hi == 0x2ffu && b_delay_lo == 0x8000033cu) return mask;
+    return 0;
+}
+
 // A branch whose delay slot holds another branch: the compiled and the Wasm code leave it to the interpreter (upstream c243416).
 inline bool branch_in_delay_slot(const std::uint8_t *code, std::uint32_t mask, std::uint32_t pc) {
     std::uint32_t lo, hi, next_lo, next_hi;
@@ -531,36 +569,84 @@ inline bool reads_q(std::uint32_t hi) {
 
 enum QRead : std::uint8_t { kQDynamic, kQNew, kQOld };
 
-inline QRead q_read_kind(const std::uint8_t *code, std::uint32_t mask, std::uint32_t pc) {
+// Whether the instruction at `pc` that reads Q sees the quotient of the divide before it (kQNew), the one from before that divide (kQOld), or
+// it depends on the path (kQDynamic: the cycle counter decides). It looks only at the pairs of the program, `pcs` (reachable from `entry`):
+// a compiled VU1 program is found by its key over those pairs (program_key_moved), so code it never runs must not change what it computes
+// (an EFU instruction just before the entry made a later WAITP look long enough for the new quotient). It walks the paths back
+// from the read to the divide, takes up to three pairs before the divide as the pipeline it starts in (along the same paths; the program
+// starts with every unit idle), and works out on each whether the divide is done when the read issues. A path that reaches the entry
+// without a divide has none in flight (each run starts with no quotient pending) and counts for neither side.
+inline QRead q_read_kind(const std::uint8_t *code, std::uint32_t mask, const std::vector<std::uint32_t> &pcs, std::uint32_t entry, std::uint32_t pc) {
     const auto load = [&](std::uint32_t a, std::uint32_t &lo, std::uint32_t &hi) {
         std::memcpy(&lo, code + (a & mask), 4);
         std::memcpy(&hi, code + (a & mask) + 4, 4);
     };
+    pc &= mask;
+    entry &= mask;
+    std::vector<std::uint8_t> in((mask + 1u) / 8u, 0), direct((mask + 1u) / 8u, 0);
+    for (std::uint32_t a : pcs) in[(a & mask) >> 3] = 1;
+    if (!in[pc >> 3]) return kQDynamic;
     {
         std::uint32_t lo, hi;
         load(pc, lo, hi);
         if (waits_q(lo, hi) || q_unit_latency(lo, hi)) return kQNew;
     }
+    // the branches of the program: target -> its delay slot, which goes on there
     std::vector<std::pair<std::uint32_t, std::uint32_t>> jumps;
-    for (std::uint32_t a = 0; a <= mask; a += 8) {
+    direct[entry >> 3] = 1;
+    for (std::uint32_t a : pcs) {
         std::uint32_t lo, hi;
         load(a, lo, hi);
-        if (!(hi & 0x80000000u) && is_branch(lo) && !is_jump_register(lo)) jumps.emplace_back(branch_target(lo, a, mask), (a + 8u) & mask);
+        if (!(hi & 0x80000000u) && is_branch(lo) && !is_jump_register(lo)) {
+            const std::uint32_t target = branch_target(lo, a, mask);
+            direct[target >> 3] = 1;
+            if (in[((a + 8u) & mask) >> 3] && in[target >> 3]) jumps.emplace_back(target, (a + 8u) & mask);
+        }
     }
+    // What runs just before `y` (the inverse of stall_plan's successors): the pair before it, unless that one is the delay slot of a jump or
+    // of the end and not itself a place the program can come to directly; and the delay slot of every branch to `y`.
     const auto preds = [&](std::uint32_t y) {
         std::vector<std::uint32_t> out;
-        std::uint32_t lo, hi;
-        load(y - 16u, lo, hi);
-        const bool jumped = !(hi & 0x80000000u) && is_branch(lo) && (is_unconditional(lo) || is_jump_register(lo));
-        if (!jumped && !(hi & 0x40000000u)) out.push_back((y - 8u) & mask);
+        const std::uint32_t x = (y - 8u) & mask, b = (y - 16u) & mask;
+        if (in[x >> 3]) {
+            bool continues = true;
+            if (in[b >> 3]) {
+                std::uint32_t lo, hi;
+                load(b, lo, hi);
+                const bool lower_op = !(hi & 0x80000000u);
+                if ((hi & 0x40000000u) || (lower_op && is_jump_register(lo))) continues = false;
+                else if (lower_op && is_branch(lo)) continues = !is_unconditional(lo);
+            }
+            if (continues || direct[x >> 3]) out.push_back(x);
+        }
         for (const auto &[target, slot] : jumps)
-            if (target == (y & mask)) out.push_back(slot);
+            if (target == y && std::find(out.begin(), out.end(), slot) == out.end()) out.push_back(slot);
         return out;
     };
-    const auto complete = [&](const std::vector<std::uint32_t> &back, std::uint32_t latency) {
-        std::vector<std::uint32_t> order;
-        const std::uint32_t div = back.back();
-        for (std::uint32_t k = 3; k > 0; --k) order.push_back((div - 8u * k) & mask);
+    // the pairs that may run in the three cycles before the divide at `div`, oldest first; shorter where the program starts
+    const auto contexts = [&](std::uint32_t div) {
+        std::vector<std::vector<std::uint32_t>> out;
+        std::vector<std::vector<std::uint32_t>> stack{{div}};
+        while (!stack.empty() && out.size() < 64) {
+            const std::vector<std::uint32_t> chain = std::move(stack.back());
+            stack.pop_back();
+            const std::vector<std::uint32_t> from = preds(chain.back());
+            if (chain.size() == 4 || from.empty() || chain.back() == entry) {
+                std::vector<std::uint32_t> c(chain.rbegin(), chain.rend() - 1);
+                out.push_back(std::move(c));
+                if (chain.size() == 4 || from.empty()) continue;
+            }
+            for (std::uint32_t p : from) {
+                std::vector<std::uint32_t> next = chain;
+                next.push_back(p);
+                stack.push_back(std::move(next));
+            }
+        }
+        return out;
+    };
+    // on one path (read ... divide, backwards) and one start: is the divide done when the read issues?
+    const auto complete = [&](const std::vector<std::uint32_t> &context, const std::vector<std::uint32_t> &back, std::uint32_t latency) {
+        std::vector<std::uint32_t> order = context;
         order.insert(order.end(), back.rbegin(), back.rend());
         std::uint32_t ready[32][4] = {}, vi_ready[16] = {};
         std::uint32_t cycle = 0, issued = 0, p_ready = 0;
@@ -571,14 +657,14 @@ inline QRead q_read_kind(const std::uint8_t *code, std::uint32_t mask, std::uint
             cycle = issue(u, cycle + 1u, ready, vi_ready);
             if (u.p_wait) cycle = std::max(cycle, p_ready);
             if (u.p_set) p_ready = cycle + u.p_set;
-            if (i == 3) issued = cycle;
+            if (i == context.size()) issued = cycle;
             retire(u, cycle, ready, vi_ready);
         }
         return cycle >= issued + latency;
     };
     bool any_new = false, any_old = false;
     unsigned budget = 4096;
-    std::vector<std::vector<std::uint32_t>> stack{{pc & mask}};
+    std::vector<std::vector<std::uint32_t>> stack{{pc}};
     while (!stack.empty()) {
         if (!--budget) return kQDynamic;
         const std::vector<std::uint32_t> path = std::move(stack.back());
@@ -588,7 +674,8 @@ inline QRead q_read_kind(const std::uint8_t *code, std::uint32_t mask, std::uint
             std::uint32_t lo, hi;
             load(at, lo, hi);
             if (const std::uint32_t latency = q_unit_latency(lo, hi)) {
-                (complete(path, latency) ? any_new : any_old) = true;
+                for (const std::vector<std::uint32_t> &context : contexts(at)) (complete(context, path, latency) ? any_new : any_old) = true;
+                if (any_new && any_old) return kQDynamic;
                 continue;
             }
             if (waits_q(lo, hi) || path.size() > 15) {
@@ -597,7 +684,7 @@ inline QRead q_read_kind(const std::uint8_t *code, std::uint32_t mask, std::uint
             }
         }
         const std::vector<std::uint32_t> from = preds(at);
-        if (from.empty()) any_new = true;
+        if (from.empty() && at != entry) any_new = true;
         for (std::uint32_t p : from) {
             std::vector<std::uint32_t> next = path;
             next.push_back(p);
@@ -704,6 +791,9 @@ PS2_VU_INLINE v4u vload_ptr(const void *p) {
 }
 PS2_VU_INLINE v4u vsplat(std::uint32_t x) { return v4u{x, x, x, x}; }
 PS2_VU_INLINE v4u vsel(v4u old, v4u now, v4u mask) { return (now & mask) | (old & ~mask); }
+// The lanes of `v` in the order A, B, C, D (OPMULA and OPMSUB of the compiled programs turn their operands with it).
+template <int A, int B, int C, int D>
+PS2_VU_INLINE v4u vswz(v4u v) { return __builtin_shufflevector(v, v, A, B, C, D); }
 // What the vector units do to every number they take in or give out: an exponent of 255 is an ordinary number that is cut
 // down to the largest float (0x7F7FFFFF), and a denormal becomes a zero with its sign.
 PS2_VU_INLINE v4u vfix_generic(v4u x) {
@@ -858,6 +948,27 @@ PS2_VU_INLINE std::uint32_t clip_value(const Vu0Regs &r, const Reg128 &s, std::u
         if (x < -lim) f |= 2u << (i * 2);
     }
     return ((r.clip << 6) | f) & 0xFFFFFFu;
+}
+
+// clip_value with vector instructions, for the compiled programs (the same bits on every input, tests/test_vu_clip.cpp). fp::key
+// makes a number with exponent 0 a zero and otherwise compares sign and magnitude as a signed integer, and the limit is the
+// magnitude of w (0 for exponent 0). So a lane is above +|w| when it is positive and its magnitude is above the limit, below
+// -|w| when it is negative and its magnitude is above it; a zero (or a flushed denormal) of either sign is neither.
+inline constexpr std::uint8_t kClipSpread[8] = {0, 1, 4, 5, 16, 17, 20, 21};
+PS2_VU_INLINE std::uint32_t vclip_value(const Vu0Regs &r, const Reg128 &s, std::uint32_t w) {
+#if defined(__SSE2__)
+    __m128i v;
+    std::memcpy(&v, &s, 16);
+    const __m128i zero_exp = _mm_cmpeq_epi32(_mm_and_si128(v, _mm_set1_epi32(0x7F800000)), _mm_setzero_si128());
+    const __m128i mag = _mm_andnot_si128(zero_exp, _mm_and_si128(v, _mm_set1_epi32(0x7FFFFFFF)));
+    const std::uint32_t lim = (w & 0x7F800000u) ? (w & 0x7FFFFFFFu) : 0u;
+    const __m128i above = _mm_cmpgt_epi32(mag, _mm_set1_epi32(static_cast<int>(lim)));
+    const unsigned pos = static_cast<unsigned>(_mm_movemask_ps(_mm_castsi128_ps(_mm_andnot_si128(v, above)))) & 7u;
+    const unsigned neg = static_cast<unsigned>(_mm_movemask_ps(_mm_castsi128_ps(_mm_and_si128(v, above)))) & 7u;
+    return ((r.clip << 6) | kClipSpread[pos] | (static_cast<std::uint32_t>(kClipSpread[neg]) << 1)) & 0xFFFFFFu;
+#else
+    return clip_value(r, s, w);
+#endif
 }
 
 PS2_VU_INLINE void clip(Vu0Regs &r, const Reg128 &s, std::uint32_t w) {
@@ -1239,9 +1350,16 @@ inline void efu(Vu0Regs &r, unsigned index, unsigned fs, unsigned fsf) {
 // instructions instead of six); a denormal may stay in the value, because every add, subtract and multiply that reads it sees the zero
 // it stands for. The flags see the same too (zero is "exponent 0", the sign bit is the same). Only where the bits themselves are read
 // (a store to memory, MAX, MINI, ABS, ITOF, MOVE, MTIR, the end of the program ...) the generator puts the second half first (vflush),
-// for exactly the lanes an add, subtract or multiply wrote since. Rounding is untouched: DAZ changes how operands are read, never how a
-// result is rounded (the flush-to-zero bit, which does, stays off: it disagrees with vfix for products just below the smallest normal
-// number).
+// for exactly the lanes an add, subtract or multiply wrote since. DAZ changes how operands are read, never how a result is rounded (the
+// flush-to-zero bit, which does, stays off: it disagrees with vfix for products just below the smallest normal number).
+//
+// The rounding: the vector units cut a sum, difference or product to 24 bits instead of rounding it to nearest (fp::add and fp::mul
+// in fpu.hpp, the model the interpreters and VU0 use). So the body also runs with the rounding control of MXCSR set to "toward zero".
+// For a product and for a sum of two numbers of the same sign that is the console's result to the bit; for a difference it is too,
+// except where the smaller operand has bits more than one place below the larger one's last place, which the console drops before it
+// subtracts (one unit in the last place, rare). Round to nearest was a unit off in about half of all inexact results: Call of Duty 3
+// builds a frame base with a float add of 2.5 and a page count, and the nearest rounding moved every texture whose 16 blocks start in
+// the first half of a GS page one page up (issue #128: no letters on the name entry keys).
 //
 // What keeps this exact against the compiler, which assumes the default MXCSR:
 //  - every float instruction of a program is in its body function, which is never inlined into the function that sets and restores
@@ -1249,7 +1367,8 @@ inline void efu(Vu0Regs &r, unsigned index, unsigned fs, unsigned fsf) {
 //    time of the call; a hop to the interpreter is done after the body has returned;
 //  - the compiler works out arithmetic on constants with the default rules, so no denormal constant may reach a float instruction:
 //    every value that becomes an operand goes through vopaque (no instruction, but the compiler no longer knows the value), except the
-//    constant vf00 and what comes from it alone (whole numbers) and the I register after a full vfix.
+//    constant vf00 and what comes from it alone (whole numbers). The same keeps the compiler from working out a sum or product of
+//    constants with its own rounding (to nearest) instead of the body's (toward zero).
 // Without SSE4.1 (and on other processors) nothing changes: the helpers below are the old eager ones and vflush does nothing.
 #if defined(__SSE4_1__) && !defined(PS2_VU_NO_DAZ)
 #define PS2_VU_DAZ 1
@@ -1266,6 +1385,8 @@ PS2_VU_INLINE void vhop(std::uint32_t &hop, std::uint32_t pc) { hop = pc; }
 #if PS2_VU_DAZ
 #define PS2_VU_BODY static __attribute__((noinline))
 inline constexpr unsigned kMxcsrDaz = 0x0040u;
+inline constexpr unsigned kMxcsrRoundZero = 0x6000u;  // rounding control 11: toward zero
+inline constexpr unsigned kMxcsrVu = kMxcsrDaz | kMxcsrRoundZero;  // what a body runs with
 PS2_VU_INLINE v4u vopaque(v4u x) {
     __m128i t = (__m128i)x;
     __asm__("" : "+x"(t));
@@ -1330,7 +1451,7 @@ PS2_VU_INLINE unsigned vcsr() {
 struct VuDaz {
     unsigned csr;
     bool on = true;  // false once the body has put MXCSR back itself (vkick_last)
-    VuDaz() : csr(vcsr()) { _mm_setcsr(csr | kMxcsrDaz); }
+    VuDaz() : csr(vcsr()) { _mm_setcsr(csr | kMxcsrVu); }
     ~VuDaz() {
         if (on) _mm_setcsr(csr);
     }
@@ -1340,7 +1461,7 @@ struct VuDaz {
 inline __attribute__((noinline)) void vkick(unsigned csr, int unit, std::uint32_t address) {
     _mm_setcsr(csr);
     vu::kick(unit, address);
-    _mm_setcsr(csr | kMxcsrDaz);
+    _mm_setcsr(csr | kMxcsrVu);
 }
 // The last XGKICK of a run: no add, subtract or multiply follows it on any path (the generator says so), so MXCSR stays as the caller
 // has it for the rest of the body.
@@ -1352,11 +1473,26 @@ inline __attribute__((noinline)) void vkick_last(VuDaz &daz, int unit, std::uint
 inline __attribute__((noinline)) void vefu(unsigned csr, Vu0Regs &r, unsigned index, unsigned fs, unsigned fsf) {
     _mm_setcsr(csr);
     efu(r, index, fs, fsf);
-    _mm_setcsr(csr | kMxcsrDaz);
+    _mm_setcsr(csr | kMxcsrVu);
 }
 #else
-#define PS2_VU_BODY static inline __attribute__((always_inline))
+#define PS2_VU_BODY static __attribute__((noinline))  // not inlined into the function that sets the rounding, as above
+// Opaque as above, so that a LOI just before cannot make the compiler work out vf00.w + I with its own rounding (to nearest; found by
+// scripts/test_vu_codegen.py: 1 + -FLT_MAX gave FF7FFFFF instead of the cut FF7FFFFE). Where no register constraint is known (Wasm,
+// which has no rounding control either) it stays a plain copy.
+#if defined(__x86_64__) || defined(__i386__)
+PS2_VU_INLINE v4u vopaque(v4u x) {
+    __asm__("" : "+x"(x));
+    return x;
+}
+#elif defined(__aarch64__)
+PS2_VU_INLINE v4u vopaque(v4u x) {
+    __asm__("" : "+w"(x));
+    return x;
+}
+#else
 PS2_VU_INLINE v4u vopaque(v4u x) { return x; }
+#endif
 PS2_VU_INLINE v4u vclamp(v4u x) { return vfix(x); }
 PS2_VU_INLINE v4u vclamp_result(v4f x) { return vfix((v4u)x); }
 PS2_VU_INLINE v4u vflush_value(v4u x, v4u) { return x; }
@@ -1370,12 +1506,40 @@ PS2_VU_INLINE v4u vsubd(v4u a, v4u b) { return vsubn(a, b); }
 PS2_VU_INLINE v4u vmuld(v4u a, v4u b) { return vmuln(a, b); }
 PS2_VU_INLINE v4u vmaddd(v4u acc, v4u a, v4u b) { return vmaddn(acc, a, b); }
 PS2_VU_INLINE v4u vmsubd(v4u acc, v4u a, v4u b) { return vmsubn(acc, a, b); }
+// No DAZ here, but the same rounding as above: toward zero for the body, the caller's (round to nearest, which nothing in the runtime
+// changes) for XGKICK and the elementary-function unit. Through <cfenv>, which also reaches the rounding mode of other processors.
+#if defined(FE_TOWARDZERO) && defined(FE_TONEAREST)
+inline void vround_body() { std::fesetround(FE_TOWARDZERO); }
+inline void vround_caller() { std::fesetround(FE_TONEAREST); }
+#else
+inline void vround_body() {}
+inline void vround_caller() {}
+#endif
 struct VuDaz {
     unsigned csr = 0;
+    bool on = true;  // false once the body has put the rounding back itself (vkick_last)
+    VuDaz() { vround_body(); }
+    ~VuDaz() {
+        if (on) vround_caller();
+    }
+    VuDaz(const VuDaz &) = delete;
+    VuDaz &operator=(const VuDaz &) = delete;
 };
-PS2_VU_INLINE void vkick(unsigned, int unit, std::uint32_t address) { vu::kick(unit, address); }
-PS2_VU_INLINE void vkick_last(VuDaz &, int unit, std::uint32_t address) { vu::kick(unit, address); }
-PS2_VU_INLINE void vefu(unsigned, Vu0Regs &r, unsigned index, unsigned fs, unsigned fsf) { efu(r, index, fs, fsf); }
+inline __attribute__((noinline)) void vkick(unsigned, int unit, std::uint32_t address) {
+    vround_caller();
+    vu::kick(unit, address);
+    vround_body();
+}
+inline __attribute__((noinline)) void vkick_last(VuDaz &daz, int unit, std::uint32_t address) {
+    vround_caller();
+    daz.on = false;
+    vu::kick(unit, address);
+}
+inline __attribute__((noinline)) void vefu(unsigned, Vu0Regs &r, unsigned index, unsigned fs, unsigned fsf) {
+    vround_caller();
+    efu(r, index, fs, fsf);
+    vround_body();
+}
 #endif
 
 }

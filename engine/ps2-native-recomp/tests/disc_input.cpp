@@ -12,6 +12,7 @@
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -350,6 +351,7 @@ void elf_tests() {
             put(elf, at + 0, 1u); put(elf, at + 4, off); put(elf, at + 8, vaddr);
             put(elf, at + 16, filesz); put(elf, at + 20, memsz); put(elf, at + 24, flags);
         };
+        put(elf, 52 + 56 * 32, 0x03E00008u);                      // jr ra: the code has instructions (zero bytes alone would be a window)
         add_ph(0, 52 + 56 * 32, 0x00100000u, 0x20u, 0x40u, 5u);   // main executable code
         add_ph(1, 0, 0x00000000u, 0u, 0u, 7u);                    // empty executable header at 0 (Champions of Norrath)
         add_ph(2, 0, 0x03000000u, 0u, 0x800u, 7u);                // empty executable header past 32 MiB (PES 6 / Onimusha)
@@ -366,6 +368,80 @@ void elf_tests() {
         check(img.segments().size() == 2 && img.segments()[0].address == 0x00100000u &&
               img.segments()[1].address == 0x00200000u && img.segments()[1].bytes.size() == 0x3000u,
               "Image::load: skips scratchpad/out-of-RAM headers and merges overlapping zero-file-size BSS segments");
+    }
+
+    // File bytes that are all zero are no code either: such an executable segment is a code window (Suikoden V links its overlays to
+    // 0x92A80 zero bytes at 0x00A51600 and the program calls into them), and an image there may reach to the end of the segment, past
+    // the usual 256 KiB. A zero-filled segment that is not executable stays data.
+    {
+        std::vector<std::uint8_t> elf(52 + 32 * 3 + 0x300);
+        std::memcpy(elf.data(), "\177ELF\1\1\1", 7);
+        put(elf, 24, 0x00100000u); put(elf, 28, 52u); put(elf, 42, std::uint16_t{32}); put(elf, 44, std::uint16_t{3});
+        const auto add_ph = [&](std::size_t idx, std::uint32_t off, std::uint32_t vaddr, std::uint32_t filesz, std::uint32_t memsz, std::uint32_t flags) {
+            const std::size_t at = 52 + idx * 32;
+            put(elf, at + 0, 1u); put(elf, at + 4, off); put(elf, at + 8, vaddr);
+            put(elf, at + 16, filesz); put(elf, at + 20, memsz); put(elf, at + 24, flags);
+        };
+        const std::uint32_t code = 52 + 32 * 3, zeros = code + 0x100, data = zeros + 0x100;
+        put(elf, code, 0x03E00008u);                                     // jr ra: the program has code
+        add_ph(0, code, 0x00100000u, 0x100u, 0x100u, 5u);
+        add_ph(1, zeros, 0x00A51600u, 0x100u, 0x92A80u, 7u);             // the overlay segment: zero bytes in the file
+        add_ph(2, data, 0x00300000u, 0x100u, 0x100u, 6u);                // zero-filled data
+
+        const auto wins = recomp::code_windows(elf);
+        check(wins.size() == 1 && wins[0] == 0x00A50000u, "code_windows: an executable segment of zero bytes is a window");
+        check(recomp::window_cap(elf, 0x00A50000u) == 0x98000u && recomp::window_cap(elf, 0x00100000u) == recomp::kWindowCap,
+              "window_cap: a window segment longer than kWindowCap reaches to its end, other places keep kWindowCap");
+        const auto img = recomp::Image::load(elf);
+        check(img.segments().size() == 2 && img.segments()[0].address == 0x00100000u && img.segments()[1].address == 0x00300000u,
+              "Image::load: the zero-filled window is not translated, zero-filled data is kept");
+        const auto code_segs = recomp::code_segments(elf), file_segs = recomp::file_segments(elf);
+        check(code_segs.size() == 1 && code_segs[0].first == 0x00100000u && file_segs.size() == 2 && file_segs[1].first == 0x00300000u,
+              "code_segments/file_segments: the zero-filled window is neither program code nor file contents");
+
+        std::vector<std::uint8_t> ram(0x00B00000u);
+        for (std::uint32_t a = 0x00A51600u; a < ram.size(); a += 0x100) ram[a] = 1;   // the overlay and the game's data past it
+        check(recomp::window_extent(ram.data(), static_cast<std::uint32_t>(ram.size()), 0x00A50000u) == recomp::kWindowCap &&
+                  recomp::window_extent(ram.data(), static_cast<std::uint32_t>(ram.size()), 0x00A50000u, recomp::window_cap(elf, 0x00A50000u)) == 0x98000u,
+              "window_extent: stops at its cap, the window's cap covers the whole overlay but not the memory past its segment");
+    }
+
+    // Two file-backed images at one address are alternative code, while ordinary code under
+    // an empty window or in partially overlapping executable segments stays available for AOT.
+    for (const bool reverse : {false, true}) {
+        constexpr std::uint32_t headers = 52, payload = headers + 7 * 32;
+        constexpr std::uint32_t main = 0x00100000, overlay = 0x01780000;
+        constexpr std::uint32_t short_code = 0x03E00008, long_code = 0x24020001;
+        std::vector<std::uint8_t> elf(payload + 0x200);
+        std::memcpy(elf.data(), "\177ELF\1\1\1", 7);
+        put(elf, 24, main); put(elf, 28, headers); put(elf, 42, std::uint16_t{32}); put(elf, 44, std::uint16_t{7});
+        const auto add_ph = [&](std::uint32_t index, std::uint32_t offset, std::uint32_t addr, std::uint32_t size, std::uint32_t mem) {
+            const std::uint32_t at = headers + index * 32;
+            put(elf, at, 1u); put(elf, at + 4, offset); put(elf, at + 8, addr);
+            put(elf, at + 16, size); put(elf, at + 20, mem); put(elf, at + 24, 7u); put(elf, at + 28, 4u);
+        };
+        put(elf, payload, 0x03E00008u); put(elf, payload + 0x40, short_code);
+        put(elf, payload + 0x80, long_code); put(elf, payload + 0xC0, 0x24020002u);
+        put(elf, payload + 0x100, 0x24020003u);
+        add_ph(0, payload, main, 0x40, 0x40);
+        add_ph(1, 0, main - 0x4000, 0, 0x8000);
+        add_ph(2, payload + 0xC0, main + 0x8000, 0x40, 0x80);
+        add_ph(3, payload + 0x100, main + 0x8040, 0x40, 0x80);
+        add_ph(reverse ? 6 : 4, payload + 0x40, overlay, 0x40, 0x7140);
+        add_ph(5, payload + 0x80, overlay, 0x40, 0x40100);
+        add_ph(reverse ? 4 : 6, 0, overlay, 0, 0x8000);
+        const auto windows = recomp::code_windows(elf);
+        check(windows == std::vector<std::uint32_t>{main - 0x4000, overlay} && recomp::window_cap(elf, overlay) == 0x44000,
+              "file-backed overlays share one window and its cap covers the largest image in either PHDR order");
+        const auto image = recomp::Image::load(elf);
+        check(image.segments().size() == 3 && image.word(main) == short_code && !image.word(overlay) &&
+                  recomp::code_segments(elf).size() == 3 && recomp::file_segments(elf).size() == 3,
+              "file-backed overlays are excluded from AOT while intersecting ordinary code stays available");
+        std::uint32_t entry = 0, loaded_code = 0;
+        const bool loaded = ps2::load_elf(elf, entry);
+        std::memcpy(&loaded_code, ps2::g_ram + overlay, sizeof loaded_code);
+        check(loaded && entry == main && loaded_code == (reverse ? short_code : long_code),
+              "runtime ELF loading retains the later file-backed overlay in RAM");
     }
 }
 
@@ -417,8 +493,9 @@ void disc_bundle_tests() {
     std::error_code ec;
     std::filesystem::remove(bundle_path, ec);
 
+    std::vector<std::uint8_t> blob(128, 0x90);  // synthetic runner prefix
+    std::uint64_t payload_start = 0;
     {
-        std::vector<std::uint8_t> blob(128, 0x90);  // synthetic runner prefix
         const auto append_bytes = [&](const void *src, std::size_t len) -> std::uint64_t {
             const std::uint64_t off = blob.size();
             const auto *p = static_cast<const std::uint8_t *>(src);
@@ -427,6 +504,7 @@ void disc_bundle_tests() {
         };
 
         const std::uint64_t bundle_start = blob.size();
+        payload_start = bundle_start;
         const std::uint64_t boot_off = append_bytes(boot_arg, 11);
         const std::uint64_t meta_off = append_bytes(img.data() + 16 * S, 5 * S);
         const std::uint64_t cnf_off = append_bytes(cnf_text, 19);
@@ -471,14 +549,209 @@ void disc_bundle_tests() {
     const auto data = iop::kernel::read_disc_file("cdrom0:\\SYSTEM.CNF;1");
     check(data.size() == 19 && std::memcmp(data.data(), cnf_text, 19) == 0, "disc_bundle: virtual disc file reads back from bundle");
     std::filesystem::remove(bundle_path, ec);
+
+    // The split layout (a game too big for one Windows program file): the program ends with the data file's name, its length and
+    // "PS2PACKS"; the data file beside it holds the payload from bundle_start on, with the same offsets.
+    const auto dir = std::filesystem::temp_directory_path() / "ps2-disc-bundle-split";
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    const std::string data_name = "game.ps2pack";
+    const auto program_path = dir / "game.exe";
+    const auto data_path = dir / data_name;
+    {
+        std::ofstream prog(program_path, std::ios::binary);
+        prog.write(reinterpret_cast<const char *>(blob.data()), static_cast<std::streamsize>(payload_start));
+        const std::uint32_t len = static_cast<std::uint32_t>(data_name.size());
+        prog.write(data_name.data(), len);
+        prog.write(reinterpret_cast<const char *>(&len), 4);
+        prog.write("PS2PACKS", 8);
+        std::ofstream dat(data_path, std::ios::binary);
+        dat.write(reinterpret_cast<const char *>(blob.data() + payload_start), static_cast<std::streamsize>(blob.size() - payload_start));
+    }
+    info = {};
+    check(disc::detect_self_bundle(&info, program_path.string()), "disc_bundle: split pack found through the program's tail");
+    check(info.game_id == "testgame" && info.boot_elf_arg == boot_arg, "disc_bundle: split pack's TOC read at its offset");
+    check(disc::open(disc::kBundleSentinel), "disc_bundle: split pack mounts as virtual disc");
+    const auto split_data = iop::kernel::read_disc_file("cdrom0:\\SYSTEM.CNF;1");
+    check(split_data.size() == 19 && std::memcmp(split_data.data(), cnf_text, 19) == 0, "disc_bundle: split pack file reads back");
+    check(disc::detect_self_bundle(&info, data_path.string()), "disc_bundle: the data file alone opens too (--disc)");
+    const auto lonely_path = dir / "lonely.exe";  // a program whose data file is not there
+    {
+        std::ofstream prog(lonely_path, std::ios::binary);
+        prog.write(reinterpret_cast<const char *>(blob.data()), static_cast<std::streamsize>(payload_start));
+        const std::string gone = "gone.ps2pack";
+        const std::uint32_t len = static_cast<std::uint32_t>(gone.size());
+        prog.write(gone.data(), len);
+        prog.write(reinterpret_cast<const char *>(&len), 4);
+        prog.write("PS2PACKS", 8);
+    }
+    check(!disc::detect_self_bundle(&info, lonely_path.string()) && disc::bundle_problem().find("missing") != std::string::npos,
+          "disc_bundle: a missing data file is refused and said in plain words");
+    std::filesystem::remove_all(dir, ec);
+}
+
+// A deflate stream of one stored block (RFC 1951 3.2.4: BFINAL=1, BTYPE=00, LEN, NLEN, the bytes): the runtime's inflate takes it
+// like any other, so a hand-made pack can have compressed blocks without a compressor here (tests/pack_split.py packs real ones).
+std::vector<std::uint8_t> deflate_stored(const std::uint8_t *p, std::size_t n) {
+    std::vector<std::uint8_t> out = {0x01, static_cast<std::uint8_t>(n), static_cast<std::uint8_t>(n >> 8),
+                                     static_cast<std::uint8_t>(~n), static_cast<std::uint8_t>(~n >> 8)};
+    out.insert(out.end(), p, p + n);
+    return out;
+}
+
+// PS2PACK2: the disc's files in a stream of blocks, block 0 stored, blocks 1 and 2 deflated; SYSTEM.CNF lies
+// across the edge of blocks 0 and 1, BIG.BIN over all three, the last block shorter than the others.
+void disc_bundle_v2_tests() {
+    const std::size_t S = disc::kSector;
+    auto img = image(20, S);
+    std::size_t at = dots(img, 20 * S, 20, 20);
+    record(img, at, 30, 19, false, "SYSTEM.CNF;1");
+    const char *cnf_text = "BOOT2 = cdrom0:\\X;1";
+    constexpr std::uint32_t kBlock = 4096;
+    std::vector<std::uint8_t> stream(10000);
+    for (std::size_t i = 0; i < stream.size(); ++i) stream[i] = static_cast<std::uint8_t>(i * 7 + 3);
+    std::memcpy(stream.data() + 4090, cnf_text, 19);
+
+    struct Built {
+        std::vector<std::uint8_t> blob;
+        std::uint64_t block_table = 0;  // where the first index entry lies
+        std::uint64_t block2 = 0;       // where block 2's stored bytes lie
+    };
+    const auto build = [&]() {
+        Built b;
+        std::vector<std::uint8_t> &blob = b.blob;
+        blob.assign(128, 0x90);
+        const auto append = [&](const void *src, std::size_t len) {
+            const std::uint64_t off = blob.size();
+            blob.insert(blob.end(), static_cast<const std::uint8_t *>(src), static_cast<const std::uint8_t *>(src) + len);
+            return off;
+        };
+        const std::uint64_t bundle_start = blob.size();
+        const std::uint64_t boot_off = append("cdrom0:\\X;1", 11);
+        const std::uint64_t meta_off = append(img.data() + 16 * S, 5 * S);
+        disc::Ps2BundleBlock blocks[3] = {};
+        for (int i = 0; i < 3; ++i) {
+            const std::size_t from = static_cast<std::size_t>(i) * kBlock, len = std::min<std::size_t>(kBlock, stream.size() - from);
+            const std::vector<std::uint8_t> stored = i == 0 ? std::vector<std::uint8_t>(stream.begin() + from, stream.begin() + from + len)
+                                                            : deflate_stored(stream.data() + from, len);
+            blocks[i].offset = append(stored.data(), stored.size());
+            blocks[i].stored = static_cast<std::uint32_t>(stored.size());
+            blocks[i].codec = i == 0 ? 0 : 1;
+        }
+        b.block2 = blocks[2].offset;
+        disc::Ps2BundleBlockIndexHeader ih{};
+        std::memcpy(ih.magic, "BLK1", 4);
+        ih.block_size = kBlock;
+        ih.block_count = 3;
+        const std::uint64_t index_off = append(&ih, sizeof ih);
+        b.block_table = append(blocks, sizeof blocks);
+        const std::uint64_t toc_offset = blob.size();
+        int entries = 0;
+        const auto add_toc = [&](std::uint8_t kind, std::uint8_t flags, std::uint64_t disk_off, std::uint64_t b_off, std::uint64_t len, const std::string &vpath) {
+            disc::Ps2BundleTocEntryHeader hdr{};
+            hdr.kind = kind;
+            hdr.flags = flags;
+            hdr.path_len = static_cast<std::uint32_t>(vpath.size());
+            hdr.disk_offset = disk_off;
+            hdr.bundle_offset = b_off;
+            hdr.byte_length = len;
+            append(&hdr, sizeof hdr);
+            append(vpath.data(), vpath.size());
+            ++entries;
+        };
+        add_toc(disc::kBundleKindAsset, 0, 0, boot_off, 11, "boot_name.txt");
+        add_toc(disc::kBundleKindSpan, 0, 16 * S, meta_off, 5 * S, "__META__");
+        add_toc(disc::kBundleKindSpan, disc::kBundleFlagPacked, 30 * S, 4090, 19, "SYSTEM.CNF");
+        add_toc(disc::kBundleKindSpan, disc::kBundleFlagPacked, 40 * S, 0, stream.size(), "BIG.BIN");
+        add_toc(disc::kBundleBlockIndex, 0, stream.size(), index_off, sizeof ih + sizeof blocks, "__BLOCKS__");
+        disc::Ps2BundleFooter footer{};
+        std::memcpy(footer.magic, "PS2PACK2", 8);
+        footer.bundle_start = bundle_start;
+        footer.toc_offset = toc_offset;
+        footer.toc_size = blob.size() - toc_offset;
+        footer.total_sectors = kSectors;
+        footer.entry_count = static_cast<std::uint32_t>(entries);
+        std::strcpy(footer.game_id, "packed");
+        append(&footer, sizeof footer);
+        return b;
+    };
+    const auto write = [](const std::filesystem::path &path, const std::vector<std::uint8_t> &blob) {
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char *>(blob.data()), static_cast<std::streamsize>(blob.size()));
+    };
+    const auto dir = std::filesystem::temp_directory_path() / "ps2-disc-bundle-v2";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+
+    const Built good = build();
+    write(dir / "good.exe", good.blob);
+    disc::SelfBundleInfo info{};
+    check(disc::detect_self_bundle(&info, (dir / "good.exe").string()) && info.version == 2 && info.game_id == "packed",
+          "disc_bundle v2: PS2PACK2 footer and block index read");
+    check(disc::open(disc::kBundleSentinel), "disc_bundle v2: mounts as virtual disc");
+    const auto cnf = iop::kernel::read_disc_file("cdrom0:\\SYSTEM.CNF;1");
+    check(cnf.size() == 19 && std::memcmp(cnf.data(), cnf_text, 19) == 0, "disc_bundle v2: a file across a block edge reads back");
+    std::vector<std::uint8_t> big(5 * S);
+    check(disc::read(40, 5, big.data()) && std::memcmp(big.data(), stream.data(), stream.size()) == 0 &&
+              std::all_of(big.begin() + static_cast<std::ptrdiff_t>(stream.size()), big.end(), [](std::uint8_t v) { return v == 0; }),
+          "disc_bundle v2: stored and deflated blocks read back, up to the very end of the stream");
+    std::vector<std::uint8_t> last(S);
+    check(disc::read(44, 1, last.data()) && std::memcmp(last.data(), stream.data() + 4 * S, stream.size() - 4 * S) == 0,
+          "disc_bundle v2: the last sector alone (only the end of the short last block)");
+
+    Built damaged = good;  // block 2 says BTYPE=11, which deflate does not have
+    damaged.blob[static_cast<std::size_t>(damaged.block2)] = 0x07;
+    write(dir / "damaged.exe", damaged.blob);
+    check(disc::detect_self_bundle(&info, (dir / "damaged.exe").string()) && disc::open(disc::kBundleSentinel),
+          "disc_bundle v2: a pack with a damaged block still mounts");
+    std::fill(big.begin(), big.end(), 0xEE);
+    const bool read_ok = disc::read(40, 5, big.data());
+    check(read_ok && std::memcmp(big.data(), stream.data(), 2 * kBlock) == 0 &&
+              std::all_of(big.begin() + 2 * kBlock, big.end(), [](std::uint8_t v) { return v == 0; }),
+          "disc_bundle v2: a damaged block reads as zeros (and is said in the log), the others read right, no crash");
+
+    Built outside = good;  // block 1's stored bytes said to lie past the end of the file
+    const std::uint64_t far = 1ull << 40;
+    std::memcpy(outside.blob.data() + outside.block_table + sizeof(disc::Ps2BundleBlock), &far, 8);
+    write(dir / "outside.exe", outside.blob);
+    check(!disc::detect_self_bundle(&info, (dir / "outside.exe").string()), "disc_bundle v2: a block index pointing outside the file is refused");
+    std::filesystem::remove_all(dir, ec);
+}
+
+// tests/pack_split.py: reads the whole virtual disc of a pack the bundler made, through the runtime's reader, in reads of varying
+// length, into a file to compare with the disc. ps2discinputtest --read-pack <pack> <out>
+int read_pack(const char *pack, const char *out_path) {
+    if (!disc::open(pack)) {
+        std::fprintf(stderr, "read-pack: %s does not open\n", pack);
+        return 2;
+    }
+    const std::uint64_t sectors = disc::sector_count();
+    std::FILE *out = std::fopen(out_path, "wb");
+    if (!out) return 2;
+    static const std::uint32_t steps[] = {1, 3, 64, 7, 2, 129, 16, 5};
+    std::vector<std::uint8_t> buf;
+    std::uint64_t s = 0;
+    for (std::size_t k = 0; s < sectors; ++k) {
+        const std::uint32_t n = static_cast<std::uint32_t>(std::min<std::uint64_t>(steps[k % 8], sectors - s));
+        buf.assign(static_cast<std::size_t>(n) * disc::kSector, 0);
+        disc::read(static_cast<std::uint32_t>(s), n, buf.data());
+        std::fwrite(buf.data(), 1, buf.size(), out);
+        s += n;
+    }
+    std::fclose(out);
+    std::printf("read-pack: %llu sectors\n", static_cast<unsigned long long>(sectors));
+    return 0;
 }
 
 }
 
-int main() {
+int main(int argc, char **argv) {
+    if (argc == 4 && std::strcmp(argv[1], "--read-pack") == 0) return read_pack(argv[2], argv[3]);
     disc_tests();
     disc_folder_tests();
     disc_bundle_tests();
+    disc_bundle_v2_tests();
     irx_tests();
     elf_tests();
     boot_disc_tests();

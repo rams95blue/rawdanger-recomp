@@ -27,10 +27,9 @@ namespace iop = ps2::iop;
 namespace ikernel = ps2::iop::kernel;
 namespace kernel = ps2::kernel;
 
-int failed = 0, checks = 0;
+int failed = 0;
 bool g_verbose = false;
 void check(bool ok, const char *message) {
-    ++checks;
     if (!ok) {
         ++failed;
         std::fprintf(stderr, "FAIL: %s\n", message);
@@ -41,7 +40,6 @@ void show(const char *title, const std::string &text) {
     if (g_verbose) std::printf("--- %s\n%s%s", title, text.c_str(), text.empty() || text.back() == '\n' ? "" : "\n");
 }
 void check_has(const std::string &text, const char *part, const char *message) {
-    ++checks;
     if (!has(text, part)) {
         ++failed;
         std::fprintf(stderr, "FAIL: %s (wanted \"%s\" in:\n%s)\n", message, part, text.c_str());
@@ -93,13 +91,25 @@ void ee_part() {
     show("EE, main sleeps", kernel::thread_summary() + "\n" + kernel::thread_report());
     check_has(kernel::thread_summary(), "every EE thread waits: main thread asleep", "EE: a sleeping thread is said to sleep");
     check_has(kernel::thread_report(), "asleep (SleepThread", "EE: the thread line says it sleeps");
+
+    // StartThread: a small 0x800-byte stack starts at (stack + size) - 0x10, without subtracting kContextReserve (0x2A0).
+    const std::uint32_t tp = 0x1200u, stack = 0x200000u, size = 0x800u;
+    std::memset(ps2::g_ram + tp, 0, 40);
+    ps2::store(ps2::g_ram + tp + 4, 0x00102000u);  // entry
+    ps2::store(ps2::g_ram + tp + 8, stack);
+    ps2::store(ps2::g_ram + tp + 12, size);
+    ps2::store(ps2::g_ram + tp + 20, 1u);          // priority 1 (runs immediately since main is asleep)
+    const std::int32_t tid = syscall_with(0x20, tp);  // CreateThread
+    check(tid > 1, "EE: CreateThread creates a worker thread");
+    syscall_with(0x22, static_cast<std::uint32_t>(tid), 0);  // StartThread
+    check(c.r[29].w[0] == stack + size - 0x10u, "EE: StartThread keeps full small stack (no 0x2A0 reserve subtracted)");
 }
 
 // ---- IOP -----------------------------------------------------------------------------------------------------------------
 
 // Import tables inside the loaded image: thbase at 0x000, thsemap at 0x100, thevent at 0x200. Code: 0x300 (+16 each) are thread entries
-// made after the load (j <import stub>), 0x3C0 spins, 0x3E0 is the module start (jr ra).
-const std::vector<unsigned> kThbase{24, 33};
+// made after the load (j <import stub>), 0x340 polls (made after the load too), 0x3C0 spins, 0x3E0 is the module start (jr ra).
+const std::vector<unsigned> kThbase{24, 33, 20};
 const std::vector<unsigned> kThsemap{4, 8};
 const std::vector<unsigned> kThevent{4, 10};
 
@@ -197,6 +207,23 @@ void iop_part() {
     check_has(report, "asleep (SleepThread: waits for a wake-up)", "IOP: a sleep");
     check_has(report, "THREAD-REPORT-TEST", "IOP: the module a thread belongs to is named");
     check_has(iop::thread_summary(), "IOP threads run or are ready, 4 wait", "IOP: with one spinning thread not every thread waits");
+    check(!has(report, "IOP last register reads"), "IOP: no register reads are named when the code makes none");
+
+    // A thread that polls for ever: reads I_STAT and calls GetThreadId, again and again. The report names both, and where from.
+    const std::uint32_t poll = g_base + 0x340, get_id = stub(kThbase, 20, 0);
+    const std::uint32_t code[] = {0x3C081F80u, 0x8D021070u, 0x0C000000u | ((get_id >> 2) & 0x03FFFFFFu), 0, 0x1000FFFCu, 0};  // lui t0; lw v0, 0x1070(t0); jal; nop; b -4; nop
+    for (unsigned i = 0; i < 6; ++i) iop::set_ram32(poll + i * 4, code[i]);
+    const int poller = ikernel::create_thread(poll, 0x1000, 29, 0, 0, 0);
+    ikernel::start_thread(poller, 0);
+    iop::run(65536);
+    const std::string polling = iop::thread_report();
+    show("IOP, one thread polls", polling);
+    char want[120];
+    std::snprintf(want, sizeof want, "IOP last library calls: thbase #20 from 0x%08X by thread %d, ", poll + 16, poller);
+    check_has(polling, want, "IOP: the library call a thread makes for ever, and where from");
+    std::snprintf(want, sizeof want, ", next instruction 0x%08X, ", poll + 8);
+    check_has(polling, "IOP last register reads: 0x1F801070 = ", "IOP: the register a thread polls");
+    check_has(polling, want, "IOP: the instruction that polls it");
 }
 
 }  // namespace

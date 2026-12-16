@@ -157,8 +157,16 @@ int main(int argc, char **argv) {
     // Code wrap and 4 KiB data wrap, plus final flags with no microcode reader.
     add({{tc::sq(15, 1, 0, 256), tc::add(3, 1, 2) | tc::kEnd}, {tc::lq(15, 4, 0, 256), tc::kUnop}}, 4088);
     add({{tc::kLnop, tc::fmac(0x28, 0, 3, 1, 2) | tc::kEnd}, tc::kNop});
+    // A 4-instruction VU0 poll loop (IBEQ vi2, vi0, exit; NOP; B -3; NOP) compiles and yields/resumes via vu0_yield + vu0_vi_written.
+    add({{tc::iaddiu(2, 0, 1), tc::kUnop}, tc::kNop,
+         {tc::branch(0x28, 2, 0, 16, 48), tc::kUnop}, tc::kNop,
+         {tc::branch(0x20, 0, 0, 32, 16), tc::kUnop}, tc::kNop,
+         {tc::iaddiu(3, 0, 99), tc::kUnop | tc::kEnd}, tc::kNop});
     // A cycle without an end bit must stop at the reference interpreter's budget.
     add({{tc::iaddiu(1, 1, 1), tc::kUnop}, {tc::branch(0x20, 0, 0, 8, 0), tc::kUnop}, tc::kNop});
+    // A flag site nothing reads (the next ADD sets the flags again) whose lanes come from fp:: (operands with an exponent of 255):
+    // its sticky overflow bit must still reach the status, also when the status already holds the sticky zero and sign bits.
+    add({{tc::kLnop, tc::add(3, 1, 2)}, {tc::kLnop, tc::add(4, 5, 5)}, tc::kNop, tc::kNop, tc::kNop, {tc::kLnop, tc::kUnop | tc::kEnd}, tc::kNop});
     // The rules VU1 got from the original project (c243416, b7371e8) hold for compiled VU0 too: FSSET takes effect after the upper
     // instruction of its pair (the code must contain the late flag write), and a branch with a branch in its delay slot is left to the
     // interpreter (the whole VU0 program is refused, at the entry and further in).
@@ -243,7 +251,7 @@ static unsigned calls = 0, equivalent_calls = 0;
 static void equivalent(Vu0Regs &, std::uint8_t *) { ++equivalent_calls; ps2::vu::interpret(0, 0); }
 static void wrong(Vu0Regs &r, std::uint8_t *) { ++calls; r.vi[7] = 0xBAD; }
 static void compare(const std::vector<tc::Pair> &pairs, unsigned seed, unsigned entry = 0,
-                    int unit = 0, bool replace_code = true) {
+                    int unit = 0, bool replace_code = true, void (*init)(Vu0Regs &, std::uint8_t *) = nullptr) {
     const unsigned size = unit ? 16384u : 4096u;
     auto *code = unit ? g_vu1_code : g_vu0_code;
     auto *data = unit ? g_vu1_mem : g_vu0_mem;
@@ -254,7 +262,7 @@ static void compare(const std::vector<tc::Pair> &pairs, unsigned seed, unsigned 
     }
     auto &r = vu::regs(unit);
     std::memset(data, 0, size);
-    tc::random_init(r, data, seed);
+    if (init) { std::memset(&r, 0, sizeof r); init(r, data); } else tc::random_init(r, data, seed);
     const auto before = r;
     const std::vector<std::uint8_t> memory(data, data + size);
     vu::run(unit, entry);
@@ -327,6 +335,11 @@ int main(int argc, char **argv) {
     compare({{tc::kLnop, tc::fmac(0x28, 0, 3, 1, 2) | tc::kEnd}, tc::kNop}, 17);
     compare({{(0x24u << 25) | (1u << 11), tc::kUnop | tc::kEnd}, tc::kNop}, 17);
     compare({{tc::iaddiu(1, 1, 1), tc::kUnop}, {tc::branch(0x20, 0, 0, 8, 0), tc::kUnop}, tc::kNop}, 17);
+    compare({{tc::kLnop, tc::add(3, 1, 2)}, {tc::kLnop, tc::add(4, 5, 5)}, tc::kNop, tc::kNop, tc::kNop, {tc::kLnop, tc::kUnop | tc::kEnd}, tc::kNop}, 0, 0, 0, true, [](Vu0Regs &v, std::uint8_t *) {
+        v.vf[0].w[3] = 0x3F800000u;
+        for (int i = 0; i < 4; ++i) v.vf[1].w[i] = v.vf[2].w[i] = 0x7F900000u, v.vf[5].w[i] = 0x3F800000u;
+        v.status = 0x0C0u;
+    });
     // A branch in the delay slot of a branch: the interpreter runs it (compiled or not, the result must be the interpreter's).
     compare({{tc::branch(0x28, 1, 0, 0, 32), tc::kUnop}, {tc::branch(0x28, 1, 0, 8, 40), tc::kUnop}, {tc::kLnop, tc::kUnop | tc::kEnd},
              tc::kNop, {tc::kLnop, tc::kUnop | tc::kEnd}, {tc::kLnop, tc::kUnop | tc::kEnd}}, 23);
@@ -355,6 +368,28 @@ int main(int argc, char **argv) {
         compare(tc::random_program(0), 0); // verifier rejects and keeps exact result
         compare(tc::random_program(0), 0); // blacklisted, never called again
         if (calls != 1) return 3;
+    }
+    // Compiled 4-instruction VU0 poll loop: yields back to the EE, resumes on CTC2 (vu0_vi_written), and matches the interpreter.
+    {
+        const std::vector<tc::Pair> poll_prog = {
+            {tc::iaddiu(2, 0, 1), tc::kUnop}, tc::kNop,
+            {tc::branch(0x28, 2, 0, 16, 48), tc::kUnop}, tc::kNop,
+            {tc::branch(0x20, 0, 0, 32, 16), tc::kUnop}, tc::kNop,
+            {tc::iaddiu(3, 0, 99), tc::kUnop | tc::kEnd}, tc::kNop,
+        };
+        std::memset(g_vu0_code, 0, sizeof g_vu0_code);
+        for (unsigned k = 0; k < poll_prog.size(); ++k) std::memcpy(g_vu0_code + k * 8u, poll_prog[k].data(), 8);
+        vu::code_changed(0);
+        g_cpu.vu0 = {}; g_cpu.vu0.vf[0].w[3] = 0x3F800000u;
+        const std::uint64_t before = vu::g_vu0_compiled;
+        vu::run(0, 0);
+        if (!vu::vu0_polling() || g_cpu.vu0.tpc != 16u || g_cpu.vu0.vi[2] != 1u || g_cpu.vu0.vi[3] != 0u) return 6;
+        g_cpu.vu0.vi[2] = 0;
+        vu::vu0_vi_written(2);
+        if (vu::vu0_polling() || g_cpu.vu0.vi[3] != 99u) return 7;
+        const bool force_i = argc > 1 && std::string(argv[1]) == "force-interpret";
+        if (!force_i && vu::g_vu0_compiled == before) return 8;
+        vu::cancel_vu0_poll();
     }
     std::puts("VU0 exact full-state, wrap, registry, invalidation and fallback checks passed");
 }

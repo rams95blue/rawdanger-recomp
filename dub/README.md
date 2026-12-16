@@ -105,6 +105,12 @@ The launcher's **Voice pack** button (in its header) downloads it from
 `final\NAME.wav` (the silent lines, NAME the game's voice file; `NAME.jp.wav` a Japanese one), `final_text\en|ja\KEY.wav` (the
 unvoiced lines, keys in `dub\data\text_lines.csv`) and `dub_pack.json`; any 16-bit PCM WAV works.
 
+Players do not have to press anything: when the launcher builds the Enhanced Edition it asks GitHub for that zip and, if it
+is there and not already unpacked (same file), puts it in `dub\` before the build. When the release has no zip, or there is no
+network, the build goes on without a word. In the game, **Settings > Sound > AI voices** turns the pack's voices on or off:
+the voiceless lines at once, the silent English lines at the next Enhanced build (they are written into the disc). The header
+button stays for getting it by hand; launcher.ini `VoicePack=0` stops the automatic fetch.
+
 ## Who is speaking, and does the take sound like them
 
 Every take is checked against **its speaker's own voice**: the speaker the game names for the line (`references.csv`, the

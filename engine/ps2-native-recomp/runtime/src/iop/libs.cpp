@@ -56,6 +56,11 @@ namespace ps2::iop::kernel {
 
 namespace {
 
+// What the console's kernel spends between a DelayThread's time being up and the thread running again (see DelayThread below):
+// about 40 us of IOP time. An estimate, not a measurement. Suikoden V's wait ends with anything above a few microseconds; the
+// larger the value, the sooner.
+constexpr std::uint64_t kDelayWakeCycles = 1500;
+
 constexpr int kErrorUnknownThread = -407;
 constexpr int kErrorUnknownSema = -408;
 constexpr int kErrorUnknownEvent = -409;
@@ -365,10 +370,19 @@ void install_loadcore() {
         const std::uint32_t table = arg(c, 0);
         char raw[9] = {};
         std::memcpy(raw, ram_ptr(table + 12), 8);
-        register_library(raw, table);
+        // KE_LIBRARY_FOUND (-200) when the same library (same or newer version) is already resident:
+        // prevents a second LIBSD.IRX from replacing the first and hijacking its DMA4/DMA7 handlers.
+        c.r[2] = register_library(raw, table) ? 0u : static_cast<std::uint32_t>(-200);
+    });
+    def("loadcore", 7, "ReleaseLibraryEntries", [](Cpu &c) {
+        const std::uint32_t table = arg(c, 0);
+        if (table) {
+            char raw[9] = {};
+            std::memcpy(raw, ram_ptr(table + 12), 8);
+            release_library(raw, table);
+        }
         c.r[2] = 0;
     });
-    def("loadcore", 7, "ReleaseLibraryEntries", [](Cpu &c) { c.r[2] = 0; });
     def("loadcore", 12, "QueryBootMode", [](Cpu &c) { c.r[2] = 0; });
     def("loadcore", 27, "SetRebootTimeLibraryHandlingMode", [](Cpu &c) { c.r[2] = 0; });
 }
@@ -441,10 +455,28 @@ void install_thbase() {
         start_thread(t->id, arg(c, 1));
         c.r[2] = 0;
     });
+    // thbase #7 StartThreadArgs(thid, args, argp) (ps2sdk iop/system/threadman/src/thbase.c, AFL-2.0):
+    // copies `args` bytes from `argp` onto the top of the target thread's stack (8-byte aligned) so
+    // the caller can reuse or pop its own buffer before the target thread runs, then passes (args, copy).
     def("thbase", 7, "StartThreadArgs", [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
-        start_thread(t->id, arg(c, 1), arg(c, 2));
+        const std::uint32_t args = arg(c, 1);
+        const std::uint32_t argp = arg(c, 2);
+        std::uint32_t copy = 0;
+        std::uint32_t sp = (t->stack + t->stack_size) & ~0x7u;
+        if (args > 0 && argp != 0) {
+            const std::uint32_t aligned = (args + 7u) & ~7u;
+            if (aligned + 0x10u <= t->stack_size) {
+                copy = sp - aligned;
+                for (std::uint32_t i = 0; i < args; ++i) write8(copy + i, read8(argp + i));
+                sp = copy;
+            } else {
+                copy = argp;
+            }
+        }
+        start_thread(t->id, args, copy);
+        t->context.r[29] = sp - 0x10u;
         c.r[2] = 0;
     });
     auto exit_thread = [](Cpu &c) {
@@ -601,7 +633,12 @@ void install_thbase() {
         if (!t) return;
         const int id = t->id;
         block(c, kWaitDelay, 0);
-        schedule(now() + std::max<std::uint64_t>(1, usec_to_cycles(arg(c, 0))), Job{kJobDelayWake, static_cast<std::uint32_t>(id)});
+        // On the console the thread does not run again the cycle its time is up: the call, the timer interrupt, the alarm list and
+        // the two thread switches take tens of microseconds. Suikoden V's sound driver (SSM) relies on it. Its loop sleeps "a frame"
+        // with DelayThread(16666) and sends a stop for a voice group on every pass; the field-paced sound tick sees the group quiet
+        // only once a pass has slipped past it. Woken on the dot, the loop (16,666 us plus about 15 us of its own work) was shorter
+        // than an NTSC field of 16,683 us, never slipped, and the game waited forever after the throne room.
+        schedule(now() + kDelayWakeCycles + std::max<std::uint64_t>(1, usec_to_cycles(arg(c, 0))), Job{kJobDelayWake, static_cast<std::uint32_t>(id)});
     });
     def("thbase", 34, "GetSystemTime", [](Cpu &c) { write_clock(arg(c, 0), now()); c.r[2] = 0; });
     auto set_alarm = [](Cpu &c) {

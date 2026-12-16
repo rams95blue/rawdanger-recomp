@@ -25,6 +25,11 @@ unsigned max_internal_scale();
 const char *graphics_api();
 // rawdanger-recomp: the SMAA preset when SMAA is on: 1 low, 2 medium, 3 high, 4 ultra
 void set_smaa_quality(unsigned quality);
+// rawdanger-recomp v0.10.28: upstream's skip of a picture the game did not change (PS2_PRESENT_SKIP; not while frame generation or the
+// lens rain moves things over a still picture), and its counts (pictures shown, skipped)
+void set_present_skip(bool on);
+bool present_skip();
+void present_skip_counts(unsigned long long &shown, unsigned long long &skipped);
 unsigned smaa_quality();
 // v0.10.18: measure the GPU work of the frame after next, by kind and per drawing run, into the log ([bench], [bench-run]);
 // the same as PS2_GPU_BENCH=<vblank>,<repeats> but asked while the game runs (Settings > Debug)
@@ -96,4 +101,6 @@ int game_filter_pass();   // rawdanger-recomp: a developers' scene is on screen:
 // names of 1 to 3 letters, "" keeps the symbol); see gpu.cpp, draw_prompt_caps
 void set_button_prompts(const std::string labels[4]);
 bool reverb();
+void set_video_scale(std::uint32_t scale);
+std::uint32_t video_scale();
 }

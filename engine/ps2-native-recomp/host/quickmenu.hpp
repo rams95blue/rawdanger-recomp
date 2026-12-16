@@ -26,7 +26,7 @@ void set_popup_size(int size);
 int popup_size();
 
 enum class Command {
-    none, resume, save, load, look, scale, sharp_2d, fullscreen, keys, quit,
+    none, resume, save, load, look, scale, sharp_2d, overscan, fullscreen, keys, quit,
     change_keys,   // the main menu's entry that opens the keys page (the menu switches page by itself)
     key_edit,      // keys page: the highlighted line waits for a key (capturing() is true from now on)
     key_defaults,  // keys page: put back the default keys (asked once, like Quit)
@@ -54,6 +54,7 @@ enum class Command {
     window_size,   // Settings > Display: the window's size (presets; windowed only)
     game_blur,     // Settings > Picture: Original PS2 Post Processing Filter (the game's own glow, tint and haze)
     reverb,        // Settings > Sound: the sound chip's reverb (echo of rooms and tunnels)
+    ai_voices,     // Settings > Sound: the voice pack's AI voices (v0.10.28)
     subtitles,     // Settings > Sound: the voiced lines' subtitles in English or Japanese (v0.10.15)
     sharpen,       // Settings > Picture: contrast-adaptive sharpening (off / low / medium / high)
     black_bars,    // Settings > Picture: the cutscenes' black bars shown or left out
@@ -85,6 +86,7 @@ struct Values {
     std::string graphics_api_now;  // the API this run uses ("Vulkan", "Direct3D 12")
     int sharp_now = 1, sharp_next = 1;  // the 2D art filter (0 soft, 1 sharp, 2 sharpest): this run's, and keys.ini's for the next start
     bool sharp_locked = false;  // PS2_SHARP_2D is set
+    int overscan = 0;           // overscan crop preset (0 off, 1 3%, 2 5%, 3 7%, 4 10%)
     bool fullscreen = false;
     int widescreen = -1;           // the game's widescreen option: -1 the game has none, 0 off, 1 on
     bool menu_game_runs = true;    // the game goes on behind this menu
@@ -107,6 +109,7 @@ struct Values {
     std::string window_size;       // "1600 x 900", or "full screen"
     int game_blur = -1;            // the game's post processing: -1 this build has no switch for it, 0 off, 1 on (as on the console)
     bool reverb = true;
+    int ai_voices = -1;            // -1: no voice pack in dub\, 0 off, 1 on
     int subtitles = -1;            // -1: not in this game or no Japanese subtitles file, 0 English, 1 Japanese
     int key_prompts = -1;
     int black_bars = 100;

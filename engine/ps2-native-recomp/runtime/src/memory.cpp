@@ -4,6 +4,7 @@
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,7 +34,8 @@ void init_watch() {
     if (const char *spec = std::getenv("PS2_WATCH")) {
         std::uint32_t base = 0, len = 0;
         if (std::sscanf(spec, "%x,%x", &base, &len) == 2 && len) {
-            g_watch_base = base & (kRamSize - 1);
+            // a scratchpad range (0x70000000..0x70003FFF) stays as it is: its stores carry that address
+            g_watch_base = (base >> 14) == (kScratchpadBase >> 14) ? base : base & (kRamSize - 1);
             g_watch_end = g_watch_base + len;
             g_watch_on = true;
             g_store_ram_end = 0;  // every guest store takes st*_other, which checks the watch
@@ -206,8 +208,17 @@ void trap_unmapped(const char *what, std::uint32_t a) {
     std::fprintf(stderr, "\n");
 }
 
+// An access to an address that is not memory: the first 20 print, then one at each power of two with the running count, and
+// unmapped_report gives the total at the end of the run. A game that repeats a bad store millions of times (WRC 4 in the interpreter,
+// issue #127) filled the runner's 64 MB log with this one line. Only the printing is limited; the access does the same as before.
+std::atomic<std::uint64_t> g_unmapped{0};
+
 void unmapped(const char *what, std::uint32_t a) {
-    std::fprintf(stderr, "[mem] %s at unmapped 0x%08X (pc 0x%08X)\n", what, a, g_cpu.pc);
+    const std::uint64_t n = g_unmapped.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n < 20) std::fprintf(stderr, "[mem] %s at unmapped 0x%08X (pc 0x%08X)\n", what, a, g_cpu.pc);
+    else if (n == 20) std::fprintf(stderr, "[mem] %s at unmapped 0x%08X (pc 0x%08X); 20 so far, from now on only every power of two prints\n", what, a, g_cpu.pc);
+    else if ((n & (n - 1)) == 0)
+        std::fprintf(stderr, "[mem] %s at unmapped 0x%08X (pc 0x%08X); %llu so far\n", what, a, g_cpu.pc, static_cast<unsigned long long>(n));
     trap_unmapped(what, a);
 }
 
@@ -244,12 +255,30 @@ void write_slow(std::uint32_t a, T v) {
     }
     if (t.region == Region::Io) {
         if constexpr (sizeof(T) == 8) hw::write64(t.address, v);
-        else hw::write32(t.address, static_cast<std::uint32_t>(v));
+        else if constexpr (sizeof(T) == 4) hw::write32(t.address, v);
+        else if (const std::uint32_t aligned = t.address & ~3u; !(aligned >= 0x10008000u && aligned < 0x1000E000u)) {
+            // Registers where a write acts on bits (write 1 to clear or to toggle: INTC_STAT, INTC_MASK, D_STAT, timer flags) take the
+            // value as before; a read-modify-write would clear or toggle the bits of the lanes the store did not name.
+            hw::write32(t.address, static_cast<std::uint32_t>(v));
+        } else {
+            // Sub-word writes to a DMA channel's registers (e.g. sb to 0x10009001 clearing D1_CHCR.STR in Final Fantasy XII)
+            // modify only their byte/halfword lane within the aligned 32-bit register.
+            const std::uint32_t shift = (t.address & 3u) * 8u;
+            const std::uint32_t mask = (sizeof(T) == 1 ? 0xFFu : 0xFFFFu) << shift;
+            const std::uint32_t word = (hw::read32(aligned) & ~mask) | ((static_cast<std::uint32_t>(v) << shift) & mask);
+            hw::write32(aligned, word);
+        }
         return;
     }
     unmapped("write", a);
 }
 
+}
+
+void unmapped_report() {
+    if (const std::uint64_t n = g_unmapped.load(std::memory_order_relaxed))
+        std::fprintf(stderr, "[mem] %llu accesses to unmapped addresses in this run%s\n", static_cast<unsigned long long>(n),
+                     n > 20 ? " (the first 20 printed, then one at each power of two)" : "");
 }
 
 std::uint32_t physical(std::uint32_t a) {
@@ -298,6 +327,11 @@ inline T load_fast(std::uint32_t a) {
     const std::uint32_t p = physical(a);
     if (const std::uint8_t *host = ram_mirror(p)) {
         ++hw::g_slow_seq;
+        // A read through an uncached mirror is how a game looks at memory the IOP writes: what a SIF transfer delivers is read
+        // there, past the cache. The IOP runs behind the EE and catches up a slice at a time, so until now everything it wrote in
+        // a slice landed together and late; a loop that polls two transfers one after the other could find the second one done
+        // and the first one not. So the IOP is brought up to date before such a read (sync_iop_for_read: not when it is close).
+        if ((a >> 29) == 1) sync_iop_for_read();
         return load<T>(host);
     }
     if constexpr (sizeof(T) >= 4) {
