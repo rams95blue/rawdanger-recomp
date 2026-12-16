@@ -537,6 +537,14 @@ namespace RawDangerLauncher
                             "Settings > Debug: dump the textures the game draws, read this folder again, packs on or off.\r\n");
                     vars.Add(new KeyValuePair<string, string>("PS2_TEX_PACKS", packs));
                     vars.Add(new KeyValuePair<string, string>("PS2_TEX_DUMP_DIR", Path.Combine(Settings.ExeDir, "texture_dump")));
+                    // the live map: the floors' maps kept by the game window (maps\), and the map screen's sheet of paper it is drawn on
+                    vars.Add(new KeyValuePair<string, string>("PS2_MAP_DIR", Path.Combine(Settings.ExeDir, "maps")));
+                    foreach (string art in new string[] { Path.Combine(Path.Combine(Settings.ExeDir, "launcher"), "art"), Path.Combine(Settings.ExeDir, "art") })
+                        if (System.IO.File.Exists(Path.Combine(art, "map_paper.png")))
+                        {
+                            vars.Add(new KeyValuePair<string, string>("PS2_MAP_PAPER", Path.Combine(art, "map_paper.png")));
+                            break;
+                        }
                 }
                 catch (Exception e) { Program.Trace("texture packs folder: " + e.Message); }
                 if (!System.IO.File.Exists(envFile)) return vars;

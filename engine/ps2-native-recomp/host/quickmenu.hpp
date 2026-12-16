@@ -210,14 +210,15 @@ public:
     // rawdanger-recomp: the player's keys at the left of the screen while playing (F10); note: a line under it, may be empty
     static void draw_keys_on_screen(int window_width, int window_height, const std::vector<std::pair<std::string, std::string>> &rows,
                                     const std::string &note, Picture &out, const std::string &title = "KEYS   (F10 hides)");
-    // rawdanger-recomp v0.10.28: the live map in a corner: a piece of the map screen's sheet of paper (640 x 448, red in the low
-    // byte, black around the sheet; null until the player opened the map on this floor) around the hero, at the map screen's own
-    // scale (zoom 1; 2 is 3/4 of it, 3 half), with the game's marks for the hero, and its title bar
+    // rawdanger-recomp v0.10.28: the live map in a corner: the map screen's sheet of paper (fixed), the floor's drawing laid on it
+    // around the hero (640 x 448 page units, RGBA, alpha high; null until the player opened the map on this floor), at the map
+    // screen's own scale (zoom 1; 2 is 3/4 of it, 3 half), turned so that angle points up, the hero's marks in the middle
     struct LiveMap {
-        const std::vector<std::uint32_t> *page = nullptr;
-        int sheet_left = 0, sheet_top = 0, sheet_right = 639, sheet_bottom = 447;
-        float hero_x = 0, hero_y = 0;    // in the page's 640 x 448 units
-        float dir_x = 0, dir_y = 1;      // where the hero faces, on the page (y down)
+        const std::vector<std::uint32_t> *art = nullptr, *paper = nullptr;
+        int paper_w = 0, paper_h = 0;
+        float hero_x = 0, hero_y = 0;    // in the page's units
+        float angle = 0;                 // radians: the page direction shown up (0: north up)
+        float face = 0;                  // radians: where the hero faces, on the page (0: north)
         int size = 2, zoom = 1, corner = 0, opacity = 100;
         std::string title, hint;
     };

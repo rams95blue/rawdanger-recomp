@@ -67,6 +67,7 @@ struct Config {
     // rawdanger-recomp v0.10.28: the live map in a corner while playing (keys.ini live_map = off / small / medium / large,
     // live_map_zoom = 1 to 3 (1 the map screen's own scale, 2 three quarters, 3 half), live_map_corner = top right / top left / bottom right / bottom left, live_map_opacity = 40 to 100)
     int live_map = 2, live_map_zoom = 1, live_map_corner = 0, live_map_opacity = 100;
+    int live_map_turn = 1;   // keys.ini live_map_turn = player (the drawing turns, where he faces is up) / north
     int key_prompts = 1;       // rawdanger-recomp: the game's texts show the keys instead of the PlayStation symbols (0: the symbols)
     int black_bars = 100;      // rawdanger-recomp: the cutscenes' black bars, opacity in % (0: left out, the picture fills the screen)
     int sharpen = 0;           // rawdanger-recomp: contrast-adaptive sharpening of the picture: 0 off (the picture is crisp by itself since the copy fix), 1 low, 2 medium, 3 high
@@ -125,6 +126,7 @@ std::string with_live_map(const std::string &file_text, const Config &config);  
 const char *live_map_size_word(int size);    // "off", "small", "medium", "large"
 const char *live_map_corner_word(int corner);   // "top right", ...
 std::string without_old_roll(const std::string &file_text);
+std::string with_new_defaults(const std::string &file_text);   // v0.10.28: old default lines take the new ones, once
 // rawdanger-recomp v0.10.28: controller rebinding
 bool pad_bindable(int action);                                        // a pad button a controller source can work (D-pad, faces, shoulders, L3/R3, Start, Select)
 std::string pad_source_name(int source, bool playstation);            // "A" / "Cross", "LT" / "L2", ...

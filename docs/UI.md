@@ -141,9 +141,12 @@ M*_*.BIN and AREA*.BIN are loaded by the level code.
   is the floor's name ("Convention Center B4"). ATLAS_n holds, after its entries, the table from the game's area codes to the
   entries (0x860C00 in chapter 1).
 - The hero's facing on the page: his matrix's row at +0x30 / +0x38 (x, z), y turned over.
-- **Live map** (v0.10.28): the window shows the page around the hero in a corner while playing. The page's own picture is not
-  decoded from the ATL file yet, so the first time the player opens the map on a floor the window keeps the map screen's
-  picture (`maps\<page>.png`, the hero's ring painted out) and uses it from then on.
+- **Live map** (v0.10.28): a corner of the window shows the map screen's own sheet of paper (`launcher\art\map_paper.png`, the
+  game's texture), fixed, with the floor's drawing laid on it around the hero at the map screen's scale, turning so that where he
+  faces is up (or north up). The drawing comes from the map screen: the first time the player opens the map on a floor, the
+  window keeps that picture, finds the sheet in it, paints out the screen's bars, the cursor and the hero's marks, and keeps only
+  what differs from the paper of its row (`maps\<page>.png`, RGBA). The drawing is also separate textures on the map screen (a
+  texture dump shows them), so it could later be built from the game's own textures instead.
 
 ## Map screen: what opens it
 

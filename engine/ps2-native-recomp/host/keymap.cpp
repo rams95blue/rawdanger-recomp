@@ -241,6 +241,61 @@ std::string without_old_roll(const std::string &file_text) {
     }
     return file_text;
 }
+// rawdanger-recomp v0.10.28: keys.ini lines still at the old defaults take the new ones, once (keys_version = 2 marks it done);
+// a line the player changed stays
+std::string with_new_defaults(const std::string &file_text) {
+    std::string t = file_text;
+    {
+        std::size_t at = 0;
+        while (at < t.size()) {
+            std::size_t end = t.find('\n', at);
+            if (end == std::string::npos) end = t.size();
+            const std::string line = t.substr(at, end - at);
+            const std::size_t eq = line.find('=');
+            if (eq != std::string::npos && squash(line.substr(0, eq)) == "keysversion") return file_text;
+            at = end + 1;
+        }
+    }
+    struct Old { const char *name; std::vector<const char *> was; const char *now; };
+    static const std::vector<Old> table = {
+        {"cross", {"spaceenterkeypadenter", "spacereturnkeypadenter"}, "cross       = Space, Enter, Keypad Enter, Left Ctrl"},
+        {"circle", {"emiddlemouse"}, "circle      = E, Left Mouse"},
+        {"square", {"leftmouse"}, "square      = F"},
+        {"triangle", {"rightmouse"}, "triangle    = Right Mouse, V"},
+        {"l1", {"leftshiftmousex2"}, "l1          = Q, Mouse X2"},
+        {"r1", {"f"}, "r1          = Left Shift, C"},
+        {"l2", {"q"}, "l2          = Middle Mouse, Z"},
+        {"r3", {"c"}, "r3          = none"},
+        {"rage", {"v"}, "rage        = none"},
+    };
+    std::string out;
+    std::size_t at = 0;
+    int changed = 0;
+    while (at < t.size()) {
+        std::size_t end = t.find('\n', at);
+        const bool last = end == std::string::npos;
+        if (last) end = t.size();
+        std::string line = t.substr(at, end - at);
+        const std::size_t eq = line.find('=');
+        if (eq != std::string::npos && line.find('#') != 0) {
+            const std::string name = squash(line.substr(0, eq)), keys = squash(line.substr(eq + 1));
+            for (const Old &o : table)
+                if (name == o.name)
+                    for (const char *w : o.was)
+                        if (keys == w) {
+                            line = o.now + std::string(!line.empty() && line.back() == '\r' ? "\r" : "");
+                            ++changed;
+                        }
+        }
+        out += line;
+        if (!last) out += '\n';
+        at = end + 1;
+    }
+    if (!out.empty() && out.back() != '\n') out += '\n';
+    out += "keys_version = 2\n";
+    (void)changed;
+    return out;
+}
 std::string with_record_ask(const std::string &file_text, int on) { return with_line(file_text, "recordnote", std::string("record_note = ") + (on ? "on" : "off")); }
 std::string with_record_pictures(const std::string &file_text, int on) { return with_line(file_text, "recordpictures", std::string("record_pictures = ") + (on ? "on" : "off")); }
 std::string with_texture_packs(const std::string &file_text, int on) { return with_line(file_text, "texturepacks", std::string("texture_packs = ") + (on ? "on" : "off")); }
@@ -256,6 +311,7 @@ std::string with_live_map(const std::string &file_text, const Config &c) {
     std::string t = with_line(file_text, "livemap", std::string("live_map = ") + live_map_size_word(c.live_map));
     t = with_line(t, "livemapzoom", "live_map_zoom = " + std::to_string(c.live_map_zoom));
     t = with_line(t, "livemapcorner", std::string("live_map_corner = ") + live_map_corner_word(c.live_map_corner));
+    t = with_line(t, "livemapturn", std::string("live_map_turn = ") + (c.live_map_turn ? "player" : "north"));
     return with_line(t, "livemapopacity", "live_map_opacity = " + std::to_string(c.live_map_opacity));
 }
 std::string with_ai_voices(const std::string &file_text, int on) { return with_line(file_text, "aivoices", std::string("ai_voices = ") + (on ? "on" : "off")); }
@@ -324,22 +380,25 @@ Config defaults() {
     set(DpadUp, {SDL_SCANCODE_UP}), set(DpadDown, {SDL_SCANCODE_DOWN}), set(DpadLeft, {SDL_SCANCODE_LEFT}), set(DpadRight, {SDL_SCANCODE_RIGHT});
     set(LeftUp, {SDL_SCANCODE_W}), set(LeftDown, {SDL_SCANCODE_S}), set(LeftLeft, {SDL_SCANCODE_A}), set(LeftRight, {SDL_SCANCODE_D});
     set(RightUp, {SDL_SCANCODE_I}), set(RightDown, {SDL_SCANCODE_K}), set(RightLeft, {SDL_SCANCODE_J}), set(RightRight, {SDL_SCANCODE_L});
-    set(Cross, {SDL_SCANCODE_SPACE, SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER});
-    set(Circle, {SDL_SCANCODE_E, kMouseMiddle});
-    set(Square, {kMouseLeft});
-    set(Triangle, {kMouseRight});
-    set(L1, {SDL_SCANCODE_LSHIFT, kMouseX2});
-    set(R1, {SDL_SCANCODE_F});
-    set(L2, {SDL_SCANCODE_Q});
+    // rawdanger-recomp v0.10.28: the keys by what Raw Danger does with each button (its own tutorial's words, docs/CONTROLS.md):
+    // Circle acts (talk, pick up, climb, push), Cross is OK in menus and walks while held, Triangle looks first-person while held,
+    // L1 shouts, R1 braces (crawl, cling) while held, L2 puts the camera behind, R3 opens the map
+    set(Cross, {SDL_SCANCODE_SPACE, SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER, SDL_SCANCODE_LCTRL});   // OK / walk (hold)
+    set(Circle, {SDL_SCANCODE_E, kMouseLeft});                                                      // act: talk, pick up, climb
+    set(Square, {SDL_SCANCODE_F});
+    set(Triangle, {kMouseRight, SDL_SCANCODE_V});                                                    // look first-person (hold)
+    set(L1, {SDL_SCANCODE_Q, kMouseX2});                                                             // shout
+    set(R1, {SDL_SCANCODE_LSHIFT, SDL_SCANCODE_C});                                                  // brace: crawl, cling (hold)
+    set(L2, {kMouseMiddle, SDL_SCANCODE_Z});                                                         // camera behind
     set(R2, {SDL_SCANCODE_R});
     set(L3, {SDL_SCANCODE_X});
-    set(R3, {SDL_SCANCODE_C});
+    set(R3, {});   // (the Map key, M)
     set(Start, {SDL_SCANCODE_ESCAPE});
     set(Select, {SDL_SCANCODE_TAB, SDL_SCANCODE_BACKSPACE});
     // rawdanger-recomp v0.10.28: no key (upstream's God of War evade: held, it pushed the right stick, which is Raw Danger's camera, the
     // way the hero last walked, so Left Ctrl or Mouse X1 tipped the camera up)
     set(Roll, {});
-    set(Rage, {SDL_SCANCODE_V});
+    set(Rage, {});   // (Raw Danger does nothing with L3 and R3 together; V looks first-person now)
     set(Map, {SDL_SCANCODE_M});   // v0.10.28
     // rawdanger-recomp v0.10.28: the controller's buttons as they always were (the face buttons by place: A is Cross)
     for (int &p : c.pad) p = -1;
@@ -698,6 +757,14 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("popup_size is small, normal, large or huge, ignored");
             continue;
         }
+        if (name == "keysversion") continue;   // v0.10.28 (with_new_defaults)
+        if (name == "livemapturn") {   // v0.10.28
+            const std::string v = squash(value);
+            if (v == "player" || v == "on") config.live_map_turn = 1;
+            else if (v == "north" || v == "off") config.live_map_turn = 0;
+            else bad("live_map_turn is player or north, ignored");
+            continue;
+        }
         if (name == "livemap" || name == "livemapzoom" || name == "livemapcorner" || name == "livemapopacity") {   // v0.10.28
             const std::string v = squash(value);
             int n = -1;
@@ -849,7 +916,9 @@ std::string default_file_text() {
         "# second TV refresh, as a real PS2 shows it (20: every third). 60 or off turns it off, also for a game the program paces by\n"
         "# itself. Used when the game starts. PS2_PACE, when it is set, wins over this line. When the log's last [pace] line says the game\n"
         "# copies its pictures into one buffer, write 'copy' after the number (pace = 30 copy).\n"
-        "# pace = 30\n";
+        "# pace = 30\n"
+        "\n# (which set of default keys this file was written with: the program updates the lines still at older defaults once)\n"
+        "keys_version = 2\n";
     return t;
 }
 
@@ -895,17 +964,17 @@ std::vector<std::pair<std::string, std::string>> screen_rows(const Config &c, bo
     const auto add = [&](const char *what, const std::string &keys) { if (keys != "-") rows.emplace_back(what, keys); };
     add("Move", first(LeftUp) + " " + first(LeftLeft) + " " + first(LeftDown) + " " + first(LeftRight));
     add("Camera", mouse_camera ? std::string("Mouse") : first(RightUp) + " " + first(RightLeft) + " " + first(RightDown) + " " + first(RightRight));
-    add("Cross", all(Cross));
-    add("Circle", all(Circle));
+    add("Act (O)", all(Circle));
+    add("OK / walk (X)", all(Cross));
+    add("Look (Tri)", all(Triangle));
+    add("Shout (L1)", all(L1));
+    add("Brace (R1)", all(R1));
+    add("Cam behind (L2)", all(L2));
+    add("Map", all(Map));
     add("Square", all(Square));
-    add("Triangle", all(Triangle));
-    add("L1", all(L1));
-    add("R1", all(R1));
-    add("L2", all(L2));
     add("R2", all(R2));
     add("L3", all(L3));
     add("R3", all(R3));
-    add("Map", all(Map));
     add("Start", all(Start));
     add("Select", all(Select));
     add("D-pad", first(DpadUp) + " " + first(DpadLeft) + " " + first(DpadDown) + " " + first(DpadRight));
@@ -920,8 +989,9 @@ std::vector<std::pair<std::string, std::string>> screen_rows(const Config &c, bo
 const char *action_label(int action) {
     static const char *const labels[kChangeableCount] = {
         "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Left stick Up", "Left stick Down", "Left stick Left", "Left stick Right",
-        "Right stick Up", "Right stick Down", "Right stick Left", "Right stick Right", "Cross", "Circle", "Square", "Triangle",
-        "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select", "Roll", "Rage (L3 + R3)", "Map (R3)"};
+        "Right stick Up", "Right stick Down", "Right stick Left", "Right stick Right", "OK / walk (Cross)", "Act: talk, take (Circle)", "Square",
+        "Look first-person (Triangle)", "Shout (L1)", "Brace, crawl (R1)", "Camera behind (L2)", "R2", "L3", "R3", "Pause (Start)", "Select", "Roll",
+        "Rage (L3 + R3)", "Map (R3)"};
     return action >= 0 && action < kChangeableCount ? labels[action] : action_name(action);
 }
 

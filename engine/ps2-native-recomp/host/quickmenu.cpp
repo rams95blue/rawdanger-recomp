@@ -1130,17 +1130,13 @@ void Menu::draw_keys_on_screen(int window_width, int window_height, const std::v
 }
 
 void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, Picture &out) {
-    // the window shows the game's 640 x 448 picture over its whole size: one page unit is kx by ky of its pixels at the map
-    // screen's scale
-    static const float kZoom[] = {1.0f, 1.0f, 0.75f, 0.5f};
-    const float zoom = kZoom[std::clamp(m.zoom, 1, 3)];
-    const float kx = window_width / 640.0f * zoom, ky = window_height / 448.0f * zoom;
-    static const int kUnitsW[] = {0, 150, 200, 260}, kUnitsH[] = {0, 110, 145, 190};   // the piece of paper, in page units at 1:1
-    const int sz = std::clamp(m.size, 1, 3);
+    static const float kZoom[] = {1.0f, 1.0f, 0.75f, 0.5f}, kHeight[] = {0.f, 0.26f, 0.34f, 0.44f};
+    const float k = window_height / 448.0f * kZoom[std::clamp(m.zoom, 1, 3)];   // window pixels per page unit (1:1: the map screen's)
     const int margin = std::max(8, window_height / 40);
     const int bar_h = std::max(12, window_height / 36), s = std::max(1, bar_h / 11);
-    if (!m.page) {
-        // no sheet for this floor yet: only the hint, in the map screen's bar
+    const int alpha = std::clamp(m.opacity, 40, 100) * 255 / 100;
+    if (!m.art) {
+        // no drawing for this floor yet: only the hint, in the map screen's bar
         const int tw = shown_text_width(s, m.hint);
         out.width = tw + 16 * s, out.height = bar_h;
         out.x = (m.corner == 1 || m.corner == 3) ? margin : window_width - margin - out.width;
@@ -1150,90 +1146,105 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
         cv.text(8 * s, (bar_h - 9 * s) / 2, s, m.hint, rgba(230, 236, 240, 255));
         return;
     }
-    // the view: the hero in the middle, kept inside the sheet where the sheet is larger than the view (as the map screen scrolls)
-    float vw = kUnitsW[sz] / zoom, vh = kUnitsH[sz] / zoom;
-    const float sl = static_cast<float>(m.sheet_left), sr = static_cast<float>(m.sheet_right + 1), st = static_cast<float>(m.sheet_top),
-                sb = static_cast<float>(m.sheet_bottom + 1);
-    vw = std::min(vw, sr - sl), vh = std::min(vh, sb - st);
-    float cx = std::clamp(m.hero_x, sl + vw / 2, sr - vw / 2), cy = std::clamp(m.hero_y, st + vh / 2, sb - vh / 2);
-    const float u0 = cx - vw / 2, v0 = cy - vh / 2;
-    const int pw = std::max(32, static_cast<int>(vw * kx)), ph = std::max(32, static_cast<int>(vh * ky));
-    const bool title = !m.title.empty();
-    const int title_h = title ? bar_h : 0;
-    out.width = pw, out.height = ph + title_h;
+    // the sheet, fixed: the game's own (with its holes, torn edge and shadow), or a plain ruled one
+    const bool have_paper = m.paper && m.paper_w > 0 && m.paper_h > 0;
+    const int sheet_w = have_paper ? m.paper_w : 468, sheet_h = have_paper ? m.paper_h : 472;
+    const int ph = std::max(64, static_cast<int>(window_height * kHeight[std::clamp(m.size, 1, 3)]));
+    const float sc = static_cast<float>(ph) / sheet_h;
+    const int pw = std::max(64, static_cast<int>(sheet_w * sc));
+    out.width = pw, out.height = ph;
     out.x = (m.corner == 1 || m.corner == 3) ? margin : window_width - margin - pw;
-    out.y = (m.corner >= 2) ? window_height - margin - out.height : margin;
-    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, 0u);
-    const int alpha = std::clamp(m.opacity, 40, 100) * 255 / 100;
-    const std::vector<std::uint32_t> &page = *m.page;
+    out.y = (m.corner >= 2) ? window_height - margin - ph : margin;
+    out.rgba.assign(static_cast<std::size_t>(pw) * ph, 0u);
+    const float ax = pw * 0.48f, ay = ph * 0.52f;   // the hero's place on the sheet
+    const float cs = std::cos(m.angle), sn = std::sin(m.angle);
+    const std::vector<std::uint32_t> &art = *m.art;
+    const auto sample = [](const std::vector<std::uint32_t> &img, int w, int h, float u, float v, float out4[4]) {
+        // bilinear, premultiplied (0..255 each)
+        u -= 0.5f, v -= 0.5f;
+        const int x0 = static_cast<int>(std::floor(u)), y0 = static_cast<int>(std::floor(v));
+        const float fu = u - x0, fv = v - y0;
+        out4[0] = out4[1] = out4[2] = out4[3] = 0;
+        for (int q = 0; q < 4; ++q) {
+            const int xx = x0 + (q & 1), yy = y0 + (q >> 1);
+            if (xx < 0 || xx >= w || yy < 0 || yy >= h) continue;
+            const float wt = ((q & 1) ? fu : 1 - fu) * ((q >> 1) ? fv : 1 - fv);
+            const std::uint32_t p = img[static_cast<std::size_t>(yy) * w + xx];
+            const float a = (p >> 24) / 255.0f * wt;
+            out4[0] += a * (p & 0xFF), out4[1] += a * ((p >> 8) & 0xFF), out4[2] += a * ((p >> 16) & 0xFF), out4[3] += a * 255.0f;
+        }
+    };
     for (int j = 0; j < ph; ++j)
         for (int i = 0; i < pw; ++i) {
-            // bilinear, see-through where the sheet is not
-            const float u = u0 + (i + 0.5f) / kx - 0.5f, v = v0 + (j + 0.5f) / ky - 0.5f;
-            const int x0 = static_cast<int>(std::floor(u)), y0 = static_cast<int>(std::floor(v));
-            const float fu = u - x0, fv = v - y0;
-            float acc[4] = {0, 0, 0, 0};
-            for (int k = 0; k < 4; ++k) {
-                const int xx = x0 + (k & 1), yy = y0 + (k >> 1);
-                const float wt = ((k & 1) ? fu : 1 - fu) * ((k >> 1) ? fv : 1 - fv);
-                if (xx < 0 || xx >= 640 || yy < 0 || yy >= 448) continue;
-                const std::uint32_t p = page[static_cast<std::size_t>(yy) * 640 + xx];
-                if ((p & 0x00FFFFFFu) == 0) continue;
-                acc[0] += wt * (p & 0xFF), acc[1] += wt * ((p >> 8) & 0xFF), acc[2] += wt * ((p >> 16) & 0xFF), acc[3] += wt;
+            float base[4];
+            if (have_paper) {
+                sample(*m.paper, m.paper_w, m.paper_h, (i + 0.5f) / sc, (j + 0.5f) / sc, base);
+            } else {
+                const bool line = std::fmod((j + 0.5f) / sc, 16.0f) < 1.0f / sc + 0.6f;
+                const float r = line ? 93.f : 103.f, g = line ? 95.f : 105.f, b = line ? 109.f : 122.f;
+                base[0] = r, base[1] = g, base[2] = b, base[3] = 255.0f;
             }
-            if (acc[3] < 0.02f) continue;
-            const int a = static_cast<int>(alpha * std::min(1.0f, acc[3] * 1.15f));
-            out.rgba[static_cast<std::size_t>(title_h + j) * pw + i] =
-                rgba(static_cast<int>(acc[0] / acc[3]), static_cast<int>(acc[1] / acc[3]), static_cast<int>(acc[2] / acc[3]), a);
-        }
-    // where the view cuts the sheet: a thin shade, so the piece reads as cut from the page
-    for (int i = 0; i < pw; ++i)
-        for (int j : {0, ph - 1}) {
-            std::uint32_t &p = out.rgba[static_cast<std::size_t>(title_h + j) * pw + i];
-            if (p >> 24) p = (p & 0xFF000000u) | ((p & 0x00FEFEFEu) >> 1);
-        }
-    for (int j = 0; j < ph; ++j)
-        for (int i : {0, pw - 1}) {
-            std::uint32_t &p = out.rgba[static_cast<std::size_t>(title_h + j) * pw + i];
-            if (p >> 24) p = (p & 0xFF000000u) | ((p & 0x00FEFEFEu) >> 1);
+            if (base[3] < 1.0f) continue;
+            float col[3] = {base[0], base[1], base[2]};   // premultiplied by the sheet's alpha
+            if (base[3] > 250.0f) {
+                // the drawing, turned around the hero: screen (dx, dy) from his place is page hero + R(angle) (dx, dy) / k
+                const float dx = (i + 0.5f - ax) / k, dy = (j + 0.5f - ay) / k;
+                const float u = m.hero_x + dx * cs - dy * sn, v = m.hero_y + dx * sn + dy * cs;
+                float ink[4];
+                sample(art, 640, 448, u, v, ink);
+                const float ia = ink[3] / 255.0f;
+                for (int c = 0; c < 3; ++c) col[c] = ink[c] + col[c] * (1.0f - ia);
+            }
+            const float a = base[3] / 255.0f;
+            const int oa = static_cast<int>(alpha * a);
+            out.rgba[static_cast<std::size_t>(j) * pw + i] =
+                rgba(static_cast<int>(col[0] / std::max(a, 1e-3f)), static_cast<int>(col[1] / std::max(a, 1e-3f)),
+                     static_cast<int>(col[2] / std::max(a, 1e-3f)), oa);
         }
     // the hero as the map screen draws him: a salmon ring where he stands, a yellow arrow beside it where he faces
-    const float hx = (m.hero_x - u0) * kx, hy = title_h + (m.hero_y - v0) * ky, unit = (kx + ky) * 0.5f;
-    const float len = std::hypot(m.dir_x, m.dir_y);
-    const float fx = len > 1e-4f ? m.dir_x / len : 0.0f, fy = len > 1e-4f ? m.dir_y / len : 1.0f;
+    const float unit = std::max(0.9f, k * 1.1f);
     const auto put = [&](int i, int j, std::uint32_t c) {
-        if (i >= 0 && i < pw && j >= title_h && j < out.height) out.rgba[static_cast<std::size_t>(j) * pw + i] = c;
+        if (i >= 0 && i < pw && j >= 0 && j < ph) out.rgba[static_cast<std::size_t>(j) * pw + i] = c;
     };
     const float ring_r = 6.5f * unit, ring_w = std::max(1.5f, 1.6f * unit);
-    for (int j = static_cast<int>(hy - ring_r - 3); j <= static_cast<int>(hy + ring_r + 3); ++j)
-        for (int i = static_cast<int>(hx - ring_r - 3); i <= static_cast<int>(hx + ring_r + 3); ++i) {
-            const float d = std::fabs(std::hypot(i + 0.5f - hx, j + 0.5f - hy) - ring_r);
+    for (int j = static_cast<int>(ay - ring_r - 3); j <= static_cast<int>(ay + ring_r + 3); ++j)
+        for (int i = static_cast<int>(ax - ring_r - 3); i <= static_cast<int>(ax + ring_r + 3); ++i) {
+            const float d = std::fabs(std::hypot(i + 0.5f - ax, j + 0.5f - ay) - ring_r);
             if (d < ring_w * 0.5f) put(i, j, rgba(236, 140, 120, 255));
             else if (d < ring_w * 0.5f + 1.0f) put(i, j, rgba(120, 50, 40, 255));
         }
-    const float ax = hx + fx * 13.0f * unit, ay = hy + fy * 13.0f * unit, tip = 6.0f * unit, wing = 4.5f * unit;
-    const float tx = ax + fx * tip, ty = ay + fy * tip, bx = ax - fx * tip * 0.6f - fy * wing, by = ay - fy * tip * 0.6f + fx * wing,
-                cx2 = ax - fx * tip * 0.6f + fy * wing, cy2 = ay - fy * tip * 0.6f - fx * wing;
+    const float t = m.face - m.angle;   // the hero's facing on the screen
+    const float fx = std::sin(t), fy = -std::cos(t);
+    const float hx = ax + fx * 13.0f * unit, hy = ay + fy * 13.0f * unit, tip = 6.0f * unit, wing = 4.5f * unit;
+    const float tx = hx + fx * tip, ty = hy + fy * tip, bx = hx - fx * tip * 0.6f - fy * wing, by = hy - fy * tip * 0.6f + fx * wing,
+                cx2 = hx - fx * tip * 0.6f + fy * wing, cy2 = hy - fy * tip * 0.6f - fx * wing;
     const auto inside = [](float px, float py, float x0, float y0, float x1, float y1, float x2, float y2) {
         const float d0 = (px - x1) * (y0 - y1) - (x0 - x1) * (py - y1), d1 = (px - x2) * (y1 - y2) - (x1 - x2) * (py - y2),
                     d2 = (px - x0) * (y2 - y0) - (x2 - x0) * (py - y0);
         return !(((d0 < 0) || (d1 < 0) || (d2 < 0)) && ((d0 > 0) || (d1 > 0) || (d2 > 0)));
     };
-    for (int j = static_cast<int>(ay - tip - 3); j <= static_cast<int>(ay + tip + 3); ++j)
-        for (int i = static_cast<int>(ax - tip - 3); i <= static_cast<int>(ax + tip + 3); ++i) {
+    for (int j = static_cast<int>(hy - tip - 3); j <= static_cast<int>(hy + tip + 3); ++j)
+        for (int i = static_cast<int>(hx - tip - 3); i <= static_cast<int>(hx + tip + 3); ++i) {
             const float px = i + 0.5f, py = j + 0.5f;
             if (inside(px, py, tx, ty, bx, by, cx2, cy2)) put(i, j, rgba(250, 196, 60, 255));
             else if (inside(px + 1, py, tx, ty, bx, by, cx2, cy2) || inside(px - 1, py, tx, ty, bx, by, cx2, cy2) ||
                      inside(px, py + 1, tx, ty, bx, by, cx2, cy2) || inside(px, py - 1, tx, ty, bx, by, cx2, cy2))
                 put(i, j, rgba(110, 60, 10, 255));
         }
-    // the floor's name in the map screen's title bar, over the top of the piece
-    if (title) {
-        Canvas cv{out};
+    Canvas cv{out};
+    // north, on a circle around the hero, turning with the drawing
+    {
+        const float nx = -std::sin(m.angle), ny = -std::cos(m.angle), rr = std::min(pw, ph) * 0.40f;
+        const int x = std::clamp(static_cast<int>(ax + nx * rr) - 3 * s, 2, pw - 9 * s), y = std::clamp(static_cast<int>(ay + ny * rr) - 4 * s, 2, ph - 12 * s);
+        cv.fill(x - s, y - s, 8 * s, 11 * s, rgba(200, 40, 40, 220));
+        cv.text(x, y, s, "N", rgba(255, 255, 255, 255));
+    }
+    // the floor's name in the map screen's title bar, at the top
+    if (!m.title.empty()) {
         const int tw = shown_text_width(s, m.title);
         const int bw = std::min(pw, tw + 16 * s);
-        cv.fill(pw - bw, 0, bw, title_h, rgba(16, 64, 89, std::max(180, alpha)));
-        cv.text(pw - bw + 8 * s, (title_h - 9 * s) / 2, s, m.title, rgba(230, 236, 240, 255));
+        cv.fill(pw - bw, 0, bw, bar_h, rgba(16, 64, 89, std::max(180, alpha)));
+        cv.text(pw - bw + 8 * s, (bar_h - 9 * s) / 2, s, m.title, rgba(230, 236, 240, 255));
     }
 }
 
