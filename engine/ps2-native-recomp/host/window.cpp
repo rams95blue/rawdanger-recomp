@@ -546,7 +546,7 @@ int g_look_step = 3;   // frames of one game step (PS2_MOUSE_LOOK_STEP; Raw Dang
 Uint32 g_mouse_sample = 0;
 double g_mouse_vx = 0.0, g_mouse_vy = 0.0;  // counts per millisecond, smoothed
 Uint32 g_wheel_up_until = 0, g_wheel_down_until = 0;
-int g_last_dx = 0, g_last_dy = -1;  // the last direction the walk keys gave, for a roll without one
+int g_last_dx = 0, g_last_dy = 0;  // the last direction the walk keys gave, for a roll without one (rawdanger-recomp: none until a walk key)
 
 // The picture look (F2): how the picture is enlarged and smoothed for the window (display only, the game and the saved pictures do not
 // change). The choice sits in keys.ini ('look = ...'); PS2_LOOK=0..7 or a look word overrides it for a run and is not written.
@@ -856,6 +856,38 @@ const char *pad_kind(SDL_GameController *pad) {
 
 const char *or_unknown(const char *name) { return name ? name : "a controller"; }
 
+// rawdanger-recomp v0.10.28: controller rebinding (keys.ini controller, the keys page). A pad button's bit from keymap's Action, and
+// whether the first controller is a PlayStation one (its buttons are named Cross, L1, ... on the keys page)
+std::uint16_t pad_mask(int action) {
+    switch (action) {
+    case keymap::DpadUp: return kUp;
+    case keymap::DpadDown: return kDown;
+    case keymap::DpadLeft: return kLeft;
+    case keymap::DpadRight: return kRight;
+    case keymap::Cross: return kCross;
+    case keymap::Circle: return kCircle;
+    case keymap::Square: return kSquare;
+    case keymap::Triangle: return kTriangle;
+    case keymap::L1: return kL1;
+    case keymap::R1: return kR1;
+    case keymap::L2: return kL2;
+    case keymap::R2: return kR2;
+    case keymap::L3: return kL3;
+    case keymap::R3: return kR3;
+    case keymap::Start: return kStart;
+    case keymap::Select: return kSelect;
+    default: return 0;
+    }
+}
+bool pad_is_playstation() {
+    for (SDL_GameController *pad : g_pads)
+        if (pad) {
+            const SDL_GameControllerType t = SDL_GameControllerGetType(pad);
+            return t == SDL_CONTROLLER_TYPE_PS3 || t == SDL_CONTROLLER_TYPE_PS4 || t == SDL_CONTROLLER_TYPE_PS5;
+        }
+    return false;
+}
+
 // a new controller takes the first free port, the second one plugs in player 2; with a multitap there are four
 void open_pad(int device) {
     // The pad test (host/pad_test.cpp) plugs virtual controllers in and expects them in the first ports: with PS2_PAD_NO_HARDWARE=1
@@ -1086,6 +1118,15 @@ void load_keys() {
         while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0) text.append(buffer, n);
         std::fclose(f);
         have = true;
+        // rawdanger-recomp v0.10.28: the old default Roll keys (Left Ctrl, Mouse X1) tipped the camera up: written out of the file once
+        if (const std::string fixed = keymap::without_old_roll(text); fixed != text) {
+            if (std::FILE *out = ps2::os::open(g_keys_path, "wb")) {
+                std::fwrite(fixed.data(), 1, fixed.size(), out);
+                std::fclose(out);
+                std::fprintf(stderr, "[keys] roll = none in %s (Left Ctrl and Mouse X1 pushed the camera up)\n", g_keys_path.c_str());
+            }
+            text = fixed;
+        }
     } else if (std::FILE *out = ps2::os::open(g_keys_path, "w")) {
         const std::string defaults = keymap::default_file_text();
         std::fwrite(defaults.data(), 1, defaults.size(), out);
@@ -1602,8 +1643,13 @@ void poll_port(int port) {
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
     if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
     if (pad) {
-        for (const PadBinding &b : kPadButtons)
-            if (b.button != SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, b.button)) pressed |= b.mask;
+        // rawdanger-recomp v0.10.28: each controller button works the pad button keys.ini's controller line gives it (by default
+        // the table kPadButtons always had); the physical Back and Start keep the quick menu's Select + Start
+        for (int s = 0; s < keymap::kPadButtonCount; ++s)
+            if (s != SDL_CONTROLLER_BUTTON_BACK && s != SDL_CONTROLLER_BUTTON_GUIDE && g_keys.pad[s] >= 0 &&
+                SDL_GameControllerGetButton(pad, static_cast<SDL_GameControllerButton>(s)))
+                pressed |= pad_mask(g_keys.pad[s]);
+        const std::uint16_t back_mask = pad_mask(g_keys.pad[SDL_CONTROLLER_BUTTON_BACK]), start_mask = pad_mask(g_keys.pad[SDL_CONTROLLER_BUTTON_START]);
         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
         // already have reached the game: the way is Select first.) A Select of the keyboard (Tab) is not held back.
@@ -1621,16 +1667,19 @@ void poll_port(int port) {
             select_since[port] = 0;
             select_combo[port] = false;
         }
-        if (select_to_game || static_cast<Sint32>(select_tap_until[port] - now) > 0) pressed |= kSelect;
-        if (sel && st) pressed &= ~kStart;
-        const auto trigger = [&](SDL_GameControllerAxis a, std::uint16_t bit, std::uint8_t &pressure) {
+        if (select_to_game || static_cast<Sint32>(select_tap_until[port] - now) > 0) pressed |= back_mask;
+        if (sel && st) pressed &= static_cast<std::uint16_t>(~start_mask);
+        // a trigger works its pad button (L2 / R2 by default, with the pressure); on another button it is a plain press
+        const auto trigger = [&](SDL_GameControllerAxis a, int source) {
             const int v = SDL_GameControllerGetAxis(pad, a);
-            if (v <= 2000 || (pressed & bit)) return;
+            const std::uint16_t bit = pad_mask(g_keys.pad[source]);
+            if (v <= 2000 || !bit || (pressed & bit)) return;
             pressed |= bit;
-            pressure = static_cast<std::uint8_t>(std::max(1, v * 255 / 32767));
+            if (bit == kL2) l2 = static_cast<std::uint8_t>(std::max(1, v * 255 / 32767));
+            if (bit == kR2) r2 = static_cast<std::uint8_t>(std::max(1, v * 255 / 32767));
         };
-        trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT, kL2, l2);
-        trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, kR2, r2);
+        trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT, keymap::kPadTriggerLeft);
+        trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, keymap::kPadTriggerRight);
         stick(pad, SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, lx, ly);
         stick(pad, SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, rx, ry);
     }
@@ -1867,7 +1916,22 @@ void menu_paint(bool show_again) {
         v.mouse_invert_y = (g_keys.mouse_invert & 2) != 0;
         v.mouse_invert_x = (g_keys.mouse_invert & 1) != 0;
         if (g_menu.on_keys_page()) {
-            for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
+            for (int a = 0; a < keymap::kChangeableCount; ++a) {
+                std::string keys = keymap::keys_text(g_keys, a);
+                // rawdanger-recomp v0.10.28: and the controller buttons that work it ("Pad: A")
+                if (keymap::pad_bindable(a)) {
+                    const std::string pad = keymap::pad_text(g_keys, a, pad_is_playstation());
+                    std::string tagged;
+                    for (std::size_t from = 0; !pad.empty() && from <= pad.size();) {
+                        const std::size_t comma = pad.find(", ", from);
+                        tagged += (tagged.empty() ? "" : ", ") + std::string("Pad ") + pad.substr(from, comma == std::string::npos ? std::string::npos : comma - from);
+                        if (comma == std::string::npos) break;
+                        from = comma + 2;
+                    }
+                    if (!tagged.empty()) keys = keys == "none" ? tagged : keys + ", " + tagged;
+                }
+                v.key_rows.push_back({keymap::action_label(a), keys});
+            }
             v.key_note = g_key_note;
         }
         if (g_menu.on_achievements_page()) {
@@ -2586,6 +2650,11 @@ void write_key_lines(const std::vector<int> &actions) {
         "new keys");
 }
 
+// rawdanger-recomp v0.10.28: the controller line of keys.ini after a rebind or the defaults
+void write_controller_line() {
+    rewrite_keys_file([](const std::string &text) { return keymap::with_controller(text, g_keys); }, "controller buttons");
+}
+
 // the key card's and the menu's idea of a mouse button
 int mouse_input(Uint8 button) {
     switch (button) {
@@ -2616,11 +2685,32 @@ bool capture_event(const SDL_Event &e) {
     case SDL_MOUSEBUTTONDOWN: input = mouse_input(e.button.button); break;
     case SDL_MOUSEWHEEL: input = e.wheel.y > 0 ? keymap::kWheelUp : e.wheel.y < 0 ? keymap::kWheelDown : 0; break;
     case SDL_CONTROLLERBUTTONDOWN:
-        g_menu.stop_capture();
-        g_key_note = "Nothing changed.";
+    case SDL_CONTROLLERAXISMOTION: {
+        // rawdanger-recomp v0.10.28: a controller button (or a trigger pulled past half) rebinds the line's pad button; Guide cancels
+        int source = -1;
+        if (e.type == SDL_CONTROLLERBUTTONDOWN) {
+            if (e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE) {
+                g_menu.stop_capture();
+                g_key_note = "Nothing changed.";
+                menu_paint();
+                return true;
+            }
+            source = e.cbutton.button < keymap::kPadButtonCount ? e.cbutton.button : -1;
+        } else if (e.caxis.value > 16000 && (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) {
+            source = e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ? keymap::kPadTriggerLeft : keymap::kPadTriggerRight;
+        }
+        if (source < 0) return true;
+        std::string message;
+        if (keymap::assign_pad(g_keys, g_menu.key_row(), source, pad_is_playstation(), message)) {
+            g_menu.stop_capture();
+            write_controller_line();
+            std::fprintf(stderr, "[menu] controller: %s\n", message.c_str());
+        }
+        g_key_note = message;
         menu_paint();
         return true;
-    case SDL_KEYUP: case SDL_MOUSEBUTTONUP: case SDL_MOUSEMOTION: case SDL_CONTROLLERBUTTONUP: case SDL_CONTROLLERAXISMOTION: return true;
+    }
+    case SDL_KEYUP: case SDL_MOUSEBUTTONUP: case SDL_MOUSEMOTION: case SDL_CONTROLLERBUTTONUP: return true;
     default: return false;
     }
     if (input == 0) return true;
@@ -2763,6 +2853,14 @@ void native_option_rows() {
         pick("Subtitles", "The voiced lines' text", {"ENGLISH", "JAPANESE"}, get, toggle_to(Command::subtitles, get));
     }
     // Controls
+    // rawdanger-recomp v0.10.28: the keys page (keyboard, mouse and controller buttons) from the game's own list
+    spin("Keys and controller", "Change which key or controller button works each button: left or right opens the list", [] { return std::string("< CHANGE >"); },
+         [](int) {
+             open_menu("the game's Options screen: Keys and controller");
+             g_menu.open_native_keys();
+             g_key_note.clear();
+             menu_paint();
+         });
     parse_mouse_look();
     if (g_look_yaw.set) {
         const auto get = [] { return g_keys.mouse_look ? 0 : 1; };
@@ -3417,7 +3515,9 @@ void menu_command(quickmenu::Command c, int step) {
         std::vector<int> changed;
         keymap::restore_default_inputs(g_keys, changed);
         write_key_lines(changed);
-        g_key_note = changed.empty() ? "These are the default keys already." : "The default keys are back.";
+        const bool pad_changed = keymap::restore_default_pad(g_keys);   // rawdanger-recomp v0.10.28: and the controller's buttons
+        if (pad_changed) write_controller_line();
+        g_key_note = changed.empty() && !pad_changed ? "These are the default keys already." : "The default keys and controller buttons are back.";
         std::fprintf(stderr, "[menu] the default keys are back (%zu button%s changed)\n", changed.size(), changed.size() == 1 ? "" : "s");
         break;
     }

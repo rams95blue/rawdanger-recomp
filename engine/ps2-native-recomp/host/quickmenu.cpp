@@ -488,7 +488,7 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     }
     case Command::fullscreen: return std::string("Full screen:  < ") + (v.fullscreen ? "on" : "off") + " >";
     case Command::keys: return "Key card (all keys at a glance)";
-    case Command::change_keys: return "Change keys (keyboard, mouse)";
+    case Command::change_keys: return "Change keys and controller buttons";
     case Command::quit: return quit_armed ? "Quit to desktop?  Enter / Cross again" : "Quit to desktop";
     case Command::language:
         if (v.language_other.empty())
@@ -557,6 +557,7 @@ void Menu::fit() {
 bool Menu::back() {
     if (page_ == Page::main) return false;
     if (native_ && page_ == Page::graphics) return false;   // opened from the game's Options screen: back to the game
+    if (native_ && page_ == Page::keys && !keys_from_settings_) return false;   // (v0.10.28: its "Keys and controller" line)
     if (page_ == Page::keys && keys_from_settings_) {
         // back to Settings > Controls, on Change keys
         keys_from_settings_ = false;
@@ -723,8 +724,9 @@ bool Menu::select_at(int x, int y) {
 }
 
 void Menu::draw_keys(int window_width, int window_height, const Values &values, Picture &out) {
-    static const std::string kTitleText = "Change keys - the game waits", kHint = "Enter / click: change a key     Esc / Circle: back",
-                             kFixed = "Not usable: F1 to F9, F11 (the program's)", kCapture = "Press a key or mouse button... (Esc: cancel)";
+    static const std::string kTitleText = "Keys and controller buttons - the game waits", kHint = "Enter / Cross: change     Esc / Circle: back",
+                             kFixed = "Not usable: F1 to F9, F11 (the program's), the Guide button",
+                             kCapture = "Press a key, mouse or controller button... (Esc / Guide: cancel)";
     key_rows_ = static_cast<int>(values.key_rows.size());
     fit();
     const int n = key_rows_, shown = std::min(n, kVisibleRows);

@@ -30,7 +30,7 @@ constexpr Info kInfo[ActionCount] = {
     {"left_down", ""},
     {"left_left", ""},
     {"left_right", ""},
-    {"right_up", "right stick (God of War II: the evade roll; most games: the camera)"},
+    {"right_up", "right stick (the camera)"},
     {"right_down", ""},
     {"right_left", ""},
     {"right_right", ""},
@@ -46,8 +46,8 @@ constexpr Info kInfo[ActionCount] = {
     {"r3", ""},
     {"start", "Start and Select"},
     {"select", ""},
-    {"roll", "roll: while it is held, the walk keys push the right stick as well, which is God of War's evade roll"},
-    {"rage", "one key that presses L3 and R3 together (God of War's rage)"},
+    {"roll", "roll: while it is held, the walk keys push the right stick as well (for games that evade with the right stick; in Raw\n# Danger the right stick is the camera, so none by default)"},
+    {"rage", "one key that presses L3 and R3 together"},
     {"help", "a key that shows the key card at once (none by default: F1 opens the quick menu, whose Keys entry shows the card)"},
     {"menu", "another key for the quick menu (none by default: F1 opens it; on a controller: hold Select, then press Start, or press the Guide button)"},
 };
@@ -221,6 +221,25 @@ std::string short_input_name(int input) {
     return out;
 }
 std::string with_reverb(const std::string &file_text, int on) { return with_line(file_text, "reverb", std::string("reverb = ") + (on ? "on" : "off")); }
+// rawdanger-recomp v0.10.28: a keys.ini written before Roll lost its keys still says "roll = Left Ctrl, Mouse X1": that exact line
+// (either order) becomes "roll = none" once, so Left Ctrl stops tipping the camera; a roll line the player changed is kept
+std::string without_old_roll(const std::string &file_text) {
+    std::size_t at = 0;
+    while (at < file_text.size()) {
+        std::size_t end = file_text.find('\n', at);
+        if (end == std::string::npos) end = file_text.size();
+        const std::string line = file_text.substr(at, end - at);
+        const std::size_t eq = line.find('=');
+        if (eq != std::string::npos && squash(line.substr(0, eq)) == "roll") {
+            std::string keys = squash(line.substr(eq + 1));
+            if (keys == "leftctrlmousex1" || keys == "mousex1leftctrl" || keys == "lctrlmousex1" || keys == "mousex1lctrl")
+                return file_text.substr(0, at) + "roll        = none" + file_text.substr(end);
+            return file_text;
+        }
+        at = end + 1;
+    }
+    return file_text;
+}
 std::string with_ai_voices(const std::string &file_text, int on) { return with_line(file_text, "ai_voices", std::string("ai_voices = ") + (on ? "on" : "off")); }
 std::string with_window_size(const std::string &file_text, int w, int h) {
     return with_line(file_text, "windowsize", "window_size = " + std::to_string(w) + "x" + std::to_string(h));
@@ -299,8 +318,20 @@ Config defaults() {
     set(R3, {SDL_SCANCODE_C});
     set(Start, {SDL_SCANCODE_ESCAPE});
     set(Select, {SDL_SCANCODE_TAB, SDL_SCANCODE_BACKSPACE});
-    set(Roll, {SDL_SCANCODE_LCTRL, kMouseX1});
+    // rawdanger-recomp v0.10.28: no key (upstream's God of War evade: held, it pushed the right stick, which is Raw Danger's camera, the
+    // way the hero last walked, so Left Ctrl or Mouse X1 tipped the camera up)
+    set(Roll, {});
     set(Rage, {SDL_SCANCODE_V});
+    // rawdanger-recomp v0.10.28: the controller's buttons as they always were (the face buttons by place: A is Cross)
+    for (int &p : c.pad) p = -1;
+    c.pad[SDL_CONTROLLER_BUTTON_A] = Cross, c.pad[SDL_CONTROLLER_BUTTON_B] = Circle;
+    c.pad[SDL_CONTROLLER_BUTTON_X] = Square, c.pad[SDL_CONTROLLER_BUTTON_Y] = Triangle;
+    c.pad[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] = L1, c.pad[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] = R1;
+    c.pad[kPadTriggerLeft] = L2, c.pad[kPadTriggerRight] = R2;
+    c.pad[SDL_CONTROLLER_BUTTON_LEFTSTICK] = L3, c.pad[SDL_CONTROLLER_BUTTON_RIGHTSTICK] = R3;
+    c.pad[SDL_CONTROLLER_BUTTON_BACK] = Select, c.pad[SDL_CONTROLLER_BUTTON_START] = Start;
+    c.pad[SDL_CONTROLLER_BUTTON_DPAD_UP] = DpadUp, c.pad[SDL_CONTROLLER_BUTTON_DPAD_DOWN] = DpadDown;
+    c.pad[SDL_CONTROLLER_BUTTON_DPAD_LEFT] = DpadLeft, c.pad[SDL_CONTROLLER_BUTTON_DPAD_RIGHT] = DpadRight;
     set(Help, {});  // H used to be the key card; it was easy to hit by mistake, F1 opens the quick menu now
     set(Menu, {});
     return c;
@@ -326,6 +357,10 @@ std::string input_name(int input) {
     }
     return "key " + std::to_string(input);
 }
+
+namespace {
+int pad_source_from(const std::string &word);   // (below, with the controller rebinding)
+}  // namespace
 
 void parse(const std::string &text, Config &config, std::vector<std::string> &problems) {
     std::map<std::string, int> actions;
@@ -528,6 +563,29 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("key_prompts is on or off, ignored");
             continue;
         }
+        if (name == "controller") {   // rawdanger-recomp v0.10.28: "a:cross b:circle lefttrigger:l2 back:none ..." or "default"
+            if (squash(value) == "default") { restore_default_pad(config); continue; }
+            std::size_t at = 0;
+            while (at < value.size()) {
+                while (at < value.size() && (value[at] == ' ' || value[at] == '\t' || value[at] == ',')) ++at;
+                std::size_t end = at;
+                while (end < value.size() && value[end] != ' ' && value[end] != '\t' && value[end] != ',') ++end;
+                if (end == at) break;
+                const std::string pair = value.substr(at, end - at);
+                at = end;
+                const std::size_t colon = pair.find(':');
+                const int source = colon == std::string::npos ? -1 : pad_source_from(pair.substr(0, colon));
+                if (source < 0) { bad("controller: '" + pair + "' is not source:button (a:cross), ignored"); continue; }
+                const std::string target = squash(pair.substr(colon + 1));
+                if (target == "none") { config.pad[source] = -1; continue; }
+                int action = target == "up" ? DpadUp : target == "down" ? DpadDown : target == "left" ? DpadLeft : target == "right" ? DpadRight : -1;
+                for (int a = 0; a < ActionCount && action < 0; ++a)
+                    if (squash(kInfo[a].name) == target) action = a;
+                if (action < 0 || !pad_bindable(action)) { bad("controller: '" + pair + "': the button after ':' is cross, circle, square, triangle, l1, r1, l2, r2, l3, r3, start, select, up, down, left, right or none"); continue; }
+                config.pad[source] = action;
+            }
+            continue;
+        }
         if (name == "ai_voices") {
             const std::string v = squash(value);
             if (v == "on" || v == "1") config.ai_voices = 1;
@@ -709,6 +767,11 @@ std::string default_file_text() {
         t += std::string(kInfo[a].name) + std::string(12 - std::min<std::size_t>(11, std::strlen(kInfo[a].name)), ' ') + "= " + list(c, a) + "\n";
     }
     t +=
+        "\n# A game controller's buttons (rawdanger-recomp): the quick menu's keys page rebinds them (press a controller button on a\n"
+        "# line), or write   controller = a:cross b:circle x:square y:triangle leftshoulder:l1 rightshoulder:r1 lefttrigger:l2\n"
+        "# righttrigger:r2 leftstick:l3 rightstick:r3 back:select start:start dpup:dpad_up ...   (A is the bottom face button, Cross on\n"
+        "# a PlayStation controller; 'none' leaves one unused; 'default' is the layout above). The sticks stay sticks.\n"
+        "controller = default\n"
         "\n# The mouse can also push a stick (off, left or right). Off: the mouse only clicks. On: the pointer is locked in the window\n"
         "# and moving the mouse pushes that stick; mouse_speed is how far (1 is a good start). mouse_invert turns a direction\n"
         "# round: off, x (left and right), y (up and down) or both. mouse_deadzone (0 to 90 percent) pushes the stick that far\n"
@@ -746,16 +809,16 @@ std::string card_text(const Config &c) {
     line("Walk (up, left, down, right)", list(c, LeftUp) + ", " + list(c, LeftLeft) + ", " + list(c, LeftDown) + ", " + list(c, LeftRight));
     std::string roll;
     for (int input : c.inputs[Roll]) roll += (roll.empty() ? "" : " or ") + input_name(input);
-    line("Roll (evade)", roll.empty() ? "none" : "hold " + roll + " and press a walk key");
-    line("Cross (jump, confirm)", list(c, Cross));
-    line("Square (light attack)", list(c, Square));
-    line("Triangle (heavy attack, back)", list(c, Triangle));
-    line("Circle (grab)", list(c, Circle));
-    line("L1 (block)", list(c, L1));
-    line("R1 (use, open, climb)", list(c, R1));
-    line("L2 (magic)", list(c, L2));
-    line("R2 (sub-weapon)", list(c, R2));
-    line("Rage (L3 and R3 together)", list(c, Rage));
+    if (!roll.empty()) line("Right stick with the walk keys", "hold " + roll);
+    line("Cross", list(c, Cross));
+    line("Square", list(c, Square));
+    line("Triangle", list(c, Triangle));
+    line("Circle", list(c, Circle));
+    line("L1", list(c, L1));
+    line("R1", list(c, R1));
+    line("L2", list(c, L2));
+    line("R2", list(c, R2));
+    line("L3 and R3 together", list(c, Rage));
     line("Start (pause, press start)", list(c, Start));
     line("Select", list(c, Select));
     line("D-pad (menus)", list(c, DpadUp) + ", " + list(c, DpadDown) + ", " + list(c, DpadLeft) + ", " + list(c, DpadRight));
@@ -867,6 +930,133 @@ bool assign_input(Config &config, int action, int input, std::vector<int> &chang
     }
     message = std::string(action_label(action)) + " now has " + input_name(input) + "." + swapped;
     return true;
+}
+
+// ---- rawdanger-recomp v0.10.28: controller rebinding ----
+
+bool pad_bindable(int action) { return (action >= DpadUp && action <= DpadRight) || (action >= Cross && action <= Select); }
+
+std::string pad_source_name(int source, bool ps) {
+    if (source == kPadTriggerLeft) return ps ? "L2" : "LT";
+    if (source == kPadTriggerRight) return ps ? "R2" : "RT";
+    switch (source) {
+    case SDL_CONTROLLER_BUTTON_A: return ps ? "Cross" : "A";
+    case SDL_CONTROLLER_BUTTON_B: return ps ? "Circle" : "B";
+    case SDL_CONTROLLER_BUTTON_X: return ps ? "Square" : "X";
+    case SDL_CONTROLLER_BUTTON_Y: return ps ? "Triangle" : "Y";
+    case SDL_CONTROLLER_BUTTON_BACK: return ps ? "Share" : "View";
+    case SDL_CONTROLLER_BUTTON_GUIDE: return ps ? "PS" : "Guide";
+    case SDL_CONTROLLER_BUTTON_START: return ps ? "Options" : "Menu";
+    case SDL_CONTROLLER_BUTTON_LEFTSTICK: return ps ? "L3" : "LS";
+    case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return ps ? "R3" : "RS";
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return ps ? "L1" : "LB";
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return ps ? "R1" : "RB";
+    case SDL_CONTROLLER_BUTTON_DPAD_UP: return "Pad Up";
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return "Pad Down";
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return "Pad Left";
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return "Pad Right";
+    case SDL_CONTROLLER_BUTTON_MISC1: return ps ? "Mute" : "Share";
+    case SDL_CONTROLLER_BUTTON_PADDLE1: return "Paddle 1";
+    case SDL_CONTROLLER_BUTTON_PADDLE2: return "Paddle 2";
+    case SDL_CONTROLLER_BUTTON_PADDLE3: return "Paddle 3";
+    case SDL_CONTROLLER_BUTTON_PADDLE4: return "Paddle 4";
+    case SDL_CONTROLLER_BUTTON_TOUCHPAD: return "Touchpad";
+    default: return "Button " + std::to_string(source);
+    }
+}
+
+std::string pad_text(const Config &config, int action, bool ps) {
+    std::string t;
+    for (int s = 0; s < kPadSources; ++s)
+        if (config.pad[s] == action) t += (t.empty() ? "" : ", ") + pad_source_name(s, ps);
+    return t;
+}
+
+bool assign_pad(Config &config, int action, int source, bool ps, std::string &message) {
+    if (source < 0 || source >= kPadSources) return false;
+    if (source == SDL_CONTROLLER_BUTTON_GUIDE) {
+        message = pad_source_name(source, ps) + " belongs to the program (it opens this menu). Press another button.";
+        return false;
+    }
+    if (!pad_bindable(action)) {
+        message = std::string(action_label(action)) + " takes keys only (the controller's sticks stay sticks). Press a key, or Esc.";
+        return false;
+    }
+    if (config.pad[source] == action) {
+        message = std::string(action_label(action)) + " already is on " + pad_source_name(source, ps) + ".";
+        return true;
+    }
+    // a swap: the controller buttons that worked this pad button take over what the pressed one worked, so nothing is lost
+    const int was = config.pad[source];
+    std::string gave;
+    for (int s = 0; s < kPadSources; ++s)
+        if (s != source && config.pad[s] == action) {
+            config.pad[s] = was;
+            gave += (gave.empty() ? "" : ", ") + pad_source_name(s, ps);
+        }
+    config.pad[source] = action;
+    message = std::string(action_label(action)) + " is now on " + pad_source_name(source, ps) + ".";
+    if (was >= 0) message += std::string(" ") + action_label(was) + (gave.empty() ? " lost it (no controller button now)." : " moved to " + gave + ".");
+    return true;
+}
+
+bool restore_default_pad(Config &config) {
+    const Config d = defaults();
+    bool changed = false;
+    for (int s = 0; s < kPadSources; ++s)
+        if (config.pad[s] != d.pad[s]) config.pad[s] = d.pad[s], changed = true;
+    return changed;
+}
+
+namespace {
+// keys.ini's names of the sources (SDL's own: a, b, leftshoulder, dpup, ...; the triggers lefttrigger, righttrigger)
+std::string pad_file_name(int source) {
+    if (source == kPadTriggerLeft) return "lefttrigger";
+    if (source == kPadTriggerRight) return "righttrigger";
+    const char *n = SDL_GameControllerGetStringForButton(static_cast<SDL_GameControllerButton>(source));
+    return n ? std::string(n) : "button" + std::to_string(source);
+}
+int pad_source_from(const std::string &word) {
+    const std::string w = squash(word);
+    for (int s = 0; s < kPadSources; ++s)
+        if (squash(pad_file_name(s)) == w) return s;
+    static const std::pair<const char *, int> kMore[] = {{"lt", kPadTriggerLeft}, {"rt", kPadTriggerRight}, {"lb", SDL_CONTROLLER_BUTTON_LEFTSHOULDER},
+        {"rb", SDL_CONTROLLER_BUTTON_RIGHTSHOULDER}, {"ls", SDL_CONTROLLER_BUTTON_LEFTSTICK}, {"rs", SDL_CONTROLLER_BUTTON_RIGHTSTICK},
+        {"up", SDL_CONTROLLER_BUTTON_DPAD_UP}, {"down", SDL_CONTROLLER_BUTTON_DPAD_DOWN}, {"left", SDL_CONTROLLER_BUTTON_DPAD_LEFT},
+        {"right", SDL_CONTROLLER_BUTTON_DPAD_RIGHT}, {"view", SDL_CONTROLLER_BUTTON_BACK}, {"menu", SDL_CONTROLLER_BUTTON_START}};
+    for (const auto &m : kMore)
+        if (w == m.first) return m.second;
+    return -1;
+}
+}  // namespace
+
+std::string with_controller(const std::string &file_text, const Config &config) {
+    const Config d = defaults();
+    bool same = true;
+    for (int s = 0; s < kPadSources; ++s) same = same && config.pad[s] == d.pad[s];
+    std::string line = "controller = ";
+    if (same) {
+        // no line yet and nothing changed: the file stays as it is
+        bool has = false;
+        for (std::size_t at = 0; at < file_text.size();) {
+            std::size_t end = file_text.find('\n', at);
+            if (end == std::string::npos) end = file_text.size();
+            const std::string t = trim(file_text.substr(at, end - at));
+            const std::size_t eq = t.find('=');
+            if (!t.empty() && t[0] != '#' && t[0] != ';' && eq != std::string::npos && squash(t.substr(0, eq)) == "controller") has = true;
+            at = end + 1;
+        }
+        if (!has) return file_text;
+        line += "default";
+    } else {
+        bool first = true;
+        for (int s = 0; s < kPadSources; ++s) {
+            if (config.pad[s] < 0 && d.pad[s] < 0) continue;
+            line += std::string(first ? "" : " ") + pad_file_name(s) + ":" + (config.pad[s] < 0 ? std::string("none") : std::string(kInfo[config.pad[s]].name));
+            first = false;
+        }
+    }
+    return with_line(file_text, "controller", line);
 }
 
 void restore_default_inputs(Config &config, std::vector<int> &changed) {

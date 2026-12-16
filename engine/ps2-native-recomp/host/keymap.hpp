@@ -28,8 +28,16 @@ enum Action {
 constexpr int kMouseLeft = 1000, kMouseMiddle = 1001, kMouseRight = 1002, kMouseX1 = 1003, kMouseX2 = 1004;
 constexpr int kWheelUp = 1010, kWheelDown = 1011;
 
+// rawdanger-recomp v0.10.28: a game controller's buttons are rebindable too. A source is SDL's game controller button number
+// (0 to kPadTriggerLeft - 1), or one of the two triggers; each source works one pad button (an Action from DpadUp to Select, not the
+// sticks) or none (-1). keys.ini: "controller = a:cross b:circle ..." (SDL's button names), written only when it is not the default.
+constexpr int kPadButtonCount = 21;                       // SDL_CONTROLLER_BUTTON_MAX of SDL 2.0.14 and later
+constexpr int kPadTriggerLeft = kPadButtonCount, kPadTriggerRight = kPadButtonCount + 1;
+constexpr int kPadSources = kPadButtonCount + 2;
+
 struct Config {
     std::vector<int> inputs[ActionCount];
+    int pad[kPadSources];      // rawdanger-recomp: each controller source's pad button (an Action), -1 none
     int mouse_stick = 0;       // 0 the mouse moves no stick, 1 it pushes the left stick, 2 the right stick
     double mouse_speed = 1.0;  // 0.1 to 10
     int mouse_invert = 0;      // 0 none, 1 left-right, 2 up-down, 3 both
@@ -102,7 +110,15 @@ std::string with_master_volume(const std::string &file_text, int percent);
 std::string with_integer_scale(const std::string &file_text, int on);
 std::string with_menu_skin(const std::string &file_text, int skin);
 std::string with_reverb(const std::string &file_text, int on);
-std::string with_ai_voices(const std::string &file_text, int on);   // the 'ai_voices' line (on / off)
+std::string with_ai_voices(const std::string &file_text, int on);
+std::string without_old_roll(const std::string &file_text);
+// rawdanger-recomp v0.10.28: controller rebinding
+bool pad_bindable(int action);                                        // a pad button a controller source can work (D-pad, faces, shoulders, L3/R3, Start, Select)
+std::string pad_source_name(int source, bool playstation);            // "A" / "Cross", "LT" / "L2", ...
+std::string pad_text(const Config &config, int action, bool playstation);  // the sources working this button: "A", "LB, Paddle 1", "" for none
+bool assign_pad(Config &config, int action, int source, bool playstation, std::string &message);  // false: nothing changed (message says why)
+bool restore_default_pad(Config &config);                             // true when something changed
+std::string with_controller(const std::string &file_text, const Config &config);  // the 'controller' line (removed when default)   // v0.10.28: the old default roll line (Left Ctrl, Mouse X1) made "none"   // the 'ai_voices' line (on / off)
 std::string with_key_prompts(const std::string &file_text, int on);
 std::string with_black_bars(const std::string &file_text, int percent);
 std::string with_sharpen(const std::string &file_text, int level);

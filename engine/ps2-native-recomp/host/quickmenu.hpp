@@ -157,6 +157,8 @@ public:
     // rawdanger-recomp: Settings opened from the game's own Options screen (Select there): drawn in the game's look, and Back or
     // Esc on it gives the game back at once
     void open_native() { open(); native_ = true; page_ = Page::graphics; tab_ = 0; selected_ = 0; top_ = 0; }
+    // rawdanger-recomp v0.10.28: the keys page straight from the game's Options screen ("Keys and controller"); back returns to the game
+    void open_native_keys() { open(); native_ = true; page_ = Page::keys; keys_from_settings_ = false; selected_ = 0; top_ = 0; }
     bool native() const { return native_; }
     // the small sign over the game's Options screen that says which button opens these settings
     static void draw_native_hint(int window_width, int window_height, const std::string &text, Picture &out);
