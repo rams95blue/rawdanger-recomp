@@ -125,7 +125,27 @@ byte): 1 TITLE, 2 ATLAS, 3 GAMERESULT, 4 IMENU, 5 IMENU_READ, 6 OPTION, 7 NAVI, 
 12 MEMORIES, 13 RELATE, 16 CMPSMENU, 17 ATLAS_T1, 18 to 23 ATLAS_1 to ATLAS_6, then the ATLAS_DATA ones. The map areas
 M*_*.BIN and AREA*.BIN are loaded by the level code.
 
-## Map screen (to finish)
+## Map screen
+
+- **It opens with R3** (the game's button 0x400: its mask table at 0x43F170 lists, per game bit, the pad's bit: L2 R2 L1 R1
+  Triangle Circle Cross Square Select L3 R3 Start Up Right Down Left, so 0x20 is Circle and 0x40 Cross). The port's **Map** key
+  (M) presses R3.
+- **Where the hero is on the page** (0x21E7D0, the function the map screen uses): the page record (0x21F530 returns it; while
+  playing, *(0x67C298) holds the hero's floor's record and *(0x67C294) its entry) has two lengths at +0 and +4 (the scale is
+  +4 / +0, e.g. 24 / 10), the world point at the page's origin at +8 / +0xC / +0x10, and where that point is on the page at
+  +0x14 / +0x18. The map screen keeps them at 0x67C180 (scale), 0x67C1B0 (origin), 0x67C1A0 (page point) while it is up:
+  page x = (wx - ox) * scale + px, page y = py - (wz - oz) * scale. The page is shown at 1:1 in the 640 x 448 picture when it
+  opens (checked against the ring at two places).
+- The entry (32 bytes, in the chapter's ATLAS_n overlay at 0x860600): +0 the record, +4 the page's file name
+  (`AREA01\ATL_01_01_01_4F.DAT`, a "FAT " archive: the page's picture data and its TM2 pieces), +8 a text record whose text
+  is the floor's name ("Convention Center B4"). ATLAS_n holds, after its entries, the table from the game's area codes to the
+  entries (0x860C00 in chapter 1).
+- The hero's facing on the page: his matrix's row at +0x30 / +0x38 (x, z), y turned over.
+- **Live map** (v0.10.28): the window shows the page around the hero in a corner while playing. The page's own picture is not
+  decoded from the ATL file yet, so the first time the player opens the map on a floor the window keeps the map screen's
+  picture (`maps\<page>.png`, the hero's ring painted out) and uses it from then on.
+
+## Map screen: what opens it
 
 - In the GAME scene, the step 0x181A50 checks 0x21E870 every frame and asks for scene 27 (MAP) when it is true. 0x21E870 is
   false while the atlas lock timer (*(gp - 0x3A54) + 0xE4, also written to the log as "Atlas Lock Timer = %d") runs, when

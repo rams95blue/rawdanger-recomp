@@ -260,6 +260,11 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
 void wait_render_work(int timeout_ms);
 void wake_render_thread();
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
+// rawdanger-recomp v0.10.28: the next picture the game shows, kept for the window (asked, then fetched without waiting: true once
+// it is there); a PNG of pixels (RGB, stored without compression)
+void request_game_picture();
+bool game_picture(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
+std::vector<std::uint8_t> png_of(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height);
 bool parse_press(const std::string &spec, Press &press);
 bool parse_axis(const std::string &spec, AxisPress &press);
 bool load_patches(const std::string &path);

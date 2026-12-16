@@ -244,6 +244,20 @@ std::string without_old_roll(const std::string &file_text) {
 std::string with_record_ask(const std::string &file_text, int on) { return with_line(file_text, "recordnote", std::string("record_note = ") + (on ? "on" : "off")); }
 std::string with_record_pictures(const std::string &file_text, int on) { return with_line(file_text, "recordpictures", std::string("record_pictures = ") + (on ? "on" : "off")); }
 std::string with_texture_packs(const std::string &file_text, int on) { return with_line(file_text, "texturepacks", std::string("texture_packs = ") + (on ? "on" : "off")); }
+const char *live_map_size_word(int size) {
+    static const char *const w[] = {"off", "small", "medium", "large"};
+    return w[size < 0 || size > 3 ? 0 : size];
+}
+const char *live_map_corner_word(int corner) {
+    static const char *const w[] = {"top right", "top left", "bottom right", "bottom left"};
+    return w[corner < 0 || corner > 3 ? 0 : corner];
+}
+std::string with_live_map(const std::string &file_text, const Config &c) {
+    std::string t = with_line(file_text, "livemap", std::string("live_map = ") + live_map_size_word(c.live_map));
+    t = with_line(t, "livemapzoom", "live_map_zoom = " + std::to_string(c.live_map_zoom));
+    t = with_line(t, "livemapcorner", std::string("live_map_corner = ") + live_map_corner_word(c.live_map_corner));
+    return with_line(t, "livemapopacity", "live_map_opacity = " + std::to_string(c.live_map_opacity));
+}
 std::string with_ai_voices(const std::string &file_text, int on) { return with_line(file_text, "aivoices", std::string("ai_voices = ") + (on ? "on" : "off")); }
 std::string with_window_size(const std::string &file_text, int w, int h) {
     return with_line(file_text, "windowsize", "window_size = " + std::to_string(w) + "x" + std::to_string(h));
@@ -682,6 +696,30 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else if (v == "large" || v == "2") config.popup_size = 2;
             else if (v == "huge" || v == "3") config.popup_size = 3;
             else bad("popup_size is small, normal, large or huge, ignored");
+            continue;
+        }
+        if (name == "livemap" || name == "livemapzoom" || name == "livemapcorner" || name == "livemapopacity") {   // v0.10.28
+            const std::string v = squash(value);
+            int n = -1;
+            if (name == "livemap") {
+                for (int k = 0; k < 4; ++k) if (v == squash(live_map_size_word(k))) n = k;
+                if (v == "on") n = 2;
+                if (n < 0) { bad("live_map is off, small, medium or large, ignored"); continue; }
+                config.live_map = n;
+            } else if (name == "livemapcorner") {
+                for (int k = 0; k < 4; ++k) if (v == squash(live_map_corner_word(k))) n = k;
+                if (n < 0) { bad("live_map_corner is top right, top left, bottom right or bottom left, ignored"); continue; }
+                config.live_map_corner = n;
+            } else {
+                n = std::atoi(v.c_str());
+                if (name == "livemapzoom") {
+                    if (n < 1 || n > 3) { bad("live_map_zoom is 1, 2 or 3, ignored"); continue; }
+                    config.live_map_zoom = n;
+                } else {
+                    if (n < 40 || n > 100) { bad("live_map_opacity is 40 to 100, ignored"); continue; }
+                    config.live_map_opacity = n;
+                }
+            }
             continue;
         }
         if (name == "keysonscreen") {

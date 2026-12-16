@@ -210,6 +210,18 @@ public:
     // rawdanger-recomp: the player's keys at the left of the screen while playing (F10); note: a line under it, may be empty
     static void draw_keys_on_screen(int window_width, int window_height, const std::vector<std::pair<std::string, std::string>> &rows,
                                     const std::string &note, Picture &out, const std::string &title = "KEYS   (F10 hides)");
+    // rawdanger-recomp v0.10.28: the live map in a corner: a piece of the map screen's sheet of paper (640 x 448, red in the low
+    // byte, black around the sheet; null until the player opened the map on this floor) around the hero, at the map screen's own
+    // scale (zoom 1; 2 is 3/4 of it, 3 half), with the game's marks for the hero, and its title bar
+    struct LiveMap {
+        const std::vector<std::uint32_t> *page = nullptr;
+        int sheet_left = 0, sheet_top = 0, sheet_right = 639, sheet_bottom = 447;
+        float hero_x = 0, hero_y = 0;    // in the page's 640 x 448 units
+        float dir_x = 0, dir_y = 1;      // where the hero faces, on the page (y down)
+        int size = 2, zoom = 1, corner = 0, opacity = 100;
+        std::string title, hint;
+    };
+    static void draw_live_map(int window_width, int window_height, const LiveMap &m, Picture &out);
     // rawdanger-recomp: the achievement pop-up - its picture (straight RGBA, red in the low byte; may be empty) beside two lines
     static void draw_toast(int window_width, int window_height, const std::string &header, const std::string &title,
                            const std::vector<std::uint32_t> &icon, int icon_width, int icon_height, Picture &out);

@@ -682,12 +682,28 @@ bool g_shot_done = false, g_shot_ok = false;
 gs::DisplayRegs g_last_regs{};  // the last picture the drawing thread presented
 bool g_have_regs = false;
 
+// rawdanger-recomp v0.10.28: one picture for the window, asked without waiting (the live map keeps the game's map screen)
+std::atomic<bool> g_pic_wanted{false};
+std::mutex g_pic_lock;
+std::vector<std::uint32_t> g_pic;
+std::uint32_t g_pic_w = 0, g_pic_h = 0;
+bool g_pic_ready = false;
+
 // Called by the thread that draws, for every picture it presents. It is the one thread that may read the GPU back.
 void session_picture(const gs::DisplayRegs &regs);
 void on_present(const gs::DisplayRegs &regs) {
     g_last_regs = regs;
     g_have_regs = true;
     session_picture(regs);
+    if (g_pic_wanted.load(std::memory_order_relaxed) && g_pic_wanted.exchange(false)) {
+        std::vector<std::uint32_t> pixels;
+        std::uint32_t w = 0, h = 0;
+        if (gs::display(regs, pixels, w, h) && w && h) {
+            std::lock_guard<std::mutex> hold(g_pic_lock);
+            g_pic.swap(pixels);
+            g_pic_w = w, g_pic_h = h, g_pic_ready = true;
+        }
+    }
     if (!g_shot_wanted.load(std::memory_order_relaxed) || !g_shot_wanted.exchange(false)) return;
     std::vector<std::uint32_t> pixels;
     std::uint32_t w = 0, h = 0;
@@ -1562,6 +1578,15 @@ void set_recording_note(const std::string &text) {
     quick::g_rec_note = text;
 }
 void set_record_pictures(bool on) { quick::g_rec_pictures = on; }
+void request_game_picture() { quick::g_pic_wanted = true; }
+bool game_picture(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
+    std::lock_guard<std::mutex> hold(quick::g_pic_lock);
+    if (!quick::g_pic_ready) return false;
+    rgba.swap(quick::g_pic);
+    width = quick::g_pic_w, height = quick::g_pic_h, quick::g_pic_ready = false;
+    return true;
+}
+std::vector<std::uint8_t> png_of(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height) { return quick::make_png(rgba, width, height); }
 bool record_pictures() { return quick::g_rec_pictures.load(); }
 
 double quick_recording_seconds() {

@@ -64,6 +64,9 @@ struct Config {
     int record_ask = 1;        // rawdanger-recomp v0.10.28: F9 asks what is tested before it records (keys.ini record_note)
     int record_pictures = 1;   // rawdanger-recomp v0.10.28: F9 recordings keep the pictures (keys.ini record_pictures; off: a few MB)         // rawdanger-recomp v0.10.28: the voice pack's AI voices (keys.ini ai_voices; the launcher reads it at a build)
     int texture_packs = 1;     // rawdanger-recomp v0.10.28: the texture packs in textures\ (keys.ini texture_packs)
+    // rawdanger-recomp v0.10.28: the live map in a corner while playing (keys.ini live_map = off / small / medium / large,
+    // live_map_zoom = 1 to 3 (1 the map screen's own scale, 2 three quarters, 3 half), live_map_corner = top right / top left / bottom right / bottom left, live_map_opacity = 40 to 100)
+    int live_map = 2, live_map_zoom = 1, live_map_corner = 0, live_map_opacity = 100;
     int key_prompts = 1;       // rawdanger-recomp: the game's texts show the keys instead of the PlayStation symbols (0: the symbols)
     int black_bars = 100;      // rawdanger-recomp: the cutscenes' black bars, opacity in % (0: left out, the picture fills the screen)
     int sharpen = 0;           // rawdanger-recomp: contrast-adaptive sharpening of the picture: 0 off (the picture is crisp by itself since the copy fix), 1 low, 2 medium, 3 high
@@ -118,6 +121,9 @@ std::string with_ai_voices(const std::string &file_text, int on);
 std::string with_record_ask(const std::string &file_text, int on);
 std::string with_record_pictures(const std::string &file_text, int on);
 std::string with_texture_packs(const std::string &file_text, int on);
+std::string with_live_map(const std::string &file_text, const Config &config);   // the four live_map lines
+const char *live_map_size_word(int size);    // "off", "small", "medium", "large"
+const char *live_map_corner_word(int corner);   // "top right", ...
 std::string without_old_roll(const std::string &file_text);
 // rawdanger-recomp v0.10.28: controller rebinding
 bool pad_bindable(int action);                                        // a pad button a controller source can work (D-pad, faces, shoulders, L3/R3, Start, Select)

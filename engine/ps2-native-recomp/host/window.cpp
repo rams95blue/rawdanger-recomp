@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <functional>
@@ -294,7 +295,10 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.28: F9 recordings: ask what is tested, keep the pictures
                       kRecordAskRow = static_cast<std::size_t>(-34), kRecordPicturesRow = static_cast<std::size_t>(-35),
                       // v0.10.28: texture packs (textures\), read again, the dump (texture_dump\)
-                      kTexPackRow = static_cast<std::size_t>(-36), kTexReloadRow = static_cast<std::size_t>(-37), kTexDumpRow = static_cast<std::size_t>(-38);
+                      kTexPackRow = static_cast<std::size_t>(-36), kTexReloadRow = static_cast<std::size_t>(-37), kTexDumpRow = static_cast<std::size_t>(-38),
+                      // v0.10.28: the live map (size, zoom, corner, opacity; the floors kept)
+                      kLiveMapRow = static_cast<std::size_t>(-39), kLiveMapZoomRow = static_cast<std::size_t>(-40),
+                      kLiveMapCornerRow = static_cast<std::size_t>(-41), kLiveMapOpacityRow = static_cast<std::size_t>(-42);
 // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
 // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
 // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
@@ -524,6 +528,7 @@ void open_debug_scene(bool map_select);  // below
 bool in_skipped_scene();
 void keep_scene_request();
 void set_notice(const std::string &text);
+void set_live_map(int what, int d);
 #ifdef PS2_GPU
 void set_texture_packs_saved(bool on);
 #endif
@@ -763,6 +768,360 @@ void add_subtitle_picture(int w, int h, quickmenu::Picture &out) {
     put(out);   // the menu or the note over the subtitle where they meet
     out = std::move(both);
 }
+
+// rawdanger-recomp v0.10.28: the live map (docs/UI.md "Map screen"). While playing, the atlas keeps the page of the hero's floor:
+// *(0x67C294) its entry (+4: the page's file name, "AREA01\ATL_01_01_01_4F.DAT"), *(0x67C298) its record: +0 and +4 two lengths
+// (the scale is +4 / +0), +8 / +0x10 the world point at the page's origin, +0x14 / +0x18 where that point is on the page. The
+// map screen (0x21E7D0) puts the hero at x = (wx - ox) * scale + px, y = py - (wz - oz) * scale, in the 640 x 448 picture it
+// shows at 1:1. The page's own picture is not read from the disc yet: the window keeps the map screen's picture the first time
+// the player opens the map on a floor (maps\<page>.png, kept between runs) and shows the page around the hero in a corner.
+namespace livemap {
+
+float f32(std::uint32_t a) {
+    const std::uint32_t w = ps2::ld32(a);
+    float f;
+    std::memcpy(&f, &w, 4);
+    return f;
+}
+bool ram(std::uint32_t a) { return a >= 0x100000u && a < 0x1FF0000u; }
+
+struct Page {
+    std::vector<std::uint32_t> px;   // 640 x 448, black around the sheet
+    int left = 0, top = 0, right = 639, bottom = 447;   // the sheet
+    bool tried = false;              // the file was looked for
+    void bounds() {
+        left = 640, top = 448, right = -1, bottom = -1;
+        for (int y = 0; y < 448; ++y)
+            for (int x = 0; x < 640; ++x)
+                if (px[static_cast<std::size_t>(y) * 640 + x] & 0x00FFFFFFu)
+                    left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
+        if (right < 0) px.clear();
+    }
+};
+std::map<std::string, Page> g_pages;
+std::string g_dir;
+bool g_showing = false;
+quickmenu::Menu::LiveMap g_view;
+std::string g_key;                   // the page now
+std::uint64_t g_frame = 0;
+int g_map_frames = 0;                // frames on the map screen
+bool g_wanted = false;               // a picture of the map screen was asked for
+std::string g_want_key;
+float g_want_x = 0, g_want_y = 0;
+float g_last_x = -1e9f, g_last_y = 0, g_last_fx = 0, g_last_fy = 0;
+int g_paint_wait = 0;
+std::string g_view_key, g_title;
+
+std::string dir() {
+    if (g_dir.empty()) {
+        const char *d = std::getenv("PS2_MAP_DIR");
+        g_dir = d && *d ? d : "maps";
+    }
+    return g_dir;
+}
+
+// the page's key: its file name without the folder and the extension
+std::string page_key() {
+    const std::uint32_t entry = ps2::ld32(0x67C294u);
+    if (!ram(entry)) return {};
+    const std::uint32_t name = ps2::ld32(entry + 4);
+    if (!ram(name)) return {};
+    std::string t;
+    for (std::uint32_t k = 0; k < 64; ++k) {
+        const char ch = static_cast<char>(ps2::ld8(name + k));
+        if (!ch) break;
+        if (!std::isprint(static_cast<unsigned char>(ch))) return {};
+        t += ch;
+    }
+    const std::size_t slash = t.find_last_of("\\/");
+    if (slash != std::string::npos) t.erase(0, slash + 1);
+    const std::size_t dot = t.rfind('.');
+    if (dot != std::string::npos) t.erase(dot);
+    return t.size() >= 3 ? t : std::string();
+}
+
+// the floor's name as the game shows it on the map screen: the entry's +8 is a text record (+4 the text)
+std::string page_title() {
+    const std::uint32_t entry = ps2::ld32(0x67C294u);
+    if (!ram(entry)) return {};
+    const std::uint32_t rec = ps2::ld32(entry + 8);
+    if (!ram(rec)) return {};
+    const std::uint32_t text = ps2::ld32(rec + 4);
+    if (!ram(text)) return {};
+    std::string t;
+    for (std::uint32_t k = 0; k < 48; ++k) {
+        const char ch = static_cast<char>(ps2::ld8(text + k));
+        if (!ch) break;
+        if (!std::isprint(static_cast<unsigned char>(ch))) return {};
+        t += ch;
+    }
+    return t;
+}
+
+// the hero on the page (false when the atlas has no page now)
+bool hero_on_page(float &x, float &y, float &fx, float &fy) {
+    const std::uint32_t rec = ps2::ld32(0x67C298u);
+    if (!ram(rec)) return false;
+    const float l0 = f32(rec), l1 = f32(rec + 4);
+    if (!(l0 > 0.001f) || !(l1 > 0.001f) || l1 / l0 > 100.0f) return false;
+    const float scale = l1 / l0, ox = f32(rec + 8), oz = f32(rec + 0x10), px = f32(rec + 0x14), py = f32(rec + 0x18);
+    const std::uint32_t idx = ps2::ld32(0x48F3E4u);
+    if (idx >= 235) return false;
+    const std::uint32_t hero = ps2::ld32(0x5EAC80u + 4 * idx);
+    if (!ram(hero)) return false;
+    const float wx = f32(hero + 0x40), wz = f32(hero + 0x48);
+    if (!std::isfinite(wx) || !std::isfinite(wz)) return false;
+    x = (wx - ox) * scale + px;
+    y = py - (wz - oz) * scale;
+    fx = f32(hero + 0x30), fy = -f32(hero + 0x38);   // the facing row of his matrix, on the page (y down)
+    return std::isfinite(x) && std::isfinite(y);
+}
+
+// our own PNG files: RGB, stored zlib blocks, filter 0 (as ps2::png_of writes them); anything else is taken again
+bool read_png(const std::string &path, std::vector<std::uint32_t> &out, int &w, int &h) {
+    std::FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::vector<std::uint8_t> d;
+    std::uint8_t buf[65536];
+    for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) d.insert(d.end(), buf, buf + n);
+    std::fclose(f);
+    if (d.size() < 33 || std::memcmp(d.data(), "\x89PNG", 4) != 0) return false;
+    const auto be = [&](std::size_t at) { return (std::uint32_t(d[at]) << 24) | (std::uint32_t(d[at + 1]) << 16) | (std::uint32_t(d[at + 2]) << 8) | d[at + 3]; };
+    w = static_cast<int>(be(16)), h = static_cast<int>(be(20));
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || d[24] != 8 || d[25] != 2 || d[28] != 0) return false;
+    std::vector<std::uint8_t> z;
+    for (std::size_t at = 8; at + 12 <= d.size();) {
+        const std::uint32_t len = be(at);
+        if (at + 12 + len > d.size()) return false;
+        if (std::memcmp(&d[at + 4], "IDAT", 4) == 0) z.insert(z.end(), d.begin() + at + 8, d.begin() + at + 8 + len);
+        at += 12 + len;
+    }
+    std::vector<std::uint8_t> raw;
+    std::size_t at = 2;
+    for (;;) {
+        if (at + 5 > z.size() || (z[at] & 6) != 0) return false;   // stored blocks only
+        const bool last = z[at] & 1;
+        const std::size_t n = z[at + 1] | (z[at + 2] << 8);
+        at += 5;
+        if (at + n > z.size()) return false;
+        raw.insert(raw.end(), z.begin() + at, z.begin() + at + n);
+        at += n;
+        if (last) break;
+    }
+    const std::size_t row = 1 + 3 * static_cast<std::size_t>(w);
+    if (raw.size() < row * h) return false;
+    out.resize(static_cast<std::size_t>(w) * h);
+    for (int y = 0; y < h; ++y) {
+        if (raw[y * row] != 0) return false;
+        for (int x = 0; x < w; ++x) {
+            const std::uint8_t *p = &raw[y * row + 1 + 3 * x];
+            out[static_cast<std::size_t>(y) * w + x] = p[0] | (p[1] << 8) | (p[2] << 16) | 0xFF000000u;
+        }
+    }
+    return true;
+}
+
+Page &page(const std::string &key) {
+    Page &p = g_pages[key];
+    if (!p.tried) {
+        p.tried = true;
+        std::vector<std::uint32_t> px;
+        int w = 0, h = 0;
+        if (read_png(dir() + "/" + key + ".png", px, w, h) && w == 640 && h == 448) p.px.swap(px), p.bounds();
+    }
+    return p;
+}
+
+// the map screen's picture, at 640 x 448, with the hero's ring and arrow painted over in the paper's colour
+void keep_picture(const std::string &key, std::vector<std::uint32_t> &src, std::uint32_t sw, std::uint32_t sh, float hx, float hy) {
+    std::vector<std::uint32_t> px(640u * 448u);
+    for (int y = 0; y < 448; ++y)
+        for (int x = 0; x < 640; ++x) {
+            // a box average of the source pixels under this one
+            const std::uint32_t x0 = x * sw / 640, x1 = std::max(x0 + 1, (x + 1) * sw / 640), y0 = y * sh / 448, y1 = std::max(y0 + 1, (y + 1) * sh / 448);
+            std::uint32_t r = 0, g = 0, b = 0, n = 0;
+            for (std::uint32_t yy = y0; yy < y1 && yy < sh; ++yy)
+                for (std::uint32_t xx = x0; xx < x1 && xx < sw; ++xx) {
+                    const std::uint32_t v = src[static_cast<std::size_t>(yy) * sw + xx];
+                    r += v & 0xFF, g += (v >> 8) & 0xFF, b += (v >> 16) & 0xFF, ++n;
+                }
+            n = std::max(1u, n);
+            px[static_cast<std::size_t>(y) * 640 + x] = (r / n) | ((g / n) << 8) | ((b / n) << 16) | 0xFF000000u;
+        }
+    // v0.10.28: only the sheet of paper, as the map screen shows it: the screen's bars, the cursor and the hero's marks painted out
+    // with the paper (its ruled lines continued), everything around the sheet left out (black: see-through when drawn)
+    const auto at = [&](int x, int y) -> std::uint32_t & { return px[static_cast<std::size_t>(y) * 640 + x]; };
+    const auto is_paper = [](std::uint32_t v) {
+        const int r = v & 0xFF, g = (v >> 8) & 0xFF, b = (v >> 16) & 0xFF;
+        return std::abs(r - g) < 12 && b - r > 6 && b - r < 32 && r > 70 && r < 150;
+    };
+    const auto is_bar = [](std::uint32_t v) {   // the screen's dark blue-green bars (the title, the buttons' help)
+        const int r = v & 0xFF, b = (v >> 16) & 0xFF;
+        return b - r > 30 && r < 70;
+    };
+    int left = -1, right = -1;
+    std::array<float, 640> col{};
+    for (int x = 0; x < 640; ++x) {
+        int n = 0;
+        for (int y = 60; y < 370; ++y) n += is_paper(at(x, y));
+        col[x] = n / 310.0f;
+        if (col[x] > 0.6f) {
+            if (left < 0) left = x;
+            right = x;
+        }
+    }
+    if (left < 0 || right - left < 120) {
+        std::fprintf(stderr, "[live map] %s: no sheet of paper found in the picture, not kept\n", key.c_str());
+        return;
+    }
+    // top and bottom: the strip at the sheet's right side (clear of the bars' text), its torn edges
+    int top = 0, bottom = 447;
+    const auto strip = [&](int y) {
+        int n = 0;
+        for (int x = right - 40; x <= right - 5; ++x) n += is_paper(at(x, y)) || is_bar(at(x, y));
+        return n / 36.0f;
+    };
+    while (top < 200 && strip(top) < 0.5f) ++top;
+    while (bottom > 250 && strip(bottom) < 0.5f) --bottom;
+    // the clearest column, and the ruled lines' spacing in it
+    int xc = left + 10;
+    for (int x = left + 10; x < right - 40; ++x) if (col[x] > col[xc]) xc = x;
+    int period = 16;
+    {
+        std::vector<int> dark;
+        for (int y = 61; y < 369; ++y) {
+            const int v = at(xc, y) & 0xFF, up = at(xc, y - 1) & 0xFF, down = at(xc, y + 1) & 0xFF;
+            if (v + 4 < up && v + 4 < down) dark.push_back(y);
+        }
+        std::vector<int> gaps;
+        for (std::size_t k = 1; k < dark.size(); ++k) if (dark[k] - dark[k - 1] >= 8 && dark[k] - dark[k - 1] <= 40) gaps.push_back(dark[k] - dark[k - 1]);
+        if (gaps.size() >= 4) {
+            std::sort(gaps.begin(), gaps.end());
+            period = gaps[gaps.size() / 2];
+        }
+    }
+    const auto paper_at = [&](int y) {   // the paper (with its lines) at row y, from the clear column, moved by whole lines into 60..370
+        while (y < 60) y += period;
+        while (y >= 370) y -= period;
+        return at(xc, y);
+    };
+    std::vector<std::uint8_t> fix(640u * 448u, 0);
+    // the bars: a row with many bar pixels over the sheet is painted from its first to its last one (their text inside), and the rows
+    // beside it too (their soft edges)
+    for (int y = top; y <= bottom; ++y) {
+        int lo = 640, hi = -1, n = 0;
+        for (int x = left; x <= right; ++x)
+            if (is_bar(at(x, y))) ++n, lo = std::min(lo, x), hi = std::max(hi, x);
+        if (n < 30) continue;
+        for (int yy = std::max(top, y - 3); yy <= std::min(bottom, y + 3); ++yy)
+            for (int x = std::max(left, lo - 4); x <= std::min(right, hi + 4); ++x) fix[static_cast<std::size_t>(yy) * 640 + x] = 1;
+    }
+    // the cursor (white) anywhere on the sheet, the hero's ring and arrow (warm colours) near him; then 2 pixels around them
+    for (int y = top; y <= bottom; ++y)
+        for (int x = left; x <= right; ++x) {
+            const std::uint32_t v = at(x, y);
+            const int r = v & 0xFF, g = (v >> 8) & 0xFF, b = (v >> 16) & 0xFF;
+            const bool white = r > 185 && g > 185 && b > 185;
+            const bool warm = r - b > 30 && r > 130 && std::hypot(x - hx, y - hy) < 34.0f;
+            if (white || warm) fix[static_cast<std::size_t>(y) * 640 + x] |= 2;
+        }
+    std::vector<std::uint8_t> grow = fix;
+    for (int y = top; y <= bottom; ++y)
+        for (int x = left; x <= right; ++x)
+            if (fix[static_cast<std::size_t>(y) * 640 + x] & 2)
+                for (int dy = -2; dy <= 2; ++dy)
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        const int xx = x + dx, yy = y + dy;
+                        if (xx >= left && xx <= right && yy >= top && yy <= bottom) grow[static_cast<std::size_t>(yy) * 640 + xx] = 1;
+                    }
+    for (int y = 0; y < 448; ++y)
+        for (int x = 0; x < 640; ++x) {
+            std::uint32_t &v = at(x, y);
+            if (x < left || x > right || y < top || y > bottom) v = 0xFF000000u;   // around the sheet: left out
+            else if (grow[static_cast<std::size_t>(y) * 640 + x]) v = paper_at(y);
+            else if ((v & 0x00FFFFFFu) == 0) v |= 0x010101u;   // (pure black means "not the sheet")
+        }
+    std::fprintf(stderr, "[live map] the sheet: %d..%d x %d..%d, lines every %d\n", left, right, top, bottom, period);
+    std::error_code ec;
+    std::filesystem::create_directories(dir(), ec);
+    const std::vector<std::uint8_t> png = ps2::png_of(px.data(), 640, 448);
+    if (std::FILE *f = std::fopen((dir() + "/" + key + ".png").c_str(), "wb")) {
+        std::fwrite(png.data(), 1, png.size(), f);
+        std::fclose(f);
+    }
+    Page &p = g_pages[key];
+    p.tried = true;
+    p.px.swap(px);
+    p.bounds();
+    std::fprintf(stderr, "[live map] kept the map of %s (%ux%u picture, hero at %.0f, %.0f)\n", key.c_str(), sw, sh, hx, hy);
+}
+
+bool showing() { return g_showing; }
+
+// once per game frame: the map screen's picture when it is up, the hero's place while playing; true when the corner map must be
+// painted again
+bool frame() {
+    const std::uint64_t now = ps2::frames_run();
+    if (now == g_frame) return false;
+    g_frame = now;
+    const std::uint32_t scene = ps2::ld32(0x48F488u);
+    // a picture asked for: keep it when it came
+    if (g_wanted) {
+        std::vector<std::uint32_t> px;
+        std::uint32_t w = 0, h = 0;
+        if (ps2::game_picture(px, w, h)) {
+            g_wanted = false;
+            if (scene == 27 && w >= 320 && h >= 224) keep_picture(g_want_key, px, w, h, g_want_x, g_want_y);
+        }
+    }
+    if (scene == 27) {
+        ++g_map_frames;
+        const bool was = g_showing;
+        g_showing = false;
+        // the map screen's own transform is set (it opened on the hero's page) and has had a second to draw itself
+        if (g_map_frames == 50 && !(f32(0x67C180u) > 0.0f)) std::fprintf(stderr, "[live map] map screen without its scale yet\n");
+        if (g_map_frames == 50 && f32(0x67C180u) > 0.0f) {
+            const std::string key = page_key();
+            float x = 0, y = 0, fx = 0, fy = 0;
+            const bool on_page = !key.empty() && hero_on_page(x, y, fx, fy);
+            std::fprintf(stderr, "[live map] map screen: page %s, hero %s at %.0f, %.0f%s\n", key.empty() ? "(none)" : key.c_str(),
+                         on_page ? "on it" : "not on it", x, y, !key.empty() && !page(key).px.empty() ? " (kept already)" : "");
+            if (on_page && page(key).px.empty() && x > 0 && x < 640 && y > 0 && y < 448) {
+                g_want_key = key, g_want_x = x, g_want_y = y, g_wanted = true;
+                ps2::request_game_picture();
+            }
+        }
+        return was;
+    }
+    g_map_frames = 0;
+    const bool on = g_keys.live_map > 0 && scene == 21;
+    float x = 0, y = 0, fx = 0, fy = 0;
+    const std::string key = on ? page_key() : std::string();
+    if (!on || key.empty() || !hero_on_page(x, y, fx, fy)) {
+        const bool was = g_showing;
+        g_showing = false;
+        return was;
+    }
+    Page &p = page(key);
+    const bool changed = !g_showing || key != g_key || std::fabs(x - g_last_x) > 0.25f || std::fabs(y - g_last_y) > 0.25f ||
+                         std::fabs(fx - g_last_fx) > 0.03f || std::fabs(fy - g_last_fy) > 0.03f || g_view.size != g_keys.live_map ||
+                         g_view.zoom != g_keys.live_map_zoom || g_view.corner != g_keys.live_map_corner || g_view.opacity != g_keys.live_map_opacity;
+    g_showing = true;
+    if (!changed) return false;
+    if (++g_paint_wait < 2 && key == g_key && g_view.size == g_keys.live_map) return false;   // (at most every second frame while walking)
+    g_paint_wait = 0;
+    g_key = key, g_last_x = x, g_last_y = y, g_last_fx = fx, g_last_fy = fy;
+    g_view.page = p.px.empty() ? nullptr : &p.px;
+    g_view.sheet_left = p.left, g_view.sheet_top = p.top, g_view.sheet_right = p.right, g_view.sheet_bottom = p.bottom;
+    g_view.hero_x = x, g_view.hero_y = y, g_view.dir_x = fx, g_view.dir_y = fy;
+    g_view.size = g_keys.live_map, g_view.zoom = g_keys.live_map_zoom, g_view.corner = g_keys.live_map_corner, g_view.opacity = g_keys.live_map_opacity;
+    if (key != g_view_key) g_view_key = key, g_title = page_title();
+    g_view.title = p.px.empty() ? std::string() : g_title;
+    g_view.hint = "Live map: open the map (M) once on this floor";
+    return true;
+}
+
+}  // namespace livemap
 std::uint64_t g_script_extra = 0;  // the pad script's clock goes on while the menu is open (the game's frames stand still)
 
 void refresh_title() {
@@ -1892,7 +2251,7 @@ void menu_paint(bool show_again) {
     if (show_again) g_menu_redraw = true;
     g_values_painted = false;
     const bool base_on = g_menu.is_open() || !g_note_text.empty() || g_native_hint || keys_on_screen_now() || g_stats_on ||
-                         g_debug_menu_on.load(std::memory_order_relaxed) || !nopt::g_value_text.empty() || debug_tips_now();
+                         g_debug_menu_on.load(std::memory_order_relaxed) || !nopt::g_value_text.empty() || debug_tips_now() || livemap::showing();
     g_overlay_on = base_on || !g_sub_shown.empty();
     if (!g_overlay_on) {
 #ifdef PS2_GPU
@@ -2084,6 +2443,17 @@ void menu_paint(bool show_again) {
                                   ps2::present_skip() ? "<  on  >" : "<  off >");
                     }
                 }
+                {
+                    std::size_t kept = 0;
+                    std::error_code ec;
+                    for (const auto &e : std::filesystem::directory_iterator(livemap::dir(), ec))
+                        if (e.path().extension() == ".png") ++kept;
+                    debug_row(kLiveMapRow, "Live map (M opens the map; each floor's map is kept the first time: " + std::to_string(kept) + " so far)",
+                              std::string("< ") + keymap::live_map_size_word(g_keys.live_map) + " >");
+                    debug_row(kLiveMapZoomRow, "Live map: scale (1 is the map screen's own, 2 three quarters, 3 half)", "< " + std::to_string(g_keys.live_map_zoom) + " >");
+                    debug_row(kLiveMapCornerRow, "Live map: corner", std::string("< ") + keymap::live_map_corner_word(g_keys.live_map_corner) + " >");
+                    debug_row(kLiveMapOpacityRow, "Live map: opacity", "< " + std::to_string(g_keys.live_map_opacity) + " % >");
+                }
 #ifdef PS2_GPU
                 if (g_gpu_present) debug_row(kBenchRow, "GPU: measure one frame's work (by kind and per draw, into the log)", "measure");
                 if (g_gpu_present && ps2::texture_replacing()) {
@@ -2149,7 +2519,9 @@ void menu_paint(bool show_again) {
         quickmenu::Menu::draw_keys_on_screen(w, h, debug_tip_rows(tip_title), "", g_menu_picture, tip_title);   // v0.10.22: the debug tips
     } else if (g_note_text.empty() && g_stats_on) {
         quickmenu::Menu::draw_keys_on_screen(w, h, g_stats_rows, "", g_menu_picture, "STATS   (Settings > Debug)");   // v0.9.6: the stats in the keys' place
-    } else if (g_note_text.empty()) {
+    } else if (g_note_text.empty() && livemap::showing() && !keys_on_screen_now()) {
+        quickmenu::Menu::draw_live_map(w, h, livemap::g_view, g_menu_picture);   // v0.10.28: the live map in its corner
+    } else if (g_note_text.empty() && keys_on_screen_now()) {
         // rawdanger-recomp: the keys at the left (F10); a note or an achievement takes the place for its few seconds
         quickmenu::Menu::draw_keys_on_screen(w, h, keymap::screen_rows(g_keys, g_keys.mouse_look != 0 && g_look_yaw.set), "", g_menu_picture);
     } else {
@@ -3017,6 +3389,13 @@ void native_option_rows() {
             }, command(Command::ambient_occlusion));
         if (blur_section() >= 0)
             spin("PS2 filter", "The game's own picture filter", [] { return std::string(post_filter_on() ? "ON" : "OFF"); }, command(Command::game_blur));
+        // v0.10.28: the live map
+        spin("Live map", "The map in a corner (M opens it)", [] { return nopt::upper(keymap::live_map_size_word(g_keys.live_map)); },
+             [](int d) { set_live_map(4, d); });
+        spin("Live map scale", "1:1 is the map screen's own", [] { return std::string(g_keys.live_map_zoom == 1 ? "1:1" : g_keys.live_map_zoom == 2 ? "3/4" : "1/2"); },
+             [](int d) { set_live_map(1, d); });
+        spin("Live map corner", "Where the live map is", [] { return nopt::upper(keymap::live_map_corner_word(g_keys.live_map_corner)); },
+             [](int d) { set_live_map(2, d); });
 #ifdef PS2_GPU
         unsigned packs = 0, pictures = 0, dumped = 0, streamed = 0;
         if (g_gpu_present && ps2::texture_replacing()) ps2::texture_counts(packs, pictures, dumped, streamed);
@@ -3053,6 +3432,19 @@ void native_option_rows() {
         };
         rows.push_back(std::move(r));
     }
+}
+
+// rawdanger-recomp v0.10.28: the live map's settings, kept in keys.ini: what 0 size (off, small, medium, large), 1 zoom (1 to 3),
+// 2 corner, 3 opacity (40 to 100 by 10); d the step (+1 / -1)
+void set_live_map(int what, int d) {
+    keymap::Config &k = g_keys;
+    if (what == 4 || what == 0) k.live_map = (k.live_map + d + 4) % 4;
+    else if (what == 1) k.live_map_zoom = std::clamp(k.live_map_zoom + d, 1, 3);
+    else if (what == 2) k.live_map_corner = (k.live_map_corner + d + 4) % 4;
+    else k.live_map_opacity = std::clamp(k.live_map_opacity + 10 * d, 40, 100);
+    rewrite_keys_file([](const std::string &t) { return keymap::with_live_map(t, g_keys); }, "live map");
+    g_recomp_note = std::string("Live map: ") + keymap::live_map_size_word(k.live_map) + ", zoom " + std::to_string(k.live_map_zoom) + ", " +
+                    keymap::live_map_corner_word(k.live_map_corner) + ", " + std::to_string(k.live_map_opacity) + " %";
 }
 
 #ifdef PS2_GPU
@@ -3477,6 +3869,14 @@ void menu_command(quickmenu::Command c, int step) {
             ps2::show_game_message(kTests[n++ % 3], -1);
             g_recomp_note = "Queued: it shows while playing, once the game's window is free (close the menu)";
             break;
+        }
+        if (row < g_recomp_row_section.size()) {
+            const std::size_t sec = g_recomp_row_section[row];
+            const int what = sec == kLiveMapRow ? 0 : sec == kLiveMapZoomRow ? 1 : sec == kLiveMapCornerRow ? 2 : sec == kLiveMapOpacityRow ? 3 : -1;
+            if (what >= 0) {
+                set_live_map(what, 1);
+                break;
+            }
         }
 #ifdef PS2_GPU
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kTexPackRow) {
@@ -4310,8 +4710,10 @@ void poll() {
             menu_paint();
         }
     }
+    // v0.10.28: the live map follows the hero (and comes and goes with the game's scenes)
+    if (livemap::frame() && !g_menu.is_open()) menu_paint();
     // rawdanger-recomp: the keys on screen come and go with the setting (at the start, and when keys.ini is read again)
-    if (!g_menu.is_open() && g_note_text.empty() && !g_native_hint && (keys_on_screen_now() || !g_sub_shown.empty()) != g_overlay_on) menu_paint();
+    if (!g_menu.is_open() && g_note_text.empty() && !g_native_hint && (keys_on_screen_now() || !g_sub_shown.empty() || livemap::showing()) != g_overlay_on) menu_paint();
     // v0.10.22: the overlay changed. While the game runs its next picture carries the new overlay anyway; showing the last one
     // again on top of it was a second present in the same refresh (with vsync: a refresh lost), every second with the stats on and
     // at each subtitle: the lag the stats made. Only when no game frame has run for 100 ms (a hold, a load) is it shown again here.

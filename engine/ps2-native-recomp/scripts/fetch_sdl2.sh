@@ -19,7 +19,11 @@ url="https://github.com/libsdl-org/SDL/releases/download/release-$version/SDL2-d
 fetch_download SDL2 "$target" sdl2.zip "$url" "$sha256" || exit 1
 got=$(fetch_sha256 "$target/sdl2.zip")
 if [ "$got" != "$sha256" ]; then rm -f "$target/sdl2.zip"; echo "SDL2: wrong SHA-256 $got (expected $sha256)" >&2; exit 1; fi
-if command -v unzip > /dev/null; then unzip -o -q "$target/sdl2.zip" -d "$target"; else (cd "$target" && tar -xf sdl2.zip); fi
+# tar -m: the files get today's date instead of the zip's. Windows' tar.exe stops with "Can't restore time: Invalid argument" on
+# some drives (FAT32 / exFAT, some network or USB drives), after writing every file (rawdanger-recomp issue #5); a failed exit is
+# then judged by the files themselves.
+if command -v unzip > /dev/null; then unzip -o -q "$target/sdl2.zip" -d "$target"
+else (cd "$target" && tar -m -xf sdl2.zip) || [ -d "$target/SDL2-$version/x86_64-w64-mingw32" ] || exit 1; fi
 cp -R "$target/SDL2-$version/x86_64-w64-mingw32/." "$target"
 rm -rf "$target/SDL2-$version" "$target/sdl2.zip"
 echo "SDL2 $version in $target"

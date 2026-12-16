@@ -31,6 +31,10 @@ url="https://github.com/gfx-rs/wgpu-native/releases/download/$version/wgpu-$os-$
 fetch_download wgpu-native "$target" wgpu.zip "$url" "$sha256" || exit 1
 got=$(fetch_sha256 "$target/wgpu.zip")
 if [ "$got" != "$sha256" ]; then rm -f "$target/wgpu.zip"; echo "wgpu-native: wrong SHA-256 $got (expected $sha256)" >&2; exit 1; fi
-if command -v unzip > /dev/null; then unzip -o -q "$target/wgpu.zip" -d "$target"; else (cd "$target" && tar -xf wgpu.zip); fi
+# tar -m: the files get today's date instead of the zip's. Windows' tar.exe stops with "Can't restore time: Invalid argument" on
+# some drives (FAT32 / exFAT, some network or USB drives), after writing every file (rawdanger-recomp issue #5); a failed exit is
+# then judged by the files themselves.
+if command -v unzip > /dev/null; then unzip -o -q "$target/wgpu.zip" -d "$target"
+else (cd "$target" && tar -m -xf wgpu.zip) || [ -f "$target/lib/libwgpu_native.a" ] || exit 1; fi
 rm "$target/wgpu.zip"
 echo "wgpu-native $version in $target"
