@@ -1194,19 +1194,28 @@ void Menu::draw_native_label(int x, int y, int w, int h, bool selected, const st
 void Menu::draw_native_values(const std::vector<NativeValue> &values, Picture &out) {
     if (values.empty() || !g_font.ok) { out.width = out.height = 1; out.rgba.assign(1, 0); return; }
     int x0 = 1 << 30, y0 = 1 << 30, x1 = 0, y1 = 0;
-    struct Placed { int x, y, s; const std::string *text; };
+    struct Placed { int x, y, s; std::string text; std::uint32_t colour; };
     std::vector<Placed> placed;
     for (const NativeValue &v : values) {
-        const int s = std::max(1, static_cast<int>(std::lround(v.h * 0.55 / 7.0)));
-        const int tw = game_text_width(s, v.text);
-        const int x = v.cx - tw / 2, y = v.y + std::max(0, (v.h - static_cast<int>(19 * game_font_k(s))) / 2 + static_cast<int>(game_font_k(s)));
-        placed.push_back({x, y, s, &v.text});
+        int s = std::max(1, static_cast<int>(std::lround(v.h * 0.55 / 7.0)));
+        std::string text = v.text;
+        if (v.max_w > 0) {
+            while (s > 1 && game_text_width(s, text) > v.max_w) --s;
+            if (game_text_width(s, text) > v.max_w) {
+                while (text.size() > 1 && game_text_width(s, text + "..") > v.max_w) text.pop_back();
+                text += "..";
+            }
+        }
+        const int tw = game_text_width(s, text);
+        const int x = v.left ? v.cx : v.cx - tw / 2, y = v.y + std::max(0, (v.h - static_cast<int>(19 * game_font_k(s))) / 2 + static_cast<int>(game_font_k(s)));
+        placed.push_back({x, y, s, text, v.colour ? rgba(static_cast<int>(v.colour >> 24), static_cast<int>((v.colour >> 16) & 0xFF), static_cast<int>((v.colour >> 8) & 0xFF), static_cast<int>(v.colour & 0xFF))
+                                               : rgba(22, 40, 58, 255)});
         x0 = std::min(x0, x), y0 = std::min(y0, v.y), x1 = std::max(x1, x + tw + 2), y1 = std::max(y1, v.y + v.h);
     }
     out.x = std::max(0, x0), out.y = std::max(0, y0);
     out.width = std::max(1, x1 - out.x), out.height = std::max(1, y1 - out.y);
     out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, 0);
-    for (const Placed &p : placed) game_text(out, p.x - out.x, p.y - out.y, p.s, *p.text, rgba(22, 40, 58, 255));   // the game's dark words on a glow
+    for (const Placed &p : placed) game_text(out, p.x - out.x, p.y - out.y, p.s, p.text, p.colour);   // the game's dark words on a glow (or the colour given)
 }
 
 // rawdanger-recomp: over the game's Options screen, at the bottom left: which button opens the PC settings, in the game's look

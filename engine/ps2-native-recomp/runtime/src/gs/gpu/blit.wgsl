@@ -319,6 +319,18 @@ fn easu_tap(off: vec2<f32>, dir: vec2<f32>, len2: vec2<f32>, lob: f32, clp: f32,
     *acc = *acc + vec4<f32>(c * w, w);
 }
 
+// (rawdanger-recomp: the two helpers FSR reads its 12 taps with, lost in the v0.10.28 merge: the windowed present failed to build)
+fn texel(base: u32, x: i32, y: i32) -> vec4<f32> {
+    let cx = u32(clamp(x, 0, i32(blit.width) - 1));
+    let cy = u32(clamp(y, 0, i32(blit.height) - 1));
+    return unpack4x8unorm(pixels[base + cy * blit.width + cx]);
+}
+fn scene_texel(x: i32, y: i32) -> vec3<f32> {
+    var c = texel(blit.current, x, y).rgb;
+    if (blit.blend != 0u) { c = (c + texel(blit.previous, x, y).rgb) * 0.5; }
+    return c;
+}
+
 fn fsr_scene(uv: vec2<f32>) -> vec3<f32> {
     let size = vec2<f32>(f32(blit.width), f32(blit.height));
     var pp = uv * size - 0.5;

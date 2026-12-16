@@ -77,3 +77,36 @@
 0x00323ED0	model_bone_at	a0 the model, a1 the number: the bone (a dummy at 0x708E50 when out of range)
 0x002D87F0	matrix_inverse	a0 out, a1 in (4x4)
 0x00000568	vu1_skin_entry	VU1 program address (MSCAL 0xAD): the characters' skinning (position = v0 x v1.w / 32768, 8 weights 4.12; docs/MODELS.md)
+# The interface (docs/UI.md)
+0x0011E250	frame	every frame, in every scene; its 2D tail ends with the pause box and 0x321690
+0x0011E408	frame_pause_call	the call of pause_box ([Engine text layer] puts host call 206 here)
+0x00182370	pause_box	the pause box's frame
+0x00182440	pause_draw_tutorial	pause box variant 1 (tutorial): list 0x3A86D0, count 0x48BFFC
+0x00182890	pause_draw_game	pause box variant 2 (main game): list 0x3A86B0, count 0x48BFF4
+0x00182F80	pause_input_tutorial	variant 1's input step (cursor count 0x48BFF8, shared with its Yes/No)
+0x00183180	pause_confirm_input	variant 2's Yes/No input step (count 0x48BFF8)
+0x00183380	pause_input_game	variant 2's input step ([Pause menu: PC rows])
+0x00183CA0	window_frame	(x, y, w, h): draws a window frame
+0x001F0CC0	menu_cursor	(cursor, count, 1, 4, 0x54)
+0x00197C30	textbox_line	(box, speaker, text, style): one line to a text box (table 0x617000)
+0x00199BF0	script_say	script call: shows lines and waits
+0x00199900	script_close	script call: closes the window and waits
+0x00188FF0	script_wait_frame	script call: waits one frame
+0x0019A460	record_if_line	returns the record when its kind is below 3
+0x001D0880	msg_is_open	(id)
+0x001D0940	msg_close	(id)
+0x001D0E30	msg_queue	(id, record, mode, a3, t0): queues a line, returns its sequence number
+0x001D1490	msg_active	(id): the conversation is still going
+0x001D2740	msg_step_typing	window step: typing
+0x001D2230	msg_step_wait_cross	window step: waits for Cross
+0x0032FB20	text_width	(text)
+0x0032FE70	text_draw	(text)
+0x00330020	text_advance	(w, h)
+0x00330060	text_size	(w, h)
+0x003300F0	text_colour	(r, g, b, a)
+0x00330460	text_pos	(x, y) on 640x448
+0x003304C0	text_font	(font 0-9; table 0x70EF10, per scene)
+0x00330530	text_end	ends the batch
+0x00629740	msg_window	the main message window (list head 0x629720)
+0x0048F488	scene	scene number (16 SETTING, 27 MAP, 37 COMPASS)
+0x0048F504	pause_object	the pause box's object (+0x84 cursor, +0x8C state)

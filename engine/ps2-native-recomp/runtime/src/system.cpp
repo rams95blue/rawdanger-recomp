@@ -1880,6 +1880,111 @@ void write() {
 }
 }  // namespace pause_rows
 
+// rawdanger-recomp v0.10.28: the game's own text drawing (docs/UI.md), called from the engine on the game's thread. Raw Danger US:
+// 0x3304C0(font 0-9), 0x330060(w, h) the glyph size, 0x330020(w, h) the advance, 0x3300F0(r, g, b, a) the colour (0-255), 0x3304A0
+// the opacity, 0x3304B0 a layer (the Options screen's sprites cover this pass: the window draws its words there), 0x330AF0(n, x, y, w, h) the clip, 0x330460(x, y) the place (640 x 448), 0x32FB20(text) its width,
+// 0x32FE70(text) draws it, 0x330530() ends the batch. The text must be in the game's memory: written in the engine's area first.
+namespace gtext {
+std::uint32_t call5(Cpu &c, std::uint32_t fn, std::uint32_t a0 = 0, std::uint32_t a1 = 0, std::uint32_t a2 = 0, std::uint32_t a3 = 0, std::uint32_t t0 = 0) {
+    Reg128 keep[8];
+    for (int i = 0; i < 8; ++i) keep[i] = c.r[2 + i];
+    const std::uint32_t back = c.r[31].w[0];
+    c.r[4].sd[0] = static_cast<std::int32_t>(a0), c.r[5].sd[0] = static_cast<std::int32_t>(a1), c.r[6].sd[0] = static_cast<std::int32_t>(a2);
+    c.r[7].sd[0] = static_cast<std::int32_t>(a3), c.r[8].sd[0] = static_cast<std::int32_t>(t0);
+    call(c, fn, 1);
+    const std::uint32_t v0 = c.r[2].w[0];
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+    for (int i = 0; i < 8; ++i) c.r[2 + i] = keep[i];
+    return v0;
+}
+constexpr std::uint32_t kArea = 0xF6000u;   // texts written here for the game to read (4 KB)
+std::uint32_t g_used = 0;
+std::uint32_t put(const std::string &s) {
+    if (g_used + s.size() + 1 > 0x1000u) g_used = 0;
+    const std::uint32_t at = kArea + g_used;
+    for (std::size_t i = 0; i < s.size(); ++i) st8(at + static_cast<std::uint32_t>(i), static_cast<std::uint8_t>(s[i]));
+    st8(at + static_cast<std::uint32_t>(s.size()), 0);
+    g_used += static_cast<std::uint32_t>((s.size() + 4) & ~3u);
+    return at;
+}
+// PS2_TEXT_TEST=1: a line drawn with the game's text every frame (to see the calls work)
+void test(Cpu &c) {
+    static const bool on = std::getenv("PS2_TEXT_TEST") != nullptr;
+    if (!on) return;
+    g_used = 0;
+    const std::uint32_t t = put("ENGINE TEXT IN THE GAME'S OWN FONT");
+    call5(c, 0x3304C0u, 5);
+    call5(c, 0x3304B0u, 1);
+    call5(c, 0x330AF0u, 5, 0, 0, 0x280, 0x1F8);
+    call5(c, 0x330060u, 0xE, 0x12);
+    call5(c, 0x330020u, 0x10, 0x12);
+    call5(c, 0x3304A0u, 0x80);
+    call5(c, 0x3300F0u, 0xFF, 0xE0, 0x40, 0x80);
+    call5(c, 0x330460u, 40, 40);
+    call5(c, 0x32FE70u, t);
+    call5(c, 0x330530u);
+}
+// the engine's text layer: host call 206 in place of the scene step's call of the pause box (pnach [Engine text layer]):
+// PS2_TEXT_LAYER="CALL,AT,ORIGINAL" (hex; Raw Danger US's by default)
+struct LayerSetup { bool set = false; std::uint32_t call = 0xCE, at = 0x11E408, original = 0x182370; } g_layer;
+std::vector<void (*)(Cpu &)> g_painters;   // what draws in it (the HUD, ...), in order
+std::mutex g_lines_lock;
+std::map<int, std::vector<LayerText>> g_lines;
+void draw_lines(Cpu &c) {
+    std::map<int, std::vector<LayerText>> lines;
+    {
+        std::lock_guard<std::mutex> hold(g_lines_lock);
+        lines = g_lines;
+    }
+    if (lines.empty()) return;
+    int font = -1;
+    call5(c, 0x3304B0u, 1);
+    call5(c, 0x330AF0u, 5, 0, 0, 0x280, 0x1F8);
+    call5(c, 0x3304A0u, 0x80);
+    for (const auto &[channel, list] : lines)
+        for (const LayerText &l : list) {
+            if (l.text.empty()) continue;
+            if (l.font != font) {
+                font = l.font;
+                call5(c, 0x3304C0u, static_cast<std::uint32_t>(font));
+                call5(c, 0x330060u, 0xE, 0x12);
+                call5(c, 0x330020u, 0x10, 0x12);
+            }
+            const std::uint32_t t = put(l.text);
+            int x = l.x;
+            if (l.align) {
+                const int w = static_cast<int>(call5(c, 0x32FB20u, t));
+                x -= l.align == 1 ? w / 2 : w;
+            }
+            call5(c, 0x3300F0u, l.rgba >> 24, (l.rgba >> 16) & 0xFFu, (l.rgba >> 8) & 0xFFu, l.rgba & 0xFFu);
+            call5(c, 0x330460u, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(l.y));
+            call5(c, 0x32FE70u, t);
+        }
+    call5(c, 0x330530u);
+}
+void layer_call(Cpu &c) {
+    const std::uint32_t back = c.r[31].w[0];
+    call(c, g_layer.original, 1);
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+    g_used = 0;
+    test(c);
+    draw_lines(c);
+    for (auto *p : g_painters) p(c);
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+}
+struct LayerInstall {
+    LayerInstall() {
+        if (const char *v = std::getenv("PS2_TEXT_LAYER"); v && *v) {
+            unsigned long n = 0, at = 0, original = 0;
+            if (std::sscanf(v, "%lx,%lx,%lx", &n, &at, &original) != 3 || n >= kHostCalls) return;
+            g_layer.call = static_cast<std::uint32_t>(n), g_layer.at = static_cast<std::uint32_t>(at), g_layer.original = static_cast<std::uint32_t>(original);
+        }
+        g_layer.set = true;
+        register_host_call(g_layer.call, &layer_call);
+    }
+} g_layer_install;
+}  // namespace gtext
+
 namespace gmsg {
 void test_at_frame();
 struct Setup { std::uint32_t queue = 0x1D0E30, close = 0x1D0940, windows = 0x629720, area = 0xF0000, wait_step = 0x1D2230, next_step = 0x1D2EA0; };
@@ -2001,6 +2106,14 @@ void gmsg::test_at_frame() {
 }
 
 }  // namespace (v0.10.28: these three are public)
+
+void set_layer_texts(int channel, std::vector<LayerText> lines) {
+    std::lock_guard<std::mutex> hold(gtext::g_lines_lock);
+    if (lines.empty()) gtext::g_lines.erase(channel);
+    else gtext::g_lines[channel] = std::move(lines);
+}
+// the pnach word is in the program (loaded patched): 0x11E408 is the host call
+bool text_layer_on() { return ld32(gtext::g_layer.at) == (0x0C000000u | ((kHostCallBase + 4u * gtext::g_layer.call) >> 2 & 0x3FFFFFFu)); }
 
 void show_game_message(const std::string &text, int speaker) {
     std::lock_guard<std::mutex> lock(gmsg::g_mutex);

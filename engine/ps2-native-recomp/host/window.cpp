@@ -1847,7 +1847,7 @@ bool keys_on_screen_now() { return g_keys.keys_on_screen != 0; }
 
 // v0.10.3: the PC rows' spinner values over the game's Options list (filled in namespace nopt below, read for the overlay)
 namespace nopt {
-struct ValueText { int x, y; std::string text; };
+struct ValueText { int x, y; std::string text; bool left = false; std::uint32_t colour = 0; int max_w = 0; };   // (v0.10.28: labels too, left-aligned)
 extern std::vector<ValueText> g_value_text;
 }  // namespace nopt
 
@@ -2108,7 +2108,8 @@ void menu_paint(bool show_again) {
         const float ox = (w - vw) * 0.5f, oy = (h - vh) * 0.5f, kx = vw / 640.0f, ky = vh / 448.0f;
         std::vector<quickmenu::Menu::NativeValue> values;
         for (const nopt::ValueText &v : nopt::g_value_text)
-            values.push_back({static_cast<int>(ox + v.x * kx), static_cast<int>(oy + v.y * ky), static_cast<int>(24 * ky), v.text});
+            values.push_back({static_cast<int>(ox + v.x * kx), static_cast<int>(oy + v.y * ky), static_cast<int>((v.left ? 28 : 24) * ky), v.text, v.left, v.colour,
+                              static_cast<int>(v.max_w * kx)});
         quickmenu::Menu::draw_native_values(values, g_menu_picture);
         g_values_painted = w > 0 && h > 0;
     } else if (g_note_text.empty() && g_native_hint && g_native_label) {
@@ -2420,7 +2421,13 @@ void write_record(std::uint32_t at, const Record &r) {
 
 std::uint32_t help_for(int i, const std::string &text) {
     const std::uint32_t s = kTextArea + 32u * static_cast<std::uint32_t>(i);
-    for (std::size_t k = 0; k < 31; ++k) ps2::st8(s + static_cast<std::uint32_t>(k), k < text.size() ? static_cast<std::uint8_t>(text[k]) : 0);
+    std::string t = text;   // (v0.10.28: 31 letters at most, cut at a word, not in one)
+    if (t.size() > 31) {
+        const std::size_t sp = t.rfind(' ', 31);
+        t.resize(sp != std::string::npos && sp > 10 ? sp : 31);
+        while (!t.empty() && (t.back() == ',' || t.back() == ':' || t.back() == '(')) t.pop_back();
+    }
+    for (std::size_t k = 0; k < 31; ++k) ps2::st8(s + static_cast<std::uint32_t>(k), k < t.size() ? static_cast<std::uint8_t>(t[k]) : 0);
     ps2::st8(s + 31, 0);
     const std::uint32_t h = kHelpArea + 32u * static_cast<std::uint32_t>(i);
     const std::uint32_t words[8] = {0x0100FFFFu, s, 0, 0, 0xFFFFFFFFu, 0, 0, 0};
@@ -2513,6 +2520,38 @@ int visible() { return std::min(kVisible, static_cast<int>(g_list.size())); }
 // never drawn: the values were blank. The window draws them in the game's font, on the glow the game draws.
 std::vector<ValueText> g_value_text;
 
+// v0.10.28: what has no picture in the painted sheet (a row added since) is drawn by the window in the game's own font, as the
+// spinners' values are: any PC setting can be a row, no art needed
+std::string upper(std::string s) {
+    for (char &ch : s) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    return s;
+}
+void layer_texts(int cursor) {
+    // (the Options screen's sprites cover text drawn in the game's pass, so these go to the window's overlay, in the game's font)
+    constexpr std::uint32_t kWhite = 0xFFFFFFFFu, kDim = 0xC8D2DCFFu;
+    for (int s = 0; s < visible(); ++s) {
+        const int item = g_list[static_cast<std::size_t>(g_offset + s)];
+        if (item >= 0) continue;
+        const Row &row = g_rows[static_cast<std::size_t>(-1 - item)];
+        const int y = kTop + kSpacing * s - 1;
+        if (g_art.find("L:" + row.label) == g_art.end()) {
+            ValueText t;
+            t.x = 85, t.y = y, t.text = row.label, t.left = true, t.colour = s == cursor ? kWhite : kDim;
+            t.max_w = (row.spinner() ? kSpinX - kArrowDx - 12 : kPairX[0] - 40) - t.x;   // before the arrow or the first word
+            g_value_text.push_back(std::move(t));
+        }
+        if (row.spinner()) continue;   // (its value is in g_value_text already)
+        const int now = row.get ? row.get() : 0;
+        for (std::size_t v = 0; v < row.values.size() && v < 2; ++v) {
+            const std::string &word = row.values[v];
+            if (word == "ON" || word == "OFF" || g_art.find("W:" + word) != g_art.end()) continue;
+            ValueText t;
+            t.x = kPairX[v], t.y = y, t.text = word, t.colour = static_cast<int>(v) == now ? 0 : kWhite;
+            g_value_text.push_back(std::move(t));
+        }
+    }
+}
+
 void build_window() {
     g_value_text.clear();
     for (int s = 0; s < visible(); ++s) {
@@ -2568,10 +2607,10 @@ void frame_body();
 // v0.10.3: the window's overlay is painted again when the spinner values it shows change (or go)
 void frame() {
     std::string before;
-    for (const ValueText &v : g_value_text) before += std::to_string(v.x) + "," + std::to_string(v.y) + "," + v.text + ";";
+    for (const ValueText &v : g_value_text) before += std::to_string(v.x) + "," + std::to_string(v.y) + "," + v.text + "," + std::to_string(v.colour) + ";";
     frame_body();
     std::string after;
-    for (const ValueText &v : g_value_text) after += std::to_string(v.x) + "," + std::to_string(v.y) + "," + v.text + ";";
+    for (const ValueText &v : g_value_text) after += std::to_string(v.x) + "," + std::to_string(v.y) + "," + v.text + "," + std::to_string(v.colour) + ";";
     if (after != before) menu_paint();
     // v0.10.21: values on screen that the overlay does not show (it was busy with a note, or the window not ready when they came):
     // painted again once nothing else holds the place (they stayed blank until F9's note came and went)
@@ -2633,6 +2672,7 @@ void frame_body() {
     build_window();
     if (cursor != static_cast<int>(ps2::ld32(g_list_at + 8))) ps2::st32(g_list_at + 8, static_cast<std::uint32_t>(cursor));
     g_last_cursor = cursor;
+    layer_texts(cursor);
 }
 }  // namespace nopt
 
@@ -2905,7 +2945,7 @@ void native_option_rows() {
     }
     // Controls
     // rawdanger-recomp v0.10.28: the keys page (keyboard, mouse and controller buttons) from the game's own list
-    spin("Keys and controller", "Change which key or controller button works each button: left or right opens the list", [] { return std::string("< CHANGE >"); },
+    spin("Controls", "Change keys and pad buttons", [] { return std::string("CHANGE"); },
          [](int) {
              open_menu("the game's Options screen: Keys and controller");
              g_menu.open_native_keys();
@@ -2947,15 +2987,37 @@ void native_option_rows() {
     {
         const auto get = [] { return g_keys.keys_on_screen ? 0 : 1; };
         pick("Keys on screen", "Your keys at the left (F10)", {"ON", "OFF"}, get, toggle_to(Command::keys_on_screen, get));
-    }
+
+    // v0.10.28: rows with no painted words (the window draws their words, layer_texts): the rest of the F1 settings, and the Debug tab
+    {
+        spin("Overscan crop", "Trims the edges of the picture", [] {
+                static const char *const kCrop[] = {"OFF", "3%", "5%", "7%", "10%"};
+                return std::string(kCrop[std::clamp(g_overscan, 0, 4)]);
+            }, command(Command::overscan));
+        spin("Ambient occlusion", "Shading in corners and under things", [] {
+                static const char *const kLevels[] = {"OFF", "LIGHT", "STRONG"};
+                return std::string(kLevels[std::clamp(ps2::ambient_occlusion(), 0, 2)]);
+            }, command(Command::ambient_occlusion));
+        if (blur_section() >= 0)
+            spin("PS2 filter", "The game's own picture filter", [] { return std::string(post_filter_on() ? "ON" : "OFF"); }, command(Command::game_blur));
+        if (text_voice::available())
+            spin("AI voices", "Voices for the silent lines", [] { return std::string(g_keys.ai_voices ? "ON" : "OFF"); },
+                 command(Command::ai_voices));
+        spin("Debug tools", "Test switches and logs", [] { return std::string("OPEN"); },
+             [](int) {
+                 open_menu("the game's Options screen: Debug tools");
+                 g_menu.open_native_tab(quickmenu::Menu::kDebugTab);
+                 if (quickmenu::game_font_loaded()) quickmenu::set_skin(2);
+                 menu_paint();
+             });
+    }    }
     // Game options: the live sections of recomp.ini (the widescreen one is above)
     for (std::size_t i = 0; i < recomp::sections().size() && rows.size() < static_cast<std::size_t>(nopt::kMaxRows); ++i) {
         const recomp::Section &sec = recomp::sections()[i];
         if (!sec.live || sec.aspect169) continue;
+        if (static_cast<int>(i) == blur_section()) continue;   // (v0.10.28: the "PS2 filter" row above)
         std::string label = nopt::has_art("L:" + sec.label) ? sec.label : sec.name;
         std::string help = "Game option (recomp.ini)";
-        if (static_cast<int>(i) == blur_section() && nopt::has_art("L:PS2 post processing"))
-            label = "PS2 post processing", help = "Original PS2 post processing";   // the long name does not fit the line
         nopt::Row r;
         r.label = label, r.help = help, r.values = {"ON", "OFF"};
         r.get = [i] { return recomp::sections()[i].on ? 0 : 1; };

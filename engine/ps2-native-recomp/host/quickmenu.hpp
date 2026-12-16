@@ -168,7 +168,8 @@ public:
     static void draw_native_label(int x, int y, int w, int h, bool selected, const std::string &text, Picture &out);
     // rawdanger-recomp v0.10.3: the PC rows' spinner values over the game's Options list, in the game's font, dark on the glow the
     // game draws under them (each: its centre and top in window pixels, and the height of the game's line in window pixels)
-    struct NativeValue { int cx, y, h; std::string text; };
+    // v0.10.28: left (a row's label: cx is its left edge) and the colour (0: the game's dark words on a glow, else 0xRRGGBBAA)
+    struct NativeValue { int cx, y, h; std::string text; bool left = false; std::uint32_t colour = 0; int max_w = 0; };   // (max_w: smaller, then cut, to fit)
     static void draw_native_values(const std::vector<NativeValue> &values, Picture &out);
     void close() { open_ = false; }
     void move(int delta);                      // up (-1) and down (+1), round at the ends

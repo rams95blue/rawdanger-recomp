@@ -101,6 +101,11 @@ description=The first-person view (Triangle) turns smoothly (rawdanger-recomp v0
 // 0x0017694C: lw $v1, -0x4990($gp) (the active camera block, after "sqc2 vf6, 0(v0)" stored pitch and yaw at sp+0xB0 / sp+0xB4) -> jal 0x0FF00334 (the engine's host call 205, which does the load)
 patch=1,EE,0017694C,word,0FFC00CD
 
+[Engine text layer]
+description=A place in the game's own 2D pass for the engine's text, in the game's font (rawdanger-recomp v0.10.28, docs/UI.md): the game's step for a scene (0x11E250) draws its pictures, then its text, then the pause box (0x182370). This word makes that call a call to the engine, which calls 0x182370 itself and then draws its own lines with the game's text calls (0x32FE70 and the rest): the HUD's extra lines, notes. Built in (code; RawDangerPC.exe's engine).
+// 0x0011E408: jal 0x00182370 (the pause box, after the scene's text) -> jal 0x0FF00338 (the engine's host call 206, which calls 0x182370 itself)
+patch=1,EE,0011E408,word,0FFC00CE
+
 [Pause menu: PC rows]
 description=The game's own pause box (Start while playing) gets three more rows between CONTINUE and EXIT: SETTINGS, CONTROLS (keys and controller buttons) and DEBUG, which open those pages of the PC settings in the game's look (rawdanger-recomp v0.10.28, docs/UI.md). The box draws its rows from a list of (row, help line) records (in play 0x3A86B0) and takes its count from 0x48BFF4; RawDangerPC.exe's engine writes a longer list at 0xF4040 (memory below the program, unused), with the game's CONTINUE and EXIT around its rows, and the count. These words point the box at that list, move EXIT's check from the second row to the fifth (the game's Cross on rows 2 to 4 does nothing; the engine takes it) and make the box taller. The tutorial's pause box (its own list 0x3A86D0, its cursor shared with its Yes / No question) stays as it was. Built in (code).
 // 0x00182AA0 / 0x00182AC0: lui $a2, 0x3B / addiu $a2, $a2, -0x7950 (the list 0x3A86B0) -> 0xF4040

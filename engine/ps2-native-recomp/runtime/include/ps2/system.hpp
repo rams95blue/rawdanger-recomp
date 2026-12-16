@@ -172,6 +172,18 @@ std::string subtitle_now();
 // rawdanger-recomp v0.10.28: a message in the game's own message window, typed like its lines (docs/UI.md): queued, shown while
 // playing when the window is free, closed once read. speaker: a character's number (its name in the box), -1 none. ASCII, '\n' a line.
 void show_game_message(const std::string &text, int speaker = -1);
+// rawdanger-recomp v0.10.28: lines of text the engine draws in the game's own 2D pass and font (pnach [Engine text layer], docs/UI.md).
+// A channel (0 the Options rows, 1 the HUD, ...) holds its lines until it is set again; x, y in the game's 640 x 448; align 0 left,
+// 1 centre, 2 right; rgba 0xRRGGBBAA (0-255).
+struct LayerText {
+    int x = 0, y = 0;
+    std::string text;
+    std::uint32_t rgba = 0xFFFFFFFFu;
+    int align = 0;
+    int font = 5;
+};
+void set_layer_texts(int channel, std::vector<LayerText> lines);
+bool text_layer_on();   // the pnach section is in the program
 int game_messages_waiting();
 unsigned long long game_messages_shown();
 void set_subtitle_log(bool on);   // Settings > Debug: each line handed to a text box in the log ([subtitles]; PS2_SUBTITLES_LOG=1)

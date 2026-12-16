@@ -3195,12 +3195,13 @@ void plan_decodes(std::uint32_t prims) {
                 const double taps = g_setup_taps[i] * ((w[0] & 16384u) ? 4.0 : 1.0);
                 if (taps * 8.0 < static_cast<double>(bw * bh)) skip_sparse_page = true;
             }
-            if (!skip_sparse_page) {
-                if (g_tex_dump_enabled) dump_drawn_texture(w, bw, bh);
-                if (g_tex_overrides_enabled) {
-                    const std::uint32_t ov = resolve_tex_override(w, bw, bh);
-                    if (ov != 0xFFFFFFFFu) w[24] = ov;
-                }
+            // rawdanger-recomp v0.10.28: only the dump (and PS2_TEX_OVERRIDE_ALL, which takes every dumped page as a replacement) skips
+            // a sparse page: an edited replacement of one is wanted (Raw Danger's Options word sheet, 512 x 512 with a few words drawn,
+            // carries the PC rows' words: skipped, its spare part showed raw memory)
+            if (!skip_sparse_page && g_tex_dump_enabled) dump_drawn_texture(w, bw, bh);
+            if (g_tex_overrides_enabled && (!skip_sparse_page || !g_tex_override_all)) {
+                const std::uint32_t ov = resolve_tex_override(w, bw, bh);
+                if (ov != 0xFFFFFFFFu) w[24] = ov;
             }
         }
     }
