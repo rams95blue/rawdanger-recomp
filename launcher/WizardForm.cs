@@ -1256,6 +1256,14 @@ namespace RawDangerLauncher
             if (settings.PnrDir == "") { MessageBox.Show(Lang.L("The engine folder (engine\\ps2-native-recomp) is missing next to this program.", "エンジンフォルダ（engine\\ps2-native-recomp）がこのプログラムの隣にありません。"), Program.AppName); return; }
             list.RemoveAll(delegate(DiscInfo d) { return d == null || d.Error != ""; });
             if (list.Count == 0) return;
+            // v0.10.28: building the Enhanced Edition with no voice pack in dub\: what it is, and the choice to download it first (its
+            // silent English lines go into this build; DubPack.cs)
+            if (!faster && list.Exists(Enhanced.Is) && DubPack.Installed() == "" && settings.VoicePackAsk != "0")
+            {
+                DialogResult choice = DubPack.Offer(this);
+                if (choice == DialogResult.Ignore) { settings.VoicePackAsk = "0"; settings.Save(); }
+                else if (choice == DialogResult.Cancel) return;
+            }
             int gathered = BuildTools.Gather(settings);   // build tools saved elsewhere on this PC: no download for those
             if (gathered > 0) Program.Trace("build tools: copied " + gathered + " saved file(s) into the engine's downloads");
             finished.Clear();

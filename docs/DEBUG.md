@@ -125,6 +125,14 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.28 (in progress): profiling one thread
+
+- `PS2_PROFILE=<file> PS2_PROFILE_FROM=<frame> PS2_PROFILE_THREAD=1` (Linux): the sampler counts only the emulation thread's own CPU
+  time. Without it the process timer counts every thread, and on a PC with a software Vulkan (lavapipe) the driver's copies were
+  two thirds of the samples. Measured in the banquet hall (300 frames from the u1 state, headless): drawing (GS) 31 %, the VU1
+  programs 30 %, the game's code 21 %, VU other 7 %, VIF/DMA 5 %; `exact_add` (which words a batch's sprites write) 5.7 %, now
+  worked out per row (identical pictures; the thread's samples 3,609 to 3,379).
+
 ## v0.10.27: who the characters are, the dub of unvoiced lines
 
 - **Settings > Debug > Dub of unvoiced lines** (not ready yet: work in progress; shown when `dub\final_text` is there, `PS2_DUB_TEXT`): on / off, with how many

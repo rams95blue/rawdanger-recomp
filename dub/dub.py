@@ -158,7 +158,7 @@ def cmd_speakers(a):
 
     def english_ok(n):
         r = lines.get(n)
-        return (r is not None and f"us/{n}" in known and 1.5 <= float(r["seconds_us"] or 0) <= 12.0 and r["english"]
+        return (r is not None and f"us/{n}" in known and 1.5 <= float(r["seconds_us"] or 0) <= 12.0 and spoken(r["english"])
                 and not n[:1].isdigit())
 
     def best_of(cand):
@@ -318,6 +318,17 @@ class VoiceJudge:
         return float(e @ target[0] / n) if n > 1e-6 else 0.0
 
 
+def spoken(text, lang="en"):
+    """a line fit to clone a voice from: words said, not a breath, a cry or a name only ("(Breathing heavily...)", "What...!",
+    "[PL]!"). The model is given the reference's text with its sound: a text that is not what the sound says (a breath written
+    as words) makes it babble."""
+    t = re.sub(r"\(.*?\)|\[[^\]]*\]", "", text or "")
+    if lang == "en":
+        return len(re.findall(r"[A-Za-z]{2,}", t)) >= 3
+    t = re.sub(r"[\s　…・。、！？!?.ー～〜]+", "", t)
+    return len(t) >= 5
+
+
 def speaker_lines(lines, speaker, side):
     """a speaker's recorded lines in one language (the audit's speaker column)"""
     col = "recorded_us" if side == "us" else "recorded_jp"
@@ -357,7 +368,7 @@ def cmd_generate(a):
         if "nearest" in (r.get("speaker", "") or ""):
             speaker_id = ""   # (the references are the nearest voices, not a named speaker's lines: they are what it must sound like)
         picks = [r.get(f"reference_{i}", "") for i in (1, 2, 3)]
-        picks = [p for p in picks if p]
+        picks = [p for p in picks if p and spoken(lines.get(p, {}).get("english", ""))]   # (a breath or a cry as a reference: babble)
         if not picks:
             print(f"{name}: no references (dub/data/references.csv): skipped")
             continue
@@ -475,7 +486,7 @@ def cmd_text(a):
 
     def references(speaker, lang):
         side, col, secs = ("us", "english", "seconds_us") if lang == "en" else ("jp", "japanese", "seconds_jp")
-        cand = [n for n in by_speaker.get(speaker, []) if voiced[n][f"recorded_{side}"] == "1" and voiced[n][col]
+        cand = [n for n in by_speaker.get(speaker, []) if voiced[n][f"recorded_{side}"] == "1" and spoken(voiced[n][col], lang)
                 and 1.5 <= float(voiced[n][secs] or 0) <= 12.0 and int(voiced[n][f"loudest_{side}"] or 0) >= 330 and not n[:1].isdigit()]
         if not cand:
             return [], None
@@ -645,7 +656,8 @@ REPO = "rams95blue/rawdanger-recomp"
 def cmd_wizard(a):
     """Step by step: listen to each silent line's takes and keep one (dub/final), build dub/dub_pack.zip, open GitHub on the
     release "dub-pack" (made as a pre-release, so the game's own release stays the latest) and the zip's folder, to attach it.
-    Keys: 1-4 listen to a take, J the Japanese original, Enter keep the take last heard, S skip, B back, Q stop and go to the pack.
+    Keys: 1-4 listen to a take, J the Japanese original, Enter keep the take last heard, R remake the line's takes, S skip,
+    B back, Q stop and go to the pack.
     Each line shows who says it and how much each take sounds like them (take1 the closest)."""
     import json
     import urllib.request
@@ -699,9 +711,19 @@ def cmd_wizard(a):
                 todo = names
         line()
         line(" For each line: 1-4 listen to a take, J the Japanese original, Enter keep the take you heard last,")
-        line("               S skip it, B back to the line before, Q stop picking and go on to the pack.")
+        line("               R remake its takes (wrong voice, babble: a few minutes), S skip it, B back to the line before,")
+        line("               Q stop picking and go on to the pack.")
         i = 0
-        while 0 <= i < len(todo):
+        skipped_names = []
+        while 0 <= i < len(todo) or (i >= len(todo) and skipped_names and not getattr(a, "_asked_skipped", False)):
+            if i >= len(todo):
+                a._asked_skipped = True
+                line()
+                line(f" {len(skipped_names)} line(s) skipped: {' '.join(skipped_names)}. Go through them again? (Y / N)")
+                if key() != "y":
+                    break
+                todo, i, skipped_names = list(skipped_names), 0, []
+                continue
             n = todo[i]
             folder = os.path.join(takes_root, n)
             takes = sorted(f for f in os.listdir(folder) if re.fullmatch(r"take\d+\.wav", f))
@@ -735,13 +757,26 @@ def cmd_wizard(a):
                     break
                 elif k == "s":
                     stop()
-                    line("   skipped")
+                    line("   skipped (S); B goes back to it, and it is offered again at the end")
+                    if n not in skipped_names:
+                        skipped_names.append(n)
                     i += 1
                     break
                 elif k == "b":
                     stop()
                     i = max(0, i - 1)
                     break
+                elif k == "r":
+                    # remake this line's takes now: the references chosen again (the speaker the game names, checked by voice,
+                    # spoken lines only), then the takes, each checked against that speaker's voice (a few minutes: the model loads)
+                    stop()
+                    line("   remaking this line's takes (the references chosen again, then the takes; a few minutes)...")
+                    py = sys.executable
+                    if not getattr(a, "_speakers_fresh", False):
+                        subprocess.call([py, os.path.abspath(__file__), "speakers"])
+                        a._speakers_fresh = True
+                    subprocess.call([py, os.path.abspath(__file__), "generate", "--only", n])
+                    break   # (the same line again, with its new takes)
                 elif k == "q":
                     stop()
                     i = len(todo)

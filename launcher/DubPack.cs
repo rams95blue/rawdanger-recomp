@@ -37,6 +37,50 @@ namespace RawDangerLauncher
                           "無音だった台詞 " + silent + "、音声のない台詞 英語 " + en + " / 日本語 " + ja);
         }
 
+        // Asked when the Enhanced Edition is about to be built and dub\ has no voice pack: Yes downloads it (then the build goes on),
+        // No builds without it, Ignore = no and never ask again, Cancel = no build
+        public static DialogResult Offer(IWin32Window owner)
+        {
+            using (Form f = new Form())
+            {
+                f.Text = Lang.L("Voice pack (AI dub)", "ボイスパック（AI 吹き替え）");
+                f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                f.StartPosition = FormStartPosition.CenterParent;
+                f.MaximizeBox = f.MinimizeBox = false;
+                f.ClientSize = new Size(560, 250);
+                Label l = new Label();
+                l.SetBounds(16, 14, 528, 180);
+                l.Text = Lang.L(
+                    "The voice pack gives voices to lines the game leaves silent, made with an AI voice model from each character's own recorded lines:\n\n"
+                    + "  - The silent English lines: about 30 lines whose US recording is only silence (name calls, a few NPCs). They go into this build's English voices.\n"
+                    + "  - The lines with no recording at all (thoughts, examined things, NPC talk), in English and Japanese, played when their text box opens. NOT READY YET: not in the pack until they are done.\n\n"
+                    + "Download it from GitHub before building? Without it the game is built as before; the button \"Voice pack\" in the header gets it later (then build again).",
+                    "ボイスパックは、ゲームで無音になっている台詞に、各キャラクター自身の録音から AI 音声モデルで作った声を付けます。\n\n"
+                    + "  - 無音の英語台詞：米国版の録音が無音の約 30 行（名前の呼びかけ、一部の NPC）。このビルドの英語音声に組み込まれます。\n"
+                    + "  - 録音のない台詞（考え、調べた物、NPC の会話）を英語と日本語で。テキストボックスが開くと再生。準備中：完成までパックに入りません。\n\n"
+                    + "ビルドの前に GitHub からダウンロードしますか？ なしでも従来どおりビルドされます。後からヘッダーの「ボイスパック」ボタンで入手できます（その後再ビルド）。");
+                f.Controls.Add(l);
+                string[] texts = { Lang.L("Download, then build", "ダウンロードしてビルド"), Lang.L("Build without it", "なしでビルド"), Lang.L("Don't ask again", "今後確認しない"), Lang.L("Cancel", "キャンセル") };
+                DialogResult[] results = { DialogResult.Yes, DialogResult.No, DialogResult.Ignore, DialogResult.Cancel };
+                int[] widths = { 170, 130, 120, 90 };
+                int x = 16;
+                for (int i = 0; i < 4; i++)
+                {
+                    Button b = new Button();
+                    b.SetBounds(x, 206, widths[i], 30);
+                    b.Text = texts[i];
+                    b.DialogResult = results[i];
+                    f.Controls.Add(b);
+                    x += widths[i] + 8;
+                    if (i == 0) f.AcceptButton = b;
+                    if (i == 3) f.CancelButton = b;
+                }
+                DialogResult r = f.ShowDialog(owner);
+                if (r == DialogResult.Yes) Download(owner);
+                return r;
+            }
+        }
+
         public static void Download(IWin32Window owner)
         {
             using (Form f = new Form())

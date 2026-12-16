@@ -93,7 +93,9 @@ are set). Settings > Debug: the dub of unvoiced lines on / off, and each line's 
 `PACK_WIZARD.bat` does it step by step:
 
 1. Each silent line with takes: the takes play one by one as you press **1-4** (**J** the Japanese original), **Enter** keeps the
-   one you heard last (copied to `dub\final`), **S** skips, **B** goes back, **Q** stops picking.
+   one you heard last (copied to `dub\final`), **R** remakes the line's takes (a wrong voice, babble: the references chosen
+   again from the speaker's spoken lines, each take checked against their voice), **S** skips (offered again at the end),
+   **B** goes back, **Q** stops picking.
 2. It asks whether the unvoiced lines go in too (not ready yet: No by default), then builds `dub\dub_pack.zip`.
 3. It opens GitHub on the release **dub-pack** (a new one, made as a pre-release so the game's own release stays the latest,
    or the existing one's edit page) and the zip's folder: drag `dub_pack.zip` into the attachments, then Publish / Update.

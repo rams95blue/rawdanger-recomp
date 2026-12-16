@@ -822,13 +822,25 @@ bool exact_add(const std::uint32_t *rec, const std::uint32_t *setup) {
     const std::uint32_t x0 = rec[2] & 0xFFFFu, y0 = rec[2] >> 16, x1 = rec[3] & 0xFFFFu, y1 = rec[3] >> 16;
     if (x1 < x0 || y1 < y0 || static_cast<std::uint64_t>(x1 - x0 + 1) * (y1 - y0 + 1) > kExactPixels) return false;
     Exact &e = g_exact;
-    for (std::uint32_t y = y0; y <= y1; ++y)
+    // word_at(setup + 30, x, y), with what depends on the row worked out once a row (rawdanger-recomp: this was 6 % of the
+    // emulation thread in a crowded scene; the words are the same)
+    const std::uint32_t *f = setup + 30;
+    const std::uint32_t pws = f[3] & 15u, phs = (f[3] >> 4) & 15u, nbit = (f[3] >> 10) & 1u;
+    const std::uint32_t xmask = (1u << pws) - 1u, ymask = (1u << phs) - 1u;
+    std::uint64_t *written = e.written.data();
+    std::uint32_t last_index = ~0u;
+    for (std::uint32_t y = y0; y <= y1; ++y) {
+        const std::uint32_t *swz = g_swizzle.data() + f[2] + ((y & ymask) << pws);
+        const std::uint32_t row = f[0] + (y >> phs) * f[1] * 8192u;
         for (std::uint32_t x = x0; x <= x1; ++x) {
-            const std::uint32_t word = word_at(setup + 30, x, y);
-            std::uint64_t &part = e.written[word >> 6];
-            if (!part) e.dirty.push_back(word >> 6);
+            const std::uint32_t word = ((row + (x >> pws) * 8192u + (swz[x & xmask] >> nbit)) & 0x3FFFFFu) >> 2;
+            const std::uint32_t index = word >> 6;
+            std::uint64_t &part = written[index];
+            if (!part && index != last_index) e.dirty.push_back(index);
             part |= 1ull << (word & 63u);
+            last_index = index;
         }
+    }
     return true;
 }
 

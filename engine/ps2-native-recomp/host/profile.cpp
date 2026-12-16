@@ -13,6 +13,9 @@
 #include <string>
 #include <sys/time.h>
 #include <ucontext.h>
+#include <ctime>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 namespace {
 
@@ -59,6 +62,23 @@ void arm() {
     sa.sa_sigaction = sample;
     sa.sa_flags = SA_SIGINFO | SA_RESTART;
     sigaction(SIGPROF, &sa, nullptr);
+    // rawdanger-recomp: PS2_PROFILE_THREAD=1 samples only the thread that arms it (the emulation thread: armed at the first frame
+    // or at PS2_PROFILE_FROM), by its own CPU time; the process timer below counts every thread, the graphics driver's too (a
+    // software Vulkan's copies then fill the profile)
+    if (const char *own = std::getenv("PS2_PROFILE_THREAD"); own && *own == '1') {
+        sigevent ev{};
+        ev.sigev_notify = SIGEV_THREAD_ID;
+        ev.sigev_signo = SIGPROF;
+        ev._sigev_un._tid = static_cast<pid_t>(syscall(SYS_gettid));
+        timer_t id;
+        if (timer_create(CLOCK_THREAD_CPUTIME_ID, &ev, &id) == 0) {
+            itimerspec spec{};
+            spec.it_interval.tv_nsec = 1000000;
+            spec.it_value.tv_nsec = 1000000;
+            timer_settime(id, 0, &spec, nullptr);
+            return;
+        }
+    }
     itimerval timer{};
     timer.it_interval.tv_usec = 1000;
     timer.it_value.tv_usec = 1000;
