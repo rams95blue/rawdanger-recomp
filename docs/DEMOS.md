@@ -34,8 +34,13 @@ are 12): Type-B lists 2128 files, Type-A fewer.
   school backpack is `ITEM_1001_RUCK_PL01_RANDOSERU_PL01` on the demo and `ITEM_0209_RUCK_RANDOSERU_PL01` in retail, the water
   jug tray `ITEM_0039_MIZUSASI_TRAY` and `_TRAY_OBJ`, the backpack with the recorder `RANDSERU` and `RUNDSERU`. Retail's program
   names its own files, so the demo's parts are not loaded by it as they are.
-- Worth a look later: the two basement map pages of M3_03 (the repair shop's map has no basement in retail) and the clothing
-  parts retail lacks under any name.
+- **Downtown Station's underground, on the demo's map pages**: retail's map of M3_03 (`ATL_03_03_00.DAT`, pages 1F, 2F and P)
+  marks "Downtown Station" beside the taxi repair shop, with nothing under it. Type-B has two more pages for it,
+  `ATL_03_03_00_B1.DAT` (a long concourse, stairs down from both sides of the street, rooms along it) and `_B2.DAT` (two
+  escalator runs and a platform end): the station's underground the release cut (TCRF's blocked area). Pictures:
+  `rd.py demos` reads them; the pages are one 4-bit TIM2 each (line art, black on clear). The map data for those floors is on no
+  disc, so only the pages are left of it.
+- Still to look at: the clothing parts retail lacks under any name.
 
 ## What it means for the Enhanced Edition
 
