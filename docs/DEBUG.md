@@ -136,6 +136,18 @@ docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and 
   what the game drew once (the floor's light, the wall picture's reflection, the compass's backing) keeps its detail through 3x
   to 2x or supersampling off, and pages the game drew stay counted as drawn. Going through 1x still leaves those at 1x until the
   game draws them again (a new area): there is no detail to carry.
+- **Settings > Debug > GPU (merge): …** four rows, each one of the merge's changes that runs differently on a real graphics card than
+  on the software renderer the tests use, turned off while playing to find which one draws wrong on a PC: **uploads in 8 x 8
+  squares** (textures already in memory stay as uploaded: go through a door or load a save), **snapshot cut to the pages read**
+  (off: the one range, as before the merge), **DXC sums written as fma()** (Direct3D 12 with DXC only) and **2D edge clamp** (these
+  two remake the programs, a second or so). Each change goes to the log (`[debug] GPU (merge) …`). Test runs: `PS2_GPU_SWITCH_AT=FRAME:N:0|1,…`
+  (N as the rows, from 0). `PS2_SNAP_LOG=FRAME` logs every batch of that frame that reads what it draws over: its frame and box, each
+  shape's texture and read rectangle, and how the copy was cut (in the relief center's rooms: five a frame, all the one range).
+- Why the switches: a recording on Direct3D 12 (RTX 3060, DXC) showed the floor's shading in coarse blocks and dark dots on the
+  hero's face, which stayed for minutes; the same room replayed here (Vulkan, software) is clean at every resolution, and the
+  blocks a live switch through 1x leaves there clear within about 40 frames. So the cause is in what only a real card does
+  differently. The live program rebuild also lost the merge's constants (EDGE_CLAMP, STRIPS, SPLIT, ROWS) and never rebuilt the
+  strip programs (PS2_GPU_STRIPS): fixed, not the cause (strips are off by default).
 - Also from the merge: the Display page's F11 label was on Widescreen (the pages' labels are now checked against their rows when
   building), the overscan crop is kept in keys.ini (`overscan = off, 3, 5, 7, 10`), and the overclock's budget is capped again.
 

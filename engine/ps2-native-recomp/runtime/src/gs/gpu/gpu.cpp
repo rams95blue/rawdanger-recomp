@@ -273,7 +273,16 @@ WGPUBindGroupLayout g_layout = nullptr;
 WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
-std::function<WGPUComputePipeline(int, bool, int)> g_make_pipeline_at;   // rawdanger-recomp: programs at another inner resolution
+std::function<WGPUComputePipeline(int, bool, int, bool)> g_make_pipeline_at;   // rawdanger-recomp: programs at another inner resolution (the last: the strip program)
+// rawdanger-recomp (v0.10.29, Settings > Debug, docs/DEBUG.md): the merge's changes that run differently on a real graphics card, each to be
+// turned off while playing to find which one draws wrong there. 0 uploads in 8 x 8 squares, 1 the snapshot cut to the pages read (else the one
+// range, as before the merge), 2 DXC's sums written as fma(), 3 the 2D edge clamp of upscaled pieces. The last two are constants of the
+// programs: changing them makes the programs again (g_remake_request).
+std::atomic<bool> g_gpu_switch[4] = {true, true, true, true};
+std::atomic<bool> g_remake_request{false};
+bool g_fma_possible = false;   // DXC is the compiler (and PS2_EXPLICIT_FMA is not 0)
+bool fma_now() { return g_fma_possible && g_gpu_switch[2].load(std::memory_order_relaxed); }
+bool edges_now() { return g_scale_edges && g_gpu_switch[3].load(std::memory_order_relaxed); }
 // The draw program with mipmap levels (HAS_MIP = true in gs.wgsl) takes as long to translate as all the others together on FXC, so it is built
 // in the background after the plain programs; a batch that needs it waits for it (pipeline_of), every other batch never does.
 WGPUComputePipeline g_raster_mip = nullptr;
@@ -3543,6 +3552,25 @@ Range mip_level_range(const std::uint32_t *setup, const std::uint32_t *mip, std:
 
 // `shared_depth`: the batch's frame and depth buffer share memory (flush_batch); the copy then also covers the words both can reach, which the
 // draw program reads the depth test's first value from (depth_at in gs.wgsl).
+bool read_rect(const std::uint32_t *rec, const std::uint32_t *setup, int &u0, int &v0, int &u1, int &v1);
+// rawdanger-recomp (v0.10.29, test aid): PS2_SNAP_LOG=FRAME logs each batch's snapshot at that frame: the frame and its box, every
+// shape's texture and read rectangle, and how the copy was cut
+void snap_log(const char *how, std::uint32_t prims, std::uint32_t lo, std::uint32_t hi, std::uint32_t stride, std::uint32_t run) {
+    static const long long at = [] { const char *v = std::getenv("PS2_SNAP_LOG"); return v ? std::atoll(v) : -1LL; }();
+    if (at < 0 || static_cast<long long>(frame_count()) != at) return;
+    const Batch &b = g_batch;
+    std::fprintf(stderr, "[snap] %s fb %X/%u psm %X box %d,%d-%d,%d z %X%s copy %X..%X stride %X run %X, %u shapes\n", how, b.fbp, b.fbw, b.fpsm, b.minx, b.miny,
+                 b.maxx, b.maxy, b.zbp, b.zwrite ? " (written)" : "", lo, hi, stride, run, prims);
+    for (std::uint32_t i = 0; i < prims && i < 6; ++i) {
+        const std::uint32_t *rec = b.prims.data() + i * kPrimWords;
+        const std::uint32_t *setup = b.setups.data() + rec[0] * kSetupWords;
+        if (!(setup[0] & 2u)) continue;
+        int u0, v0, u1, v1;
+        const bool known = read_rect(rec, setup, u0, v0, u1, v1);
+        std::fprintf(stderr, "[snap]   shape %u kind %u tex %X/%u psm %X %ux%u read %d,%d-%d,%d%s wrap %u/%u filter %X\n", i, rec[1] & kKindMask, setup[12], setup[13], setup[14],
+                     1u << (setup[15] & 0xFFu), 1u << (setup[15] >> 8), u0, v0, u1, v1, known ? "" : " (whole)", (setup[7] >> 24) & 3u, (setup[7] >> 26) & 3u, setup[0]);
+    }
+}
 std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi, std::uint32_t &stride, std::uint32_t &run, const Range &shared_depth) {
     Batch &b = g_batch;
     lo = hi = stride = run = 0;
@@ -3628,7 +3656,8 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
         rect = false;
     }
     if (shared.lo >= shared.hi) return 0;
-    if (rect && px1 >= 0) {
+    const bool cut = g_gpu_switch[1].load(std::memory_order_relaxed);   // (v0.10.29 Debug switch: off = the one range)
+    if (cut && rect && px1 >= 0) {
         const std::uint64_t base = static_cast<std::uint64_t>(b.fbp) * 256 + (static_cast<std::uint64_t>(px0) + static_cast<std::uint64_t>(py0) * per_row) * 8192;
         if (base + static_cast<std::uint64_t>(py1 - py0 + 1) * per_row * 8192 <= kMemorySize) {
             lo = static_cast<std::uint32_t>(base / 4);
@@ -3637,6 +3666,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
             const std::uint32_t rows = static_cast<std::uint32_t>(py1 - py0 + 1);
             hi = lo + (rows - 1) * stride + run;
             const std::uint32_t words = rows * run * g_scale * g_scale;
+            snap_log("rect", prims, lo, hi, stride, run);
             dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run}));
             return words;
         }
@@ -3649,7 +3679,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
     // instead of the one range gives the textures the same values (a word they read outside it is one the batch never writes, the same in memory
     // as in the copy), whatever layout they read it in. Taken when it is less than half the words: a texture that reads a small sprite's frame
     // in another format or from another base (God of War's ship: 64 such copies a frame of up to 192k words for boxes of a few pages).
-    if (!reads_z && !alias && fx1 < per_row) {
+    if (cut && !reads_z && !alias && fx1 < per_row) {
         const std::uint64_t row_words = static_cast<std::uint64_t>(fx1 - fx0 + 1) * 2048u;
         const auto row_at = [&](int y) { return static_cast<std::uint64_t>(b.fbp) * 64 + (static_cast<std::uint64_t>(fx0) + static_cast<std::uint64_t>(y) * per_row) * 2048u; };
         int y0 = fy0, y1 = fy1;
@@ -3663,6 +3693,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
                 stride = static_cast<std::uint32_t>(per_row) * 2048u;
                 hi = static_cast<std::uint32_t>(row_at(y1) + row_words);
                 const std::uint32_t words = static_cast<std::uint32_t>(rows * row_words) * g_scale * g_scale;
+                snap_log("rows", prims, lo, hi, stride, run);
                 dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run}));
                 return words;
             }
@@ -3670,6 +3701,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
     }
     stride = run = hi - lo;
     const std::uint32_t words = (hi - lo) * g_scale * g_scale;
+    snap_log("range", prims, lo, hi, stride, run);
     dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run}));
     return words;
 }
@@ -3966,7 +3998,7 @@ void emit_pre() {
             ++j;
         }
         const std::uint32_t count = static_cast<std::uint32_t>(j - i);
-        if (!clut && g_upload_blocks) {  // the uploads in 8 x 8 squares (upload in gs.wgsl, prm(3) = 1), when every record allows it
+        if (!clut && g_upload_blocks && g_gpu_switch[0].load(std::memory_order_relaxed)) {  // the uploads in 8 x 8 squares (upload in gs.wgsl, prm(3) = 1), when every record allows it
             bool fits = true;
             for (std::size_t k = i; k < j && fits; ++k) fits = upload_in_squares(g_pre[k].rec);
             if (fits) {
@@ -6498,7 +6530,8 @@ static bool compile_pipelines() {
     WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     md.nextInChain = &source.chain;
     // DXC and the other compilers fuse a*b+c differently; with DXC the shader spells the fused sums out (EXPLICIT_FMA in gs.wgsl).
-    const bool explicit_fma = g_dx12_compiler && std::strcmp(g_dx12_compiler, "DXC") == 0 && os::env("PS2_EXPLICIT_FMA") != "0";
+    g_fma_possible = g_dx12_compiler && std::strcmp(g_dx12_compiler, "DXC") == 0 && os::env("PS2_EXPLICIT_FMA") != "0";
+    const bool explicit_fma = fma_now();
     if (explicit_fma) std::fprintf(stderr, "[gpu] shader sums written as fma() (DXC)\n");
     const auto compile_start = std::chrono::steady_clock::now();
 #ifdef __EMSCRIPTEN__
@@ -6546,7 +6579,7 @@ static bool compile_pipelines() {
     }
     const int scale = static_cast<int>(g_scale), tile = g_tile;
     const std::uint32_t sharp = g_sharp_2d;
-    const bool edges = g_scale_edges;
+    const bool edges = edges_now();
     // `mip`: the draw program that reads mipmap levels (HAS_MIP in gs.wgsl); without it the program is the plain one. `strips`: the draw program for
     // lists per strip (STRIPS in gs.wgsl, PS2_GPU_STRIPS)
     auto make_pipeline = [=](int entry, bool mip, bool strips = false) {
@@ -6581,12 +6614,14 @@ static bool compile_pipelines() {
     // rawdanger-recomp: the same programs at another inner resolution (SCALE is a constant of the program), for a change of it while
     // the game runs (apply_scale_request); the module is kept for that
     wgpuShaderModuleAddRef(module);
-    g_make_pipeline_at = [=](int entry, bool mip, int at_scale) {
+    // (v0.10.29: every constant make_pipeline sets, read when called: the merge's EDGE_CLAMP, STRIPS, SPLIT and ROWS were left out, so the
+    // programs made again after a live change had their defaults, and the strip programs kept the old inner resolution)
+    g_make_pipeline_at = [=](int entry, bool mip, int at_scale, bool strips) {
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.layout = g_pipeline_layout;
         cd.compute.module = module;
         cd.compute.entryPoint = view(kEntryPoints[entry]);
-        WGPUConstantEntry constants[6];
+        WGPUConstantEntry constants[12];
         std::size_t count = 0;
         const auto set = [&](bool declared, const char *key, double value) {
             if (!declared) return;
@@ -6597,10 +6632,14 @@ static bool compile_pipelines() {
         };
         set(true, "SCALE", static_cast<double>(at_scale));
         set(has_tile, "TILE", static_cast<double>(tile));
-        set(has_fma, "EXPLICIT_FMA", explicit_fma ? 1.0 : 0.0);
+        set(has_fma, "EXPLICIT_FMA", fma_now() ? 1.0 : 0.0);
         set(has_sharp, "SHARP", static_cast<double>(g_sharp_2d));
+        set(has_edges, "EDGE_CLAMP", edges_now() ? 1.0 : 0.0);
         set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
         set(has_tent, "RT_TENT", rt_tent);
+        set(has_strips, "STRIPS", strips && !g_split ? 1.0 : 0.0);
+        set(has_split, "SPLIT", strips && g_split ? 1.0 : 0.0);
+        set(has_strips, "ROWS", strips ? 2.0 : static_cast<double>(tile));
         cd.compute.constantCount = count;
         cd.compute.constants = constants;
         return wgpuDeviceCreateComputePipeline(g_device, &cd);
@@ -7659,14 +7698,23 @@ void remake_programs() {
         g_raster_mip_thread = nullptr;
     }
     for (int i = 0; i < kPipelines; ++i) {
-        WGPUComputePipeline made = g_make_pipeline_at(i, false, static_cast<int>(g_scale));
+        WGPUComputePipeline made = g_make_pipeline_at(i, false, static_cast<int>(g_scale), false);
         if (!made) continue;
         if (g_pipelines[i]) wgpuComputePipelineRelease(g_pipelines[i]);
         g_pipelines[i] = made;
     }
     if (g_raster_mip) {
-        WGPUComputePipeline made = g_make_pipeline_at(kRaster, true, static_cast<int>(g_scale));
+        WGPUComputePipeline made = g_make_pipeline_at(kRaster, true, static_cast<int>(g_scale), false);
         if (made) wgpuComputePipelineRelease(g_raster_mip), g_raster_mip = made;
+    }
+    // (v0.10.29) the strip programs (PS2_GPU_STRIPS) were not made again: after a live change they drew at the old inner resolution
+    if (g_raster_strips) {
+        WGPUComputePipeline made = g_make_pipeline_at(kRaster, false, static_cast<int>(g_scale), true);
+        if (made) wgpuComputePipelineRelease(g_raster_strips), g_raster_strips = made;
+    }
+    if (g_raster_strips_mip) {
+        WGPUComputePipeline made = g_make_pipeline_at(kRaster, true, static_cast<int>(g_scale), true);
+        if (made) wgpuComputePipelineRelease(g_raster_strips_mip), g_raster_strips_mip = made;
     }
     std::fprintf(stderr, "[gpu] programs for %ux made in %.0f ms\n", g_scale, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
 }
@@ -7697,6 +7745,13 @@ void apply_scale_request() {
         g_sharp_2d = static_cast<std::uint32_t>(sharp);
         remake_programs();
         dec_reset();   // what was decoded with the old programs is decoded again
+    }
+    if (g_remake_request.exchange(false) && g_make_pipeline_at) {   // (v0.10.29) a Debug switch that is a constant of the programs
+        flush_all();
+        submit();
+        wait_idle();
+        remake_programs();
+        dec_reset();
     }
     std::uint32_t want = g_scale_request.exchange(0);
     if (want > g_max_scale) {
@@ -8652,6 +8707,13 @@ namespace ps2 {
 // picture's top left (0 ... 1), the radius a share of the picture's height. The next 4 floats after the count: unused.
 // rawdanger-recomp v0.10.28: upstream's skip of unchanged pictures (PS2_PRESENT_SKIP), switched in Settings > Debug
 void set_present_skip(bool on) { ps2::gs::gpu::g_present_skip = on ? 1 : 0; }
+// rawdanger-recomp (v0.10.29): the merge's GPU changes, each switched off while playing (Settings > Debug)
+bool gpu_switch(int which) { return which >= 0 && which < 4 && ps2::gs::gpu::g_gpu_switch[which].load(); }
+bool gpu_switch_applies(int which) { return which != 2 || ps2::gs::gpu::g_fma_possible; }
+void set_gpu_switch(int which, bool on) {
+    if (which < 0 || which >= 4) return;
+    if (ps2::gs::gpu::g_gpu_switch[which].exchange(on) != on && which >= 2) ps2::gs::gpu::g_remake_request = true;
+}
 bool present_skip() { return ps2::gs::gpu::g_present_skip.load() != 0; }
 void present_skip_counts(unsigned long long &shown, unsigned long long &skipped) { shown = ps2::gs::gpu::g_same.shown; skipped = ps2::gs::gpu::g_same.skipped; }
 void set_smaa_quality(unsigned quality) { ps2::gs::gpu::g_smaa_quality = quality == 8u ? 8u : std::clamp(quality, 1u, 4u); }   // 8: FXAA

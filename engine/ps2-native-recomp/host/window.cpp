@@ -300,7 +300,14 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.28: the live map (size, zoom, corner, opacity; the floors kept)
                       kLiveMapRow = static_cast<std::size_t>(-39), kLiveMapZoomRow = static_cast<std::size_t>(-40),
                       kLiveMapCornerRow = static_cast<std::size_t>(-41), kLiveMapOpacityRow = static_cast<std::size_t>(-42),
-                      kLiveMapTurnRow = static_cast<std::size_t>(-43), kLiveMapShowRow = static_cast<std::size_t>(-44);
+                      kLiveMapTurnRow = static_cast<std::size_t>(-43), kLiveMapShowRow = static_cast<std::size_t>(-44),
+                      // v0.10.29: the merge's GPU changes, each turned off while playing (docs/DEBUG.md): rows -45 to -48
+                      kGpuSwitchRow0 = static_cast<std::size_t>(-45);
+// (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
+constexpr const char *kGpuSwitchText[4] = {"GPU (merge): uploads in 8 x 8 squares (off: one thread a pixel, as before)",
+                                           "GPU (merge): snapshot cut to the pages read (off: the one range, as before)",
+                                           "GPU (merge): DXC sums written as fma() (Direct3D 12 with DXC only; remakes the programs)",
+                                           "GPU (merge): 2D edge clamp of upscaled pieces (remakes the programs)"};
 // rawdanger-recomp (v0.9.2): the hero's two bars. PS2_DEBUG_HERO="TABLE,PLAYER,COUNT,NOW1,MOST1,NOW2,MOST2" (hex: the table of the
 // characters' addresses, the word with the player's number, how many the table has, and two pairs of offsets: a value and its
 // most). Raw Danger: 0x5EAC80, 0x48F3E4, 235; health (+0x368 of +0x36C, 100) and body temperature (+0x370 of +0x374, 30000: it
@@ -2465,6 +2472,9 @@ void menu_paint(bool show_again) {
                         debug_row(kPresentSkipRow, "Skip pictures the game did not change (" + std::to_string(skipped) + " skipped, " + std::to_string(shown) + " shown)",
                                   ps2::present_skip() ? "<  on  >" : "<  off >");
                     }
+                    for (int n = 0; n < 4; ++n)
+                        debug_row(kGpuSwitchRow0 - static_cast<std::size_t>(n), kGpuSwitchText[n],
+                                  !ps2::gpu_switch_applies(n) ? "  n/a  " : ps2::gpu_switch(n) ? "<  on  >" : "<  off >");
                 }
                 {
                     std::size_t kept = 0;
@@ -3929,6 +3939,20 @@ void menu_command(quickmenu::Command c, int step) {
             break;
         }
 #endif
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] <= kGpuSwitchRow0 && g_recomp_row_section[row] > kGpuSwitchRow0 - 4) {
+            const int n = static_cast<int>(kGpuSwitchRow0 - g_recomp_row_section[row]);
+            if (!ps2::gpu_switch_applies(n)) {
+                g_recomp_note = "Only with Direct3D 12 and the DXC compiler (this run has another)";
+                break;
+            }
+            const bool on = !ps2::gpu_switch(n);
+            ps2::set_gpu_switch(n, on);
+            static const char *const kWhat[4] = {"uploads in 8 x 8 squares", "snapshot cut to the pages read", "DXC sums as fma()", "2D edge clamp"};
+            g_recomp_note = std::string(kWhat[n]) + (on ? ": on (the merge's way)" : ": off (as before the merge)") +
+                            (n == 0 ? ". Textures already in memory stay as they are: go through a door or load a save to see the change" : "");
+            std::fprintf(stderr, "[debug] GPU (merge) %s: %s\n", kWhat[n], on ? "on" : "off");
+            break;
+        }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kPresentSkipRow) {
             ps2::set_present_skip(!ps2::present_skip());
             g_recomp_note = ps2::present_skip() ? "Unchanged pictures are not handed to the screen again (less work for the card in menus and pauses)"

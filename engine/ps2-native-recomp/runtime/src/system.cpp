@@ -494,6 +494,32 @@ void vblank() {
 #endif
             }
     }
+    // (v0.10.29) PS2_GPU_SWITCH_AT="FRAME:N:0|1,..." sets the Debug tab's merge switch N (0 squares, 1 snapshot cut, 2 fma, 3 edge clamp)
+#ifdef PS2_GPU
+    {
+        struct At { std::uint64_t frame; int n; bool on; };
+        static std::vector<At> at = [] {
+            std::vector<At> v;
+            if (const char *e = std::getenv("PS2_GPU_SWITCH_AT"))
+                for (const char *p = e; *p;) {
+                    char *end = nullptr;
+                    const unsigned long long f = std::strtoull(p, &end, 10);
+                    if (!end || *end != ':') break;
+                    const long n = std::strtol(end + 1, &end, 10);
+                    if (!end || *end != ':') break;
+                    const long on = std::strtol(end + 1, &end, 10);
+                    v.push_back({f, static_cast<int>(n), on != 0});
+                    p = *end == ',' ? end + 1 : end;
+                }
+            return v;
+        }();
+        for (const At &x : at)
+            if (x.frame == g_frames) {
+                std::fprintf(stderr, "[test] PS2_GPU_SWITCH_AT: switch %d %s at frame %llu\n", x.n, x.on ? "on" : "off", static_cast<unsigned long long>(g_frames));
+                set_gpu_switch(x.n, x.on);
+            }
+    }
+#endif
     if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
     if (!g_options.frames_dir.empty() && frame_capture_requested(g_frames)) dump_frame();
     hw::vblank_start();

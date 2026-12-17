@@ -30,6 +30,11 @@ void set_smaa_quality(unsigned quality);
 void set_present_skip(bool on);
 bool present_skip();
 void present_skip_counts(unsigned long long &shown, unsigned long long &skipped);
+// rawdanger-recomp (v0.10.29): the merge's GPU changes, each turned off while playing (Settings > Debug): 0 uploads in 8 x 8 squares,
+// 1 the snapshot cut to the pages read, 2 DXC's sums written as fma() (applies only with DXC), 3 the 2D edge clamp
+bool gpu_switch(int which);
+bool gpu_switch_applies(int which);
+void set_gpu_switch(int which, bool on);
 unsigned smaa_quality();
 // v0.10.18: measure the GPU work of the frame after next, by kind and per drawing run, into the log ([bench], [bench-run]);
 // the same as PS2_GPU_BENCH=<vblank>,<repeats> but asked while the game runs (Settings > Debug)
