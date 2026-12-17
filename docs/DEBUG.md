@@ -180,6 +180,9 @@ docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and 
   game's functions the samples in `gen::unit_XXXX` are, compile that unit again with `-g` (same flags as build.ninja's line) and
   run `addr2line -a -i` on the offsets into it: the last `unit_XXXX.cpp` line of each answer lies after a label `L_<address>`, the
   game's code address (docs/GRAPHICS.md, "Performance").
+- **Settings > Debug > HUD shape** (keys.ini `hud_shape`, also Settings > Options): in widescreen the HUD's pieces are narrowed to
+  3/4 towards their screen edge, keeping the 4:3 shape; the row says whether the picture is 16:9 now. `PS2_HUD_ASPECT=0` starts
+  it off. Found as the dynamic HUD's draws (docs/UI.md, "The HUD").
 - **Settings > Debug > Dynamic HUD** (keys.ini `hud`, also Settings > Options "HUD shows"): the game's HUD fades while the hero
   stands still, dry and warm; the row shows how visible it is now. How it finds the HUD: docs/UI.md, "The HUD".
 - **`PS2_KEEP_UPLOADS=BLOCK,BLOCK`** (hex): the uploads into those blocks are kept as they pass, for the window (`ps2::kept_upload`):

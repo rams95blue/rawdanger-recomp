@@ -310,7 +310,8 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kTileThreadRow = static_cast<std::size_t>(-52),  // v0.10.29: the tile helper thread (from the next start)
                       kWetSheenRow = static_cast<std::size_t>(-53),    // v0.10.29: the wet sheen
                       kDebugModelsRow = static_cast<std::size_t>(-54), // v0.10.29: the developers' debug models (collision, water, triggers)
-                      kDebugTextRow = static_cast<std::size_t>(-55);   // v0.10.29: the developers' debug text consoles
+                      kDebugTextRow = static_cast<std::size_t>(-55),   // v0.10.29: the developers' debug text consoles
+                      kHudShapeRow = static_cast<std::size_t>(-56);    // v0.10.29: the HUD's shape in widescreen
 // (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
 constexpr const char *kGpuSwitchText[4] = {"GPU (merge): uploads in 8 x 8 squares (off: one thread a pixel, as before)",
                                            "GPU (merge): snapshot cut to the pages read (off: the one range, as before)",
@@ -617,6 +618,7 @@ void keep_scene_request();
 void set_notice(const std::string &text);
 void set_live_map(int what, int d);
 void set_hud_show(bool moving);
+void set_hud_shape(bool kept);
 void set_char_light(bool soft);
 void set_rim_light(int mode);
 void set_wet_sheen(bool on);
@@ -1768,6 +1770,7 @@ void load_keys() {
     ps2::set_rim_light(g_keys.rim_light);     // v0.10.29
     ps2::set_wet_sheen(g_keys.wet_sheen);     // v0.10.29
     ps2::set_fog(g_keys.fog);                 // v0.10.29
+    ps2::set_hud_aspect(g_keys.hud_shape);    // v0.10.29
     // v0.10.29: the tile helper thread, read once at the first drawing (after this); the environment (switches.txt) counts first
     if (!g_tile_thread_started) {
         if (const std::string set = ps2::os::env("PS2_TILE_THREAD"); !set.empty()) g_tile_thread_started = set == "0" ? "off (PS2_TILE_THREAD)" : "on (PS2_TILE_THREAD)";
@@ -2701,6 +2704,10 @@ void menu_paint(bool show_again) {
                         debug_row(kHudRow, "Dynamic HUD: the game's HUD fades while the hero stands still, dry and warm (now " +
                                                std::to_string(static_cast<int>(dynhud::g_fade * 100.0f + 0.5f)) + " %)",
                                   g_keys.hud_show ? "< moving >" : "< always >");
+                    if (ps2::hud_fade_known())
+                        debug_row(kHudShapeRow, std::string("HUD shape: in widescreen the HUD's pieces narrowed to 3/4 towards their edge (") +
+                                                    (ps2::g_options.widescreen ? "the picture is 16:9 now" : "the picture is 4:3 now: nothing to do") + ")",
+                                  g_keys.hud_shape ? "<  4:3  >" : "< stretched >");
                     debug_row(kLiveMapShowRow, "Live map: shown while the hero moves, turns or reaches a floor (then it fades), or always",
                               g_keys.live_map_show ? "< moving >" : "< always >");
                     debug_row(kLiveMapTurnRow, "Live map: the drawing turns with the hero (the sheet stays), or north up", g_keys.live_map_turn ? "< player >" : "< north >");
@@ -3656,6 +3663,10 @@ void native_option_rows() {
         if (ps2::hud_fade_known())
             spin("HUD shows", "While moving (or wet, or cold), or always", [] { return std::string(g_keys.hud_show ? "MOVING" : "ALWAYS"); },
                  [](int) { set_hud_show(!g_keys.hud_show); });
+        // v0.10.29: the HUD's shape in widescreen
+        if (ps2::hud_fade_known())
+            spin("HUD shape", "In widescreen: as on a 4:3 screen, or stretched", [] { return std::string(g_keys.hud_shape ? "4:3" : "STRETCHED"); },
+                 [](int) { set_hud_shape(!g_keys.hud_shape); });
         spin("Live map", "The map in a corner (M opens it)", [] { return nopt::upper(keymap::live_map_size_word(g_keys.live_map)); },
              [](int d) { set_live_map(4, d); });
         spin("Live map scale", "1:1 is the map screen's own", [] { return std::string(g_keys.live_map_zoom == 1 ? "1:1" : g_keys.live_map_zoom == 2 ? "3/4" : "1/2"); },
@@ -3729,6 +3740,14 @@ void set_char_light(bool soft) {
 }
 
 // rawdanger-recomp v0.10.29: the dynamic HUD on (moving) or off (always), kept in keys.ini
+// v0.10.29: the HUD keeps its 4:3 shape in widescreen
+void set_hud_shape(bool kept) {
+    g_keys.hud_shape = kept ? 1 : 0;
+    ps2::set_hud_aspect(kept);
+    rewrite_keys_file([](const std::string &t) { return keymap::with_hud_shape(t, g_keys.hud_shape); }, "HUD shape");
+    g_recomp_note = kept ? "HUD shape: as on a 4:3 screen (in widescreen)" : "HUD shape: stretched with the picture, as the game draws it";
+    set_notice(g_recomp_note);
+}
 void set_hud_show(bool moving) {
     g_keys.hud_show = moving ? 1 : 0;
     rewrite_keys_file([](const std::string &t) { return keymap::with_hud(t, g_keys.hud_show); }, "HUD");
@@ -4204,6 +4223,10 @@ void menu_command(quickmenu::Command c, int step) {
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kHudRow) {
             set_hud_show(!g_keys.hud_show);
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kHudShapeRow) {
+            set_hud_shape(!g_keys.hud_shape);
             break;
         }
         if (row < g_recomp_row_section.size()) {

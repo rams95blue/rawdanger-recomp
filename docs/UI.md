@@ -25,6 +25,12 @@ Addresses are for the US release (SLUS-21501). gp = 0x493E70. They are also in `
   wetness) or his body temperature (+0x370) is below its most (+0x374), and for four seconds after; then it fades out over
   about a second, and stays out while a message window is up (0x629740 + 0x18). The log says each change (`[hud] shown: ...`,
   `[hud] fades: ...`).
+- **HUD shape** (keys.ini `hud_shape = 4:3 | stretched`, Settings > Options "HUD shape", Settings > Debug; on by default): the
+  HUD is drawn for a 4:3 screen, so in widescreen it came out a third wider (the clothes' state an oval, the compass flat). The
+  engine narrows each of its pieces (the same draws as above) to 3/4 towards the screen edge it sits at, so it keeps its shape and
+  the distance from the edge it had on a 4:3 screen (gs.cpp `hudaspect`; the vertices are put back after each draw, since a
+  strip's next triangle reuses them). Nothing changes when the picture is 4:3. The map screen and the message windows are left as
+  the game draws them (full-screen pages and centred boxes). `PS2_HUD_ASPECT=0` starts it off.
 
 ## The game's font (v0.10.29)
 

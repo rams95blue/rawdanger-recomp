@@ -980,7 +980,7 @@ std::atomic<int> g_alpha{128};
 std::uint32_t g_lo = 0, g_hi = 0;
 std::uint32_t g_font = 0, g_font_clut = 0;   // the game's font sheet in that range: only with this palette is it the HUD's ("Dry")
 bool g_read = false;
-bool active() {
+void read_env() {
     if (!g_read) {
         g_read = true;
         if (const char *v = std::getenv("PS2_HUD_TEX")) {
@@ -996,28 +996,68 @@ bool active() {
             if (end && *end == ':') g_font_clut = static_cast<std::uint32_t>(std::strtoul(end + 1, nullptr, 16));
         }
     }
-    return g_hi > g_lo && g_alpha.load(std::memory_order_relaxed) < 128;
 }
-// false: leave the draw out
-[[gnu::noinline]] bool step(State &s, int needed) {
-    std::uint64_t attr = s.prim;
+bool known() { read_env(); return g_hi > g_lo; }
+bool active() { return known() && g_alpha.load(std::memory_order_relaxed) < 128; }
+// The primitive is a piece of the HUD (a bottom corner of the 640-wide picture, drawn from the HUD's textures): its left and right edge
+// in pixels, and the X offset of its context
+bool is_hud(const State &s, int needed, int &x0, int &x1, int &ofx, std::uint64_t &attr) {
+    attr = s.prim;
     if (!(s.prmodecont & 1u)) attr = (s.prim & 7u) | (s.prmode & ~7ull);
     const Context &c = s.ctx[(attr >> 9) & 1u];
-    if (((c.frame >> 16) & 0x3Fu) != 10u) return true;   // not the 640-wide picture
+    if (((c.frame >> 16) & 0x3Fu) != 10u) return false;   // not the 640-wide picture
     const std::uint32_t tbp = static_cast<std::uint32_t>(c.tex0 & 0x3FFFu);
-    if (tbp < g_lo || tbp >= g_hi) return true;
-    if (g_font && tbp == g_font && static_cast<std::uint32_t>((c.tex0 >> 37) & 0x3FFFu) != g_font_clut) return true;   // a text, not the HUD
-    const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
-    int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30);
+    if (tbp < g_lo || tbp >= g_hi) return false;
+    if (g_font && tbp == g_font && static_cast<std::uint32_t>((c.tex0 >> 37) & 0x3FFFu) != g_font_clut) return false;   // a text, not the HUD
+    ofx = static_cast<int>(c.xyoffset & 0xFFFFu);
+    const int ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
+    int y0 = 1 << 30;
+    x0 = 1 << 30, x1 = -(1 << 30);
     for (int i = 0; i < needed; ++i) {
         const int x = (static_cast<int>(s.queue[i].x) - ofx) >> 4, y = (static_cast<int>(s.queue[i].y) - ofy) >> 4;
         x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y);
     }
-    if (y0 < 340 || (x1 > 180 && x0 < 460)) return true;   // not in a bottom corner
+    return y0 >= 340 && !(x1 > 180 && x0 < 460);   // in a bottom corner
+}
+// false: leave the draw out
+[[gnu::noinline]] bool step(State &s, int needed) {
+    int x0, x1, ofx;
+    std::uint64_t attr;
+    if (!is_hud(s, needed, x0, x1, ofx, attr)) return true;
     const int a = g_alpha.load(std::memory_order_relaxed);
     if (!(attr & 0x40u)) return a >= 64;   // not blended: on or off
     if (a <= 2) return false;
     for (int i = 0; i < needed; ++i) s.queue[i].a = static_cast<std::uint8_t>(s.queue[i].a * a / 128);
+    return true;
+}
+}
+
+// rawdanger-recomp (v0.10.29, docs/UI.md "The HUD"): the HUD's shape in widescreen. The game draws its HUD for a 4:3 screen; shown
+// 16:9 it is stretched a third wider (the clothes' state an oval, the compass flat). With the switch on and the picture 16:9, every
+// piece of the HUD (hudfade::is_hud) is narrowed to 3/4 towards the screen's edge it sits at, so it keeps its shape and the distance from
+// the edge it had on a 4:3 screen. The vertices are put back after the draw (a strip's next triangle reuses them).
+namespace hudaspect {
+std::atomic<int> g_on{-1};   // -1: not set yet (PS2_HUD_ASPECT=0 / 1, else on)
+bool on() {
+    int v = g_on.load(std::memory_order_relaxed);
+    if (v < 0) {
+        const char *e = std::getenv("PS2_HUD_ASPECT");
+        v = (e && *e == '0') ? 0 : 1;
+        g_on.store(v, std::memory_order_relaxed);
+    }
+    return v && ps2::g_options.widescreen && hudfade::known();
+}
+// true: the vertices were moved (saved holds their X)
+[[gnu::noinline]] bool step(State &s, int needed, std::uint32_t *saved) {
+    int x0, x1, ofx;
+    std::uint64_t attr;
+    if (!hudfade::is_hud(s, needed, x0, x1, ofx, attr)) return false;
+    const int edge = ofx + ((x0 + x1 < 640) ? 0 : 640 * 16);   // 12.4 fixed point, as the vertices
+    for (int i = 0; i < needed; ++i) {
+        saved[i] = s.queue[i].x;
+        const int x = static_cast<int>(s.queue[i].x);
+        s.queue[i].x = static_cast<std::uint32_t>(std::clamp(edge + (x - edge) * 3 / 4, 0, 0xFFFF));
+    }
     return true;
 }
 }
@@ -2003,6 +2043,8 @@ void interp_step(const float *data, int n) {
         }
     }
     if (draw && hudfade::active()) [[unlikely]] draw = hudfade::step(s, needed);
+    std::uint32_t hud_x[3];
+    const bool hud_moved = draw && hudaspect::on() && hudaspect::step(s, needed, hud_x);   // v0.10.29: the HUD's shape in widescreen
     if (draw && sjis::g_tbp) [[unlikely]] {
         std::uint64_t attr = s.prim;
         if (!(s.prmodecont & 1u)) attr = (s.prim & 7u) | (s.prmode & ~7ull);
@@ -2023,6 +2065,8 @@ void interp_step(const float *data, int n) {
         }
         ++g_primitives;
     }
+    if (hud_moved) [[unlikely]]
+        for (int i = 0; i < needed; ++i) s.queue[i].x = hud_x[i];
     switch (prim) {
     case 2:
         s.queue[0] = s.queue[1];
@@ -3620,7 +3664,9 @@ bool kept_upload(std::uint32_t bp, std::uint32_t bw, std::uint32_t &psm, std::ui
 }
 // rawdanger-recomp (v0.10.29): the dynamic HUD's visibility, 0 to 1 (gs.cpp, hudfade)
 void set_hud_fade(float visible) { ps2::gs::hudfade::g_alpha.store(static_cast<int>(std::clamp(visible, 0.0f, 1.0f) * 128.0f + 0.5f), std::memory_order_relaxed); }
-bool hud_fade_known() { (void)ps2::gs::hudfade::active(); return ps2::gs::hudfade::g_hi > ps2::gs::hudfade::g_lo; }
+bool hud_fade_known() { return ps2::gs::hudfade::known(); }
+// v0.10.29: the HUD keeps its 4:3 shape when the picture is shown 16:9
+void set_hud_aspect(bool on) { ps2::gs::hudaspect::g_on.store(on ? 1 : 0, std::memory_order_relaxed); }
 #ifdef PS2_GPU
 void set_fps_limit(int fps) { ps2::gs::gpu::set_fps_limit(fps); }
 void set_frame_generation_objects(bool on) { ps2::gs::gpu::set_frame_generation_objects(on); }

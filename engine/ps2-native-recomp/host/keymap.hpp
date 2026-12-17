@@ -74,6 +74,7 @@ struct Config {
     int wet_sheen = 1;       // v0.10.29: keys.ini wet_sheen = on / off (the player's clothes glisten as they get wet, with the wet look)
     int rim_light = 1;       // v0.10.29: keys.ini rim_light = off / soft / strong (the characters' edges lit from behind and the side)
     int char_light = 1;      // v0.10.29: keys.ini character_light = soft (the game's lights, a wrapped falloff) / game
+    int hud_shape = 1;       // v0.10.29: keys.ini hud_shape = 4:3 (the HUD keeps its shape in widescreen) / stretched
     int hud_show = 1;        // v0.10.29: keys.ini hud = moving (the game's HUD fades while the hero stands still and nothing needs it) / always
     int live_map_show = 1;   // keys.ini live_map_show = moving (shown while he moves, turns or reaches a floor, then fades) / always
     int key_prompts = 1;       // rawdanger-recomp: the game's texts show the keys instead of the PlayStation symbols (0: the symbols)
@@ -128,6 +129,7 @@ std::string with_menu_skin(const std::string &file_text, int skin);
 std::string with_reverb(const std::string &file_text, int on);
 std::string with_extra_voices(const std::string &file_text, int on);
 std::string with_hud(const std::string &file_text, int moving);
+std::string with_hud_shape(const std::string &file_text, int kept);   // v0.10.29: the 'hud_shape' line (4:3 / stretched)
 std::string with_rim_light(const std::string &file_text, int mode);
 std::string with_wet_sheen(const std::string &file_text, int on);
 std::string with_fog(const std::string &file_text, int mode);   // v0.10.29: the 'fog' line (game / light / off)   // v0.10.29: the 'wet_sheen' line (on / off)

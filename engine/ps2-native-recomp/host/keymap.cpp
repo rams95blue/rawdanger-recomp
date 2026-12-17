@@ -325,6 +325,7 @@ std::string with_wet_sheen(const std::string &file_text, int on) { return with_l
 const char *rim_light_word(int mode) { return mode == 2 ? "strong" : mode == 1 ? "soft" : "off"; }
 std::string with_rim_light(const std::string &file_text, int mode) { return with_line(file_text, "rimlight", std::string("rim_light = ") + rim_light_word(mode)); }
 std::string with_char_light(const std::string &file_text, int soft) { return with_line(file_text, "characterlight", std::string("character_light = ") + (soft ? "soft" : "game")); }
+std::string with_hud_shape(const std::string &file_text, int kept) { return with_line(file_text, "hud_shape", std::string("hud_shape = ") + (kept ? "4:3" : "stretched")); }
 std::string with_hud(const std::string &file_text, int moving) { return with_line(file_text, "hud", std::string("hud = ") + (moving ? "moving" : "always")); }
 std::string with_overscan(const std::string &file_text, int preset) {
     static const char *const w[] = {"off", "3", "5", "7", "10"};
@@ -840,6 +841,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             if (v == "soft" || v == "on") config.char_light = 1;
             else if (v == "game" || v == "off") config.char_light = 0;
             else bad("character_light is soft or game, ignored");
+            continue;
+        }
+        if (name == "hudshape") {   // v0.10.29: the HUD's shape in widescreen
+            const std::string v = squash(value);
+            if (v == "4:3" || v == "43" || v == "kept" || v == "on") config.hud_shape = 1;
+            else if (v == "stretched" || v == "off") config.hud_shape = 0;
+            else bad("hud_shape is 4:3 or stretched, ignored");
             continue;
         }
         if (name == "hud") {   // v0.10.29: the dynamic HUD

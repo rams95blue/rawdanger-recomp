@@ -56,6 +56,7 @@ unsigned long long wet_sheen_count();   // the player's batches given the sheen
 bool kept_upload(std::uint32_t bp, std::uint32_t bw, std::uint32_t &psm, std::uint32_t &width, std::uint32_t &height, std::vector<std::uint32_t> &px,
                  std::uint64_t *serial = nullptr);
 bool hud_fade_known();
+void set_hud_aspect(bool on);          // v0.10.29: the HUD keeps its 4:3 shape in widescreen (PS2_HUD_ASPECT=0 starts it off)
 bool gpu_switch(int which);
 bool gpu_switch_applies(int which);
 void set_gpu_switch(int which, bool on);
