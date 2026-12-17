@@ -102,6 +102,11 @@ Discs: `.iso` or a demo's `.cue`/`.bin` (raw sectors are read as they are). Prog
   - **M3_06_00's**: one routine's constants differ, at US 0x753A78 (an object's growth each step: US 0.03 up to 0.9 and -0.45 to
     0.45 within 200 steps; Japanese 0.02, 0.6, -0.3 to 0.3, 300 steps), and a block near US 0x747FB4 where the Japanese code has
     calls the US lacks. As far as read, the constants grow an effect, not a water plane.
+  - Read since: the M3_06_00 routine is an object's scale (its +0x14, raised 0.03 a step to 0.9) and spin (+0x30), drawn
+    with them: not the water plane. A scan of every area 3 overlay for changed float constants (`ovdiff`, `lui 0x3Fxx-0x44xx`
+    pairs) finds only that, a 20.0 passed in the US M3_06_01 alone (0x74E134, to 0x1CC830) and M3_09_00's 20.0 vs 30.0 (a
+    step rate). So the lower Japanese water is not a constant in the area's code; next: watch the water plane's height in
+    the running game (both programs) at the repair shop, which needs a save in Isaac's chapter there.
   - **M3_06_01's**: event code differs (US 0x74DAD0-0x74E1A0: the Japanese version calls functions the US one does not and
     the US one drops a block): the likeliest place of the block.
 - **Why not restorable yet**: the Japanese overlays are linked to the Japanese program (other addresses), so they cannot run in
@@ -114,6 +119,18 @@ Discs: `.iso` or a demo's `.cue`/`.bin` (raw sectors are read as they are). Prog
   4. The recompiled US code of each overlay is in `generated\<game>\m_00744000_RD_M3_06_01_unit_*.cpp` (labels `L_<address>`).
 - **Next lead**: read the M3_06_01 differences: which event flag or trigger the Japanese code sets that the US code does not.
   The debug models (Settings > Debug) show the triggers and water of a map: in M3_06 they would show what stands in the way.
+
+### Cut features named in the program (TCRF, "Cut Features/Locations")
+- **What**: TCRF lists texts with no use: GPS descriptions of places (Del Ray High School, a freeway junction, a park with a
+  circus, the Media Tower, a sewer: "This is a sewer."), messages about changing and swapping tires, a full trunk, garbage cans
+  and bags ("Store items in garbage can."), a flashlight that breaks when wet, weight slowing the player, both hands busy,
+  damaged foot protectors, tutorial and demo restrictions, and a "Tentative" ending result ("unknown ending pattern", "Unknown"
+  jewelry) reached by ending the game in an abnormal way.
+- **Why not restorable**: texts only; the systems they describe (tires, a car's trunk, garbage storage, weight) have no code
+  in the release that reads them, as far as checked.
+- **How to find it**: `rd.py cutfind strings SLUS_215.01 "sewer|garbage|tire|trunk|flashlight|Tentative|Unknown"`; a string
+  with no "loaded by" is not reached by a `lui`/`addiu` pair (it may still sit in a table: `rd.py cutfind refs` on its address
+  lists the pointer words).
 
 ### The three maps only the Type-B demo names
 - **What**: `M3_10_01`, `M3_12_00`, `M4_01_00`: names in the Type-B demo's program, in neither retail game.
@@ -187,6 +204,8 @@ Discs: `.iso` or a demo's `.cue`/`.bin` (raw sectors are read as they are). Prog
 | file | disc | what | why not used |
 |---|---|---|---|
 | `T2_OP_TYPE_B.PSS`, `T2_OP_SHINO_OLD.PSS` | JP | the demo's opening, an earlier cut | **restored** as switches (above) |
+| `A1-2.PSS` | JP | TCRF: a short clip of Downtown Geo Station (its file name is the area's number), audio apparently corrupt | a placeholder; the US program's TV film table still names `a1_2.PSS` |
+| `BAR.PSS` | JP | TCRF: a TV test screen, audio apparently corrupt | a placeholder, named in the same table |
 | `T2_OP_SHINO_LOW.PSS` | JP | the opening at a lower bitrate (46 MB) | a test encode; the same film |
 | `1-1-5.PSS` | JP | an earlier news broadcast (128 x 64: a picture for the TV screens in the world) | 44 MB where the game reads the release's 16.8 MB: would be cut short; needs ROOT.FAT's size changed too |
 | `T2_1_1_5_30`, `_300`, `_350`, `_400`, `_500`, `_6000I`, `_IFJI` | JP | the news broadcast at test bitrates | encodes, the same film |
