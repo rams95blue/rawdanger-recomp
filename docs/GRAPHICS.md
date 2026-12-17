@@ -4,6 +4,7 @@ In the game: F1 -> **Graphics and sound** (saved in `keys.ini` next to the memor
 
 | Setting | What it does |
 |---|---|
+| Distance fog (Picture) | **v0.10.29**: the GS's fog as the game made it, **light** (half) or **off**. Each vertex carries a fog amount; the console's games used it to hide how short their drawing distance was. Changes at once (keys.ini `fog = game / light / off`). See "Distance fog" below. |
 | Internal resolution | 640 x 448 (the console's) times 1 to 8, or **auto**: the one whose picture is at least as tall as the screen, so the window only ever shows it reduced (supersampled), never enlarged; no filter is needed then. Changes at once. **Direct3D 12 holds 4x at most** (it binds 128 MB of one buffer, and the picture's working memory is 8 MB times the scale squared); higher asks are held to 4x and the menu says so (v0.10.4; before, 5x and up failed and the game stopped or showed nothing, which is what auto picked on a 4K screen). Vulkan drivers mostly allow 8x. Above 1x the engine draws everything with its compute painter (the fast drawing path needs 1x), so it costs more. |
 | Frame generation (v0.10.5) | **Off** (default), **smooth** or **predict**: 60 pictures a second from the game's 20 (or 30), the camera moved between two game steps (docs/FRAMERATE.md, "Frame generation"). Smooth shows the camera between the last two steps (always where the game went; two thirds of a step behind), predict carries it on past the last step (no delay; a little off where it turns or stops). Experimental: gaps beside the hero when the camera turns fast. keys.ini `frame_generation`. |
 | Pictures a second (v0.10.7) | With frame generation on: **60** (the console's, default), 120, 144, 165, 240 or no limit. Above 60 the window makes and shows pictures at that pace, each with the camera and the characters' bones of the moment it is shown; the game itself still steps 20 (or 30) times a second. Set it to your screen's refresh rate. keys.ini `fps_limit`. |
@@ -199,3 +200,13 @@ Measured in the relief center (the user's save, 300 steps at 2x, Vulkan, PS2_PRO
 So the emulation thread has no large engine cost left to take away; the next steps would be native versions of the hot helpers
 (bit-exact to the PS2's rounding, checked against the recompiled ones) or the tile helper on Windows. That one is in Settings >
 Debug (`tile_thread`, from the next start) to be measured on a Windows PC before it is turned on by default there.
+
+## Distance fog (v0.10.29)
+
+The GS fogs a pixel by the amount its vertices carry (F, 0: all the fog colour, 255: none) towards one colour (FOGCOL, written once a
+scene). Raw Danger fogs most of what is far, indoors too: the banquet hall's far end goes a pale warm grey. The setting turns the
+game's F into the one drawn through a table, for every vertex (`vertex()` and the PACKED run of gs.cpp): **game** as made, **light**
+half the fog (`255 - (255 - F) / 2`), **off** none (255). Measured in the banquet hall at 1x: game is the picture as before, byte for
+byte; off differs by at most 4 levels from the picture with fog switched off in PRIM (the GS gives 255/256 of the colour at F = 255);
+light lies between. With the fog off, what the game drops past its drawing distance can show as pop-in outdoors. `PS2_FOG=0|1|2`
+without a window.

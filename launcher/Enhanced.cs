@@ -57,7 +57,7 @@ namespace RawDangerLauncher
                 if (line.Trim().StartsWith("dub = ")) return line.Trim().Substring(6).Trim();
             return "0 0";
         }
-        public static bool CurrentDisc(Settings s) { return BuiltDub(s) == DubStamp(s) && Layout(s).Contains("version = 4") && HasTextures(s) && Layout(s).Contains("sounds_jp_slots") && Layout(s).Contains("textures_movies") && Layout(s).Contains("media = 2") && Layout(s).Contains("eu = 1") && File.Exists(EuPnach(s)) && BuiltSteps(s) == s.Steps; }
+        public static bool CurrentDisc(Settings s) { return BuiltDub(s) == DubStamp(s) && Layout(s).Contains("version = 4") && HasTextures(s) && Layout(s).Contains("sounds_jp_slots") && Layout(s).Contains("textures_movies") && Layout(s).Contains("media = 3") && Layout(s).Contains("eu = 1") && File.Exists(EuPnach(s)) && BuiltSteps(s) == s.Steps; }
         // v0.10.2: the game steps a second the disc was made for (its code overlays' frame-rate constants, tools\rd_framerate.py)
         public static string BuiltSteps(Settings s)
         {

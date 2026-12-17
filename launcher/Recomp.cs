@@ -214,7 +214,7 @@ namespace RawDangerLauncher
                     if (kv.Length != 2) continue;
                     string k = kv[0].Trim();
                     string[] v = kv[1].Trim().Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                    if (!k.StartsWith("textures_") || v.Length < 3) continue;
+                    if (!(k.StartsWith("textures_") || k.StartsWith("film_")) || v.Length < 3) continue;
                     RecompOption o = new RecompOption();
                     o.Live = true;
                     o.On = false;
@@ -223,6 +223,10 @@ namespace RawDangerLauncher
                     else if (k == "textures_signs") { o.Name = SignsSection; o.Label = "Japanese signs and packets"; }
                     else if (k == "textures_logos") { o.Name = "Media: Japanese logo"; o.Label = "Japanese logo (title and start)"; }
                     else if (k == "textures_movies") { o.Name = "Media: Japanese opening film"; o.Label = "Japanese opening film"; }
+                    // v0.10.29: films neither release plays, from the Japanese disc (tools\rd_hybrid.py CUT_FILMS), in place of the opening;
+                    // first in the layout, so their remap wins over the Japanese opening film's when both are on
+                    else if (k == "film_opening_demo") { o.Name = "Cut content: the demo's opening film"; o.Label = "Opening film: the demo's version (cut, Japanese)"; }
+                    else if (k == "film_opening_early") { o.Name = "Cut content: an earlier opening film"; o.Label = "Opening film: an earlier cut (Japanese)"; }
                     else continue;
                     list.Add(o);
                 }

@@ -46,6 +46,8 @@ void char_light_rigid(unsigned long long &rigid);   // of those lit, the rigid p
 void set_rim_light(int mode);        // v0.10.29: the characters' rim light, 0 off, 1 soft, 2 strong
 int rim_light();
 unsigned long long rim_light_count();   // batches given a rim light
+void set_fog(int mode);              // v0.10.29: the GS's distance fog: 0 the game's, 1 light (half), 2 off
+int fog();
 void set_wet_sheen(int on);          // v0.10.29: the player's highlights as the clothes get wet
 int wet_sheen();
 unsigned long long wet_sheen_count();   // the player's batches given the sheen

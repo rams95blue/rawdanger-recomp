@@ -236,6 +236,8 @@
   Then: `charlight` also gives a rim light (`ps2::set_rim_light`, `rim_light_count`; keys.ini `rim_light`, PS2_RIM_LIGHT), and
   keys.ini `tile_thread` sets PS2_TILE_THREAD at the first load of keys.ini (window.cpp, a Debug row).
   Then: the wet sheen (`charlight`, `ps2::set_wet_sheen`; system.cpp `hero_pose_update` / `hero_palette`, keys.ini `wet_sheen`);
+  v0.10.29, later: gs.cpp's fog table (`ps2::set_fog`, PS2_FOG, keys.ini `fog`); window.cpp's debug models switch
+  (PS2_DEBUG_MODELS); system.cpp's PS2_POKE_AT.
   the piece mark travels with VIF1's data (vif.cpp: the ring's kVif1 arg1, `vu_piece` at MSCAL, `ps2::vu1_running_piece`; cop.cpp
   clears it for programs VU0 starts).
 - **0069-rd-names-text-voice** (rawdanger-recomp v0.10.27): **system.cpp**: soft regions read the game's names table

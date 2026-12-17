@@ -309,6 +309,19 @@ void program_after_load();
 
 void apply_patches(bool boot) {
     if (g_other_program) return;   // the patches are for the boot program's memory
+    // rawdanger-recomp v0.10.29: PS2_POKE_AT="FRAME:ADDRESS=VALUE[;FRAME:ADDRESS=VALUE...]" (decimal frame, hex address and word): one
+    // write of a word at that frame (tests: a scene asked for once, e.g. 0x48F48C=9 the opening film; a patch of place 1 would ask for
+    // it every frame)
+    if (static const char *pokes = std::getenv("PS2_POKE_AT"); pokes && *pokes && !boot) [[unlikely]] {
+        const std::uint64_t now = frame_count();
+        for (const char *at = pokes; at && *at;) {
+            unsigned long long frame = 0;
+            unsigned long address = 0, value = 0;
+            if (std::sscanf(at, "%llu:%lx=%lx", &frame, &address, &value) == 3 && frame == now) st32(static_cast<std::uint32_t>(address), static_cast<std::uint32_t>(value));
+            at = std::strchr(at, ';');
+            if (at) ++at;
+        }
+    }
     for (const Patch &p : g_options.patches) {
         if (boot ? p.place == 1 : p.place == 0) continue;
         switch (p.bytes) {

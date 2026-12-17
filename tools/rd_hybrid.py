@@ -554,6 +554,29 @@ def both_endian32(v):
     return struct.pack("<I", v) + struct.pack(">I", v)
 
 
+def fat_entries(fat):
+    """ROOT.FAT's entries: NAME (upper case) -> (offset in ROOT.DAT, size)"""
+    n = struct.unpack_from("<I", fat, 4)[0]
+    first, names_at = struct.unpack_from("<II", fat, FAT_HDR - 12)
+    out = {}
+    for i in range(n):
+        off, size, no = struct.unpack_from("<III", fat, first + 12 * i)
+        at = no if no >= names_at else names_at + no
+        out[fat[at:fat.index(b"\0", at)].decode("latin-1").upper()] = (off, size)
+    return out
+
+
+# v0.10.29: films the Japanese disc keeps that neither release plays (TCRF, "Unused Movies"), put back as switches of the game: each is
+# written after everything else, and an option of recomp.ini sends the reads of the release's film to it (the engine's sector remap,
+# as the voices and the Japanese pictures). The game reads as many bytes as ROOT.FAT gives the release's film, so a cut film has to
+# fit in that (the slot is the release's size, the rest zeros: the stream ends at its own end code).
+#   opening_demo   MOVIE\T2_OP_TYPE_B.PSS: the playable demo's opening (Type-B, 70 s): other shots (the mayor's speech, the city
+#                  going under), the title card and the release date at the end; Japanese captions
+#   opening_early  MOVIE\T2_OP_SHINO_OLD.PSS: an earlier cut of the release's opening (55.9 s, a few shots and captions differ)
+CUT_FILMS = (("opening_demo", "MOVIE\\T2_OP_TYPE_B.PSS", "MOVIE\\T2_OP_SHINO.PSS"),
+             ("opening_early", "MOVIE\\T2_OP_SHINO_OLD.PSS", "MOVIE\\T2_OP_SHINO.PSS"))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--us", required=True)
@@ -571,6 +594,8 @@ def main(argv=None):
     ap.add_argument("--steps", type=int, default=20, choices=(20, 30, 60), help="game steps a second (with --eu): the code overlays' "
                     "frame-rate constants from the European ones (tools/rd_framerate.py); the program's go in with "
                     "patches/framerate/SLUS-21501_<steps>steps.pnach, and 60 needs the EE overclocked (docs/FRAMERATE.md)")
+    ap.add_argument("--no-cut-films", action="store_true", help="leave out the films neither release plays (v0.10.29: the demo's "
+                    "opening and an earlier cut of the release's, as switches of the game)")
     ap.add_argument("--jp-textures", default="", help="texture groups (faces, signs) that start switched on in the game; both "
                     "groups are always on the disc")
     a = ap.parse_args(argv)
@@ -790,6 +815,35 @@ def main(argv=None):
                 for name, off, slot, usd, jpd in group["items"]:
                     out.write(jpd + b"\0" * (slot - len(jpd)))
                 group["sectors"] = out.tell() // SECTOR - group["jp_start"]
+        # v0.10.29: the cut films (CUT_FILMS), each in a slot as big as the release's film it stands in for
+        films = []
+        if not a.no_cut_films:
+            jfe, jfs, _ = jp.find("/ROOT.FAT")
+            jde, _, _ = jp.find("/ROOT.DAT")
+            jent = fat_entries(jp.bytes(jfe, jfs))
+            ufe, ufs, _ = us.find("/ROOT.FAT")
+            uent = fat_entries(swaps["fat"] if swaps else us.bytes(ufe, ufs))
+            for key, cut, release in CUT_FILMS:
+                if cut not in jent or release not in uent:
+                    print(f"  cut film {cut}: not on the discs, left out")
+                    continue
+                roff, rsize = uent[release]
+                coff, csize = jent[cut]
+                if roff % SECTOR or csize > rsize:
+                    print(f"  cut film {cut}: does not fit where {release} is read ({csize} > {rsize} bytes), left out")
+                    continue
+                to = out.tell() // SECTOR
+                jp.f.seek(jde * SECTOR + coff)
+                left = csize
+                while left:
+                    chunk = jp.f.read(min(8 << 20, left))
+                    if not chunk: sys.exit(f"{a.jp}: the image ends early")
+                    out.write(chunk)
+                    left -= len(chunk)
+                count = (rsize + SECTOR - 1) // SECTOR
+                out.write(b"\0" * (count * SECTOR - csize))
+                films.append((key, roff // SECTOR, to, count))
+                print(f"  cut film {cut}: {csize / 1e6:.1f} MB at sector {to}, read in place of {release}", flush=True)
         total = out.tell() // SECTOR
 
     with open(tmp, "r+b") as out:
@@ -825,7 +879,9 @@ def main(argv=None):
     with open(a.out + ".layout", "w", encoding="ascii") as f:
         tex = "".join((f"sounds_jp_slots = {g['us_start']} {g['jp_start']} {g['sectors']} {g['count']}\n" if g["name"] == "sounds" else
                        f"textures_{g['name']} = {g['us_start']} {g['jp_start']} {g['sectors']} {g['count']}\n") for g in (swaps["groups"] if swaps else []))
-        f.write(f"version = 4\nmedia = 2\ntitle_words = {a.version or '-'}\ntextures_start_on = {a.jp_textures}\n{tex}voices_jp_start = {jp_start}\nvoices_en_start = {en_start}\nvoices_sectors = {area // SECTOR}\n"
+        # the cut films first: the engine's remaps take the first that is on (the Japanese opening film's is further down)
+        f.write("".join(f"film_{key} = {root_new + rel} {to} {count}\n" for key, rel, to, count in films))
+        f.write(f"version = 4\nmedia = 3\ntitle_words = {a.version or '-'}\ntextures_start_on = {a.jp_textures}\n{tex}voices_jp_start = {jp_start}\nvoices_en_start = {en_start}\nvoices_sectors = {area // SECTOR}\n"
                 f"voices_converted = {len(convert)}\n" + ("eu = 1\n" if a.eu else "") + f"steps = {a.steps if a.eu else 20}\ntex_rows = 1\ndub = {dub_stamp}\n")
     print(f"voice areas: Japanese at sector {jp_start} (STR.DAT), English at {en_start}, {area // SECTOR} sectors each")
     print(f"hybrid disc: {a.out}  ({total * SECTOR / 1e9:.2f} GB)")

@@ -157,6 +157,11 @@ docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and 
 - **Settings > Debug > Rim light** (keys.ini `rim_light = off | soft | strong`, also Settings > Options; `PS2_RIM_LIGHT` without a
   window): the characters' edges lit from behind and the side; the row counts the batches that got it. How: docs/MODELS.md,
   "Rim light".
+- **Settings > Debug > Developers' debug models** (v0.10.29; PS2_DEBUG_MODELS from the launcher): the map's collision (floors green,
+  walls tan), water and event triggers, the models the developers drew for themselves, still in the game. Shown at once over the
+  world in any scene; off puts the game's word back. How: docs/ROADMAP.md, "Debug collision/trigger view".
+- **`PS2_POKE_AT="FRAME:ADDRESS=VALUE;..."`** (v0.10.29, tests): one write of a word at a frame (hex address and value). A patch of
+  place 1 writes every frame, which a scene request cannot take (it starts the scene again every frame).
 - **Settings > Debug > Wet sheen** (keys.ini `wet_sheen = on | off`, also Settings > Picture; `PS2_WET_SHEEN` without a window):
   the player's clothes glisten as they get wet; the row counts his batches given it. Shows only with the wet look on and the
   clothes wet: the wet look's forced wetness (Debug) or `PS2_WET_FORCE=1` to try it dry. How: docs/MODELS.md, "Wet sheen".

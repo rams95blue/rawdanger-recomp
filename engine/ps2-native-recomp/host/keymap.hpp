@@ -70,6 +70,7 @@ struct Config {
     int live_map = 2, live_map_zoom = 1, live_map_corner = 0, live_map_opacity = 100;
     int live_map_turn = 1;   // keys.ini live_map_turn = player (the drawing turns, where he faces is up) / north
     int tile_thread = 0;     // v0.10.29: keys.ini tile_thread = auto / on / off (0 / 1 / 2): the GPU's tile lists built on a helper thread, from the next start
+    int fog = 0;             // v0.10.29: keys.ini fog = game / light / off (the GS's distance fog)
     int wet_sheen = 1;       // v0.10.29: keys.ini wet_sheen = on / off (the player's clothes glisten as they get wet, with the wet look)
     int rim_light = 1;       // v0.10.29: keys.ini rim_light = off / soft / strong (the characters' edges lit from behind and the side)
     int char_light = 1;      // v0.10.29: keys.ini character_light = soft (the game's lights, a wrapped falloff) / game
@@ -128,7 +129,8 @@ std::string with_reverb(const std::string &file_text, int on);
 std::string with_extra_voices(const std::string &file_text, int on);
 std::string with_hud(const std::string &file_text, int moving);
 std::string with_rim_light(const std::string &file_text, int mode);
-std::string with_wet_sheen(const std::string &file_text, int on);   // v0.10.29: the 'wet_sheen' line (on / off)
+std::string with_wet_sheen(const std::string &file_text, int on);
+std::string with_fog(const std::string &file_text, int mode);   // v0.10.29: the 'fog' line (game / light / off)   // v0.10.29: the 'wet_sheen' line (on / off)
 std::string with_tile_thread(const std::string &file_text, int mode);   // v0.10.29: the 'tile_thread' line (auto / on / off)   // v0.10.29: the 'rim_light' line (off / soft / strong)
 std::string with_char_light(const std::string &file_text, int soft);   // v0.10.29: the 'character_light' line (soft / game)   // v0.10.29: the 'hud' line (moving / always)   // v0.10.29 (ai_voices before)
 std::string with_overscan(const std::string &file_text, int preset);  // the 'overscan' line (off, 3, 5, 7, 10)

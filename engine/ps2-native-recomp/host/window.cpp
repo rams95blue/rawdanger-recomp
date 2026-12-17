@@ -308,7 +308,8 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kCharLightRow = static_cast<std::size_t>(-50),   // v0.10.29: softer character lighting
                       kRimLightRow = static_cast<std::size_t>(-51),    // v0.10.29: the characters' rim light
                       kTileThreadRow = static_cast<std::size_t>(-52),  // v0.10.29: the tile helper thread (from the next start)
-                      kWetSheenRow = static_cast<std::size_t>(-53);    // v0.10.29: the wet sheen
+                      kWetSheenRow = static_cast<std::size_t>(-53),    // v0.10.29: the wet sheen
+                      kDebugModelsRow = static_cast<std::size_t>(-54); // v0.10.29: the developers' debug models (collision, water, triggers)
 // (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
 constexpr const char *kGpuSwitchText[4] = {"GPU (merge): uploads in 8 x 8 squares (off: one thread a pixel, as before)",
                                            "GPU (merge): snapshot cut to the pages read (off: the one range, as before)",
@@ -335,6 +336,38 @@ const DebugHero &debug_hero() {
     return d;
 }
 bool g_keep_hero = false;
+// rawdanger-recomp v0.10.29: the developers' debug models, left in the released game: the map's collision, water and event
+// triggers, drawn as flat coloured shapes over the world. A map object is drawn when the mask of its type (a table of words, one a
+// type) shares a bit with the game's mask of what to show; the debug models' type has a bit the game never shows (2), so writing 3 in
+// its place (the game's bit 1 too) shows them. PS2_DEBUG_MODELS="WORD,OFF,ON" (hex): Raw Danger US 3A6524,2,3 (the table at 0x3A6520,
+// read by 0x110628 and 0x112068 with the mask at gp-0x4AD4), Japanese 3A5DA4,2,3. Kept on until switched off: written every pass (a
+// map load leaves the table alone, but the word is the game's to read at any time).
+struct DebugWord {
+    bool set = false;
+    std::uint32_t word = 0, off = 0, on = 0;
+};
+const DebugWord &debug_models_config() {
+    static const DebugWord d = [] {
+        DebugWord r;
+        const char *v = std::getenv("PS2_DEBUG_MODELS");
+        unsigned long a = 0, b = 0, c = 0;
+        if (v && *v && std::sscanf(v, "%lx,%lx,%lx", &a, &b, &c) == 3) r = {true, static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b), static_cast<std::uint32_t>(c)};
+        return r;
+    }();
+    return d;
+}
+bool g_debug_models = false;
+void debug_models_step() {
+    static bool was = false;
+    const DebugWord &d = debug_models_config();
+    if (!d.set) return;
+    if (g_debug_models) {
+        if (ps2::ld32(d.word) != d.on) ps2::st32(d.word, d.on);
+    } else if (was) {
+        ps2::st32(d.word, d.off);
+    }
+    was = g_debug_models;
+}
 // rawdanger-recomp v0.10.20: noclip (the developers' menu had PLAYER MOVE; its code was taken out of the released game). While on,
 // the hero goes where the left stick says along the camera (forward and right from the camera's world-to-screen matrix), R1 up, L1 down, L2 held three times as fast, through walls and floors: the place is
 // written every pass, and the game gets a still left stick and no L1 / R1 so it does not walk him. He is kept healthy and warm
@@ -548,6 +581,7 @@ void set_hud_show(bool moving);
 void set_char_light(bool soft);
 void set_rim_light(int mode);
 void set_wet_sheen(bool on);
+void set_fog_mode(int mode);
 const char *g_tile_thread_started = nullptr;   // v0.10.29: what the tile helper was started with (keys.ini tile_thread or PS2_TILE_THREAD)
 #ifdef PS2_GPU
 void set_texture_packs_saved(bool on);
@@ -1694,6 +1728,7 @@ void load_keys() {
     g_overscan = std::clamp(g_keys.overscan, 0, kOverscanCount - 1);
     ps2::set_rim_light(g_keys.rim_light);     // v0.10.29
     ps2::set_wet_sheen(g_keys.wet_sheen);     // v0.10.29
+    ps2::set_fog(g_keys.fog);                 // v0.10.29
     // v0.10.29: the tile helper thread, read once at the first drawing (after this); the environment (switches.txt) counts first
     if (!g_tile_thread_started) {
         if (const std::string set = ps2::os::env("PS2_TILE_THREAD"); !set.empty()) g_tile_thread_started = set == "0" ? "off (PS2_TILE_THREAD)" : "on (PS2_TILE_THREAD)";
@@ -2105,6 +2140,7 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     }
     if (g_keep_hero || g_noclip.load()) heal_hero();
     noclip_step();
+    debug_models_step();   // v0.10.29
     {
         static bool was = false;
         const bool on = mouse_look_on();
@@ -2560,6 +2596,9 @@ void menu_paint(bool show_again) {
                 if (debug_hero().set) {
                     debug_row(kHealRow, "Heal, warm and dry the hero", "now");
                     debug_row(kKeepRow, "Keep the hero healthy and warm", g_keep_hero ? "<  on  >" : "<  off >");
+                    if (debug_models_config().set)   // v0.10.29
+                        debug_row(kDebugModelsRow, "Developers' debug models: the map's collision, water and event triggers drawn over the world",
+                                  g_debug_models ? "<  on  >" : "<  off >");
                 }
                 if (ps2::hero_wetness() >= 0.0f || ps2::head_follow_available()) {
                     debug_row(kDryRow, "Dry the hero's clothes", "now");
@@ -3483,6 +3522,9 @@ void native_option_rows() {
     {
         const auto get = [] { return g_keys.wet_look ? 0 : 1; };
         pick("Wet look", "The hero darkens when soaked", {"ON", "OFF"}, get, toggle_to(Command::wet_look, get));
+        // v0.10.29: the distance fog
+        spin("Distance fog", "The game's haze far away: as made, half or none", [] { return std::string(g_keys.fog == 2 ? "OFF" : g_keys.fog == 1 ? "LIGHT" : "GAME"); },
+             [](int d) { set_fog_mode((g_keys.fog + (d < 0 ? 2 : 1)) % 3); });
         // v0.10.29: the wet sheen
         spin("Wet sheen", "Soaked clothes glisten in the light", [] { return std::string(g_keys.wet_sheen ? "ON" : "OFF"); }, [](int) { set_wet_sheen(!g_keys.wet_sheen); });
     }
@@ -3620,6 +3662,11 @@ void native_option_rows() {
 }
 
 // rawdanger-recomp v0.10.29: softer character lighting, kept in keys.ini
+void set_fog_mode(int mode) {
+    g_keys.fog = std::clamp(mode, 0, 2);
+    ps2::set_fog(g_keys.fog);
+    rewrite_keys_file([](const std::string &t) { return keymap::with_fog(t, g_keys.fog); }, "fog");
+}
 void set_wet_sheen(bool on) {
     g_keys.wet_sheen = on ? 1 : 0;
     ps2::set_wet_sheen(g_keys.wet_sheen);
@@ -3962,6 +4009,11 @@ void menu_command(quickmenu::Command c, int step) {
         const std::size_t row = static_cast<std::size_t>(g_menu.recomp_row());
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kHealRow) {
             g_recomp_note = heal_hero() ? "The hero's health and body temperature are full" : "No hero to heal here (only while playing)";
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kDebugModelsRow) {
+            g_debug_models = !g_debug_models;
+            g_recomp_note = g_debug_models ? "The developers' debug models are shown (collision in colour, water, triggers)" : "The debug models are hidden again";
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kKeepRow) {

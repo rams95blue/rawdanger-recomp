@@ -40,6 +40,21 @@ namespace ps2::vu { extern std::uint32_t g_trace_vu1_pc; void trace_dump(const c
 namespace ps2::gs {
 
 void interp_step(const float *data, int n);   // rawdanger-recomp (v0.10.8): a step's mark with its moving things (below)
+// rawdanger-recomp (v0.10.29, docs/GRAPHICS.md "Distance fog"): the GS's fog, lighter or off. Each vertex carries a fog amount F (255:
+// none, 0: all FOGCOL); the console's games used it to hide how short their drawing distance was. A table turns the game's F into the
+// one drawn: the game's (identity), light (half the fog: 255 - (255 - F) / 2) or off (255). Every vertex comes through vertex() or
+// the PACKED run, both look it up. PS2_FOG=0|1|2 without a window.
+std::uint8_t g_fog_lut[256];
+std::atomic<int> g_fog_mode{-1};
+void make_fog_lut(int mode) {
+    for (int f = 0; f < 256; ++f) g_fog_lut[f] = static_cast<std::uint8_t>(mode == 2 ? 255 : mode == 1 ? 255 - (255 - f) / 2 : f);
+    g_fog_mode.store(mode, std::memory_order_release);
+}
+[[maybe_unused]] const bool g_fog_ready = [] {
+    const char *v = std::getenv("PS2_FOG");
+    make_fog_lut(v && *v ? std::clamp(std::atoi(v), 0, 2) : 0);
+    return true;
+}();
 namespace trace {  // defined further down (PS2_TRACE_DRAWS)
 extern std::uint64_t g_frame, g_number;
 extern int g_path;
@@ -2035,7 +2050,7 @@ void interp_step(const float *data, int n) {
     v.x = x;
     v.y = y;
     v.z = z;
-    v.f = f;
+    v.f = g_fog_lut[f];
     v.r = static_cast<std::uint8_t>(s.rgbaq);
     v.g = static_cast<std::uint8_t>(s.rgbaq >> 8);
     v.b = static_cast<std::uint8_t>(s.rgbaq >> 16);
@@ -2306,7 +2321,7 @@ template <bool Xyzf>
         v.x = q2.w[0] & 0xFFFFu;
         v.y = q2.w[1] & 0xFFFFu;
         v.z = Xyzf ? ((q2.w[2] >> 4) & 0xFFFFFFu) : q2.w[2];
-        v.f = Xyzf ? static_cast<std::uint8_t>((q2.w[3] >> 4) & 0xFFu) : static_cast<std::uint8_t>(s.fog >> 56);
+        v.f = g_fog_lut[Xyzf ? static_cast<std::uint8_t>((q2.w[3] >> 4) & 0xFFu) : static_cast<std::uint8_t>(s.fog >> 56)];
         v.r = r;
         v.g = g;
         v.b = b;
@@ -3554,6 +3569,8 @@ void set_wet_look(float amount, const float *capsules, int count) {
     ps2::gs::rdfilter::g_wet_caps.assign(capsules, capsules + 7 * std::max(count, 0));
     ps2::gs::rdfilter::g_wet_age = 0;
 }
+void set_fog(int mode) { if (mode != ps2::gs::g_fog_mode.load(std::memory_order_relaxed)) ps2::gs::make_fog_lut(std::clamp(mode, 0, 2)); }
+int fog() { return ps2::gs::g_fog_mode.load(std::memory_order_relaxed); }
 void set_debug_view(int view) { ps2::gs::rdfilter::g_debug_view = std::clamp(view, 0, 3); }
 int debug_view() { return ps2::gs::rdfilter::g_debug_view.load(); }
 void set_ambient_occlusion(int level) { ps2::gs::rdfilter::g_ao.store(std::clamp(level, 0, 2), std::memory_order_relaxed); }
