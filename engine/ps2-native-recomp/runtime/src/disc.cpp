@@ -3,6 +3,7 @@
 #include "ps2/disc_bundle.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
+#include "ps2/system.hpp"
 #include "disc_folder.hpp"
 #include "load_stats.hpp"
 
@@ -205,6 +206,7 @@ void set_remap(std::uint32_t from, std::uint32_t to, std::uint32_t count, bool o
 
 bool read(std::uint32_t sector, std::uint32_t count, void *out) {
     if (!g_reader) return false;
+    ps2::stall_disc_bytes(static_cast<std::uint64_t>(count) * 2048u);   // rawdanger-recomp v0.10.29: the performance log's slow frames
     if (g_any_remap.load(std::memory_order_relaxed)) {
         for (const Remap &r : g_remaps) {
             if (!r.on.load(std::memory_order_relaxed)) continue;

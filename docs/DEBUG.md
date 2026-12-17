@@ -157,6 +157,9 @@ docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and 
 - **Settings > Debug > Rim light** (keys.ini `rim_light = off | soft | strong`, also Settings > Options; `PS2_RIM_LIGHT` without a
   window): the characters' edges lit from behind and the side; the row counts the batches that got it. How: docs/MODELS.md,
   "Rim light".
+- **The performance log's slow frames say what they waited for** (v0.10.29, `logs\<game>_performance.log`): "2793 ms (frame
+  6921, code translated 2650 ms)" when the game waited for code the build does not have to be translated (ee_live), "... MB read
+  from the disc" when it loaded. Neither: the frame was slow for another reason (drawing, the window, the system).
 - **Settings > Debug > Developers' debug text** (v0.10.29; PS2_DEBUG_TEXT from the launcher, US): what the game still prints for
   itself every frame and never shows: the camera's direction and angle, the rail walkers' rail, nodes and speed, the animation's
   speed. In the game's debug font, big, where the game puts it. Off puts the consoles' words back. How: docs/ROADMAP.md,

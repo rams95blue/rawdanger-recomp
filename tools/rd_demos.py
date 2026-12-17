@@ -94,11 +94,26 @@ class Disc:
         data = self.file("ROOT.FAT")
         if not data or data[:4] != b"FAT ":
             return set()
+        return set(self.fat_entries())
+
+    def fat_entries(self):
+        """ROOT.FAT: NAME -> (offset in ROOT.DAT, size). The entries start where the header says (FAT_HDR - 12) and a name's
+        offset counts from the names' start when it is below it (as tools/rd_hybrid.py reads it; the demos' tables need that)."""
+        data = self.file("ROOT.FAT")
+        if not data or data[:4] != b"FAT ":
+            return {}
         n = struct.unpack_from("<I", data, 4)[0]
-        out = set()
+        first, names_at = struct.unpack_from("<II", data, FAT_HDR - 12)
+        out = {}
+        # the retail tables have 12-byte entries (offset, size, name); the demos' 16 (offset, size, a folder's number, name)
+        wide = n and (names_at - first) // n >= 16
         for i in range(n):
-            no = struct.unpack_from("<I", data, FAT_HDR + i * 12 + 8)[0]
-            out.add(data[no:data.index(b"\0", no)].decode("ascii", "replace").upper())
+            if wide:
+                off, size, _, no = struct.unpack_from("<IIiI", data, first + i * 16)
+            else:
+                off, size, no = struct.unpack_from("<III", data, first + i * 12)
+            at = no if no >= names_at else names_at + no
+            out[data[at:data.index(b"\0", at)].decode("ascii", "replace").upper()] = (off, size)
         return out
 
 

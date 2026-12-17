@@ -1,6 +1,8 @@
 // rawdanger-recomp: see perf_log.hpp
 #include "perf_log.hpp"
 
+#include "ps2/system.hpp"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -18,7 +20,7 @@ bool g_started = false, g_paused = false;
 std::uint64_t g_frames = 0, g_over33 = 0, g_over50 = 0, g_over100 = 0, g_over500 = 0;
 double g_counted = 0;                         // seconds of play that were measured (menu time left out)
 std::array<std::uint32_t, 10001> g_hist{};   // frame times in 0.1 ms steps, the last one is "1 s or more"
-struct Long { double ms; std::uint64_t frame; };
+struct Long { double ms; std::uint64_t frame; double code_ms; std::uint64_t disc; };   // v0.10.29: what it waited for
 std::vector<Long> g_longest;                  // the 5 longest
 }
 
@@ -32,6 +34,9 @@ void frame() {
     if (!g_started) { g_started = true; g_start = g_last = now; return; }
     const double ms = std::chrono::duration<double, std::milli>(now - g_last).count();
     g_last = now;
+    double code_ms = 0;
+    std::uint64_t disc = 0;
+    ps2::stall_take(code_ms, disc);   // v0.10.29: since the last frame (a frame drawn may hold several of the game's)
     if (g_paused) return;
     ++g_frames;
     g_counted += ms / 1000.0;
@@ -41,7 +46,7 @@ void frame() {
     if (ms > 100.0) ++g_over100;
     if (ms > 500.0) ++g_over500;
     if (g_longest.size() < 5 || ms > g_longest.back().ms) {
-        g_longest.push_back({ms, g_frames});
+        g_longest.push_back({ms, g_frames, code_ms, disc});
         std::sort(g_longest.begin(), g_longest.end(), [](const Long &a, const Long &b) { return a.ms > b.ms; });
         if (g_longest.size() > 5) g_longest.pop_back();
     }
@@ -72,7 +77,11 @@ void write(const std::string &extra) {
     f << line;
     f << "    longest frames:";
     for (const Long &l : g_longest) {
-        std::snprintf(line, sizeof line, " %.0f ms (frame %llu)", l.ms, static_cast<unsigned long long>(l.frame));
+        // v0.10.29: what the frame waited for, when it was most of it: code translated while the game ran, the disc read (a load)
+        std::string why;
+        if (l.code_ms >= 20.0) why += ", code translated " + std::to_string(static_cast<long long>(l.code_ms)) + " ms";
+        if (l.disc >= (1u << 20)) why += ", " + std::to_string(static_cast<long long>(l.disc >> 20)) + " MB read from the disc";
+        std::snprintf(line, sizeof line, " %.0f ms (frame %llu%s)", l.ms, static_cast<unsigned long long>(l.frame), why.c_str());
         f << line;
     }
     f << "\n";

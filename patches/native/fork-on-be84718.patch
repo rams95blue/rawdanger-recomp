@@ -2463,12 +2463,14 @@ index 8ea6d42..5e664fc 100644
      }
 diff --git a/host/perf_log.cpp b/host/perf_log.cpp
 new file mode 100644
-index 0000000..c0a781e
+index 0000000..1cb361d
 --- /dev/null
 +++ b/host/perf_log.cpp
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,92 @@
 +// rawdanger-recomp: see perf_log.hpp
 +#include "perf_log.hpp"
++
++#include "ps2/system.hpp"
 +
 +#include <algorithm>
 +#include <array>
@@ -2487,7 +2489,7 @@ index 0000000..c0a781e
 +std::uint64_t g_frames = 0, g_over33 = 0, g_over50 = 0, g_over100 = 0, g_over500 = 0;
 +double g_counted = 0;                         // seconds of play that were measured (menu time left out)
 +std::array<std::uint32_t, 10001> g_hist{};   // frame times in 0.1 ms steps, the last one is "1 s or more"
-+struct Long { double ms; std::uint64_t frame; };
++struct Long { double ms; std::uint64_t frame; double code_ms; std::uint64_t disc; };   // v0.10.29: what it waited for
 +std::vector<Long> g_longest;                  // the 5 longest
 +}
 +
@@ -2501,6 +2503,9 @@ index 0000000..c0a781e
 +    if (!g_started) { g_started = true; g_start = g_last = now; return; }
 +    const double ms = std::chrono::duration<double, std::milli>(now - g_last).count();
 +    g_last = now;
++    double code_ms = 0;
++    std::uint64_t disc = 0;
++    ps2::stall_take(code_ms, disc);   // v0.10.29: since the last frame (a frame drawn may hold several of the game's)
 +    if (g_paused) return;
 +    ++g_frames;
 +    g_counted += ms / 1000.0;
@@ -2510,7 +2515,7 @@ index 0000000..c0a781e
 +    if (ms > 100.0) ++g_over100;
 +    if (ms > 500.0) ++g_over500;
 +    if (g_longest.size() < 5 || ms > g_longest.back().ms) {
-+        g_longest.push_back({ms, g_frames});
++        g_longest.push_back({ms, g_frames, code_ms, disc});
 +        std::sort(g_longest.begin(), g_longest.end(), [](const Long &a, const Long &b) { return a.ms > b.ms; });
 +        if (g_longest.size() > 5) g_longest.pop_back();
 +    }
@@ -2541,7 +2546,11 @@ index 0000000..c0a781e
 +    f << line;
 +    f << "    longest frames:";
 +    for (const Long &l : g_longest) {
-+        std::snprintf(line, sizeof line, " %.0f ms (frame %llu)", l.ms, static_cast<unsigned long long>(l.frame));
++        // v0.10.29: what the frame waited for, when it was most of it: code translated while the game ran, the disc read (a load)
++        std::string why;
++        if (l.code_ms >= 20.0) why += ", code translated " + std::to_string(static_cast<long long>(l.code_ms)) + " ms";
++        if (l.disc >= (1u << 20)) why += ", " + std::to_string(static_cast<long long>(l.disc >> 20)) + " MB read from the disc";
++        std::snprintf(line, sizeof line, " %.0f ms (frame %llu%s)", l.ms, static_cast<unsigned long long>(l.frame), why.c_str());
 +        f << line;
 +    }
 +    f << "\n";
@@ -9632,7 +9641,7 @@ index bf1c207..31aa0f3 100644
 +
  }
 diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
-index 55ea77d..c86d635 100644
+index 55ea77d..ec76048 100644
 --- a/runtime/include/ps2/system.hpp
 +++ b/runtime/include/ps2/system.hpp
 @@ -43,7 +43,9 @@ struct Options {
@@ -9646,7 +9655,7 @@ index 55ea77d..c86d635 100644
      unsigned language = 0;  // --language: the console's language the game reads (1 English ... 7 Portuguese); 0 leaves PS2_LANGUAGE in charge
      bool rate_forced = false;
      std::uint64_t max_frames = 0;
-@@ -142,6 +144,87 @@ bool load_state(const std::uint8_t *data, std::size_t size);
+@@ -142,6 +144,92 @@ bool load_state(const std::uint8_t *data, std::size_t size);
  bool halted();
  const std::string &halt_reason();
  std::uint64_t frame_count();
@@ -9710,6 +9719,11 @@ index 55ea77d..c86d635 100644
 +// rawdanger-recomp (v0.10.29): dmac.cpp tells each tag of VIF1's chain (its id; for a call, whether it goes to a character's piece);
 +// vif1_from_character: the data sent now is a character's piece, for the softer character lighting's rigid pieces (vu_micro.cpp)
 +void note_vif1_tag(std::uint32_t id, bool call_to_piece);
++// rawdanger-recomp v0.10.29: what a slow frame waited for, for the performance log (host/perf_log.cpp): the milliseconds the game
++// waited for its code to be translated (ee_live translate_missing) and the bytes read from the disc, summed until taken.
++void stall_code_ms(double ms);
++void stall_disc_bytes(std::uint64_t bytes);
++void stall_take(double &code_ms, std::uint64_t &disc_bytes);
 +std::uint32_t vif1_piece_flags();   // the data VIF1 is sent now (emulation thread): 1 a character's piece (v0.10.29)
 +bool hero_palette(const float m[9], const float place[3]);   // v0.10.29 (the wet sheen): a skinned piece drawn at the player's place with his skin rotations
 +void set_vu_side_piece(std::uint32_t flags);   // vif.cpp: the flags of the data the vector thread is given now (they travel with it)
@@ -9734,7 +9748,7 @@ index 55ea77d..c86d635 100644
  
  bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
  
-@@ -163,7 +246,18 @@ void start_render_thread();
+@@ -163,7 +251,18 @@ void start_render_thread();
  void start_vu_thread();
  // The emulation thread is about to read or write the memory of VU1 itself: wait until the vector unit thread has done what was posted
  // to it (VIF1 packets, programs), as the console would have by then. Nothing happens without that thread or when it has nothing to do.
@@ -9754,7 +9768,7 @@ index 55ea77d..c86d635 100644
  void run_vu_thread();
  double vu_thread_idle_ms();
  std::uint64_t vu1_interpreted_calls();
-@@ -175,6 +269,11 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
+@@ -175,6 +274,11 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
  void wait_render_work(int timeout_ms);
  void wake_render_thread();
  bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
@@ -9766,7 +9780,7 @@ index 55ea77d..c86d635 100644
  bool parse_press(const std::string &spec, Press &press);
  bool parse_axis(const std::string &spec, AxisPress &press);
  bool load_patches(const std::string &path);
-@@ -205,9 +304,15 @@ bool memory_card_image(std::vector<std::uint8_t> &out, bool wait);
+@@ -205,9 +309,15 @@ bool memory_card_image(std::vector<std::uint8_t> &out, bool wait);
  int save_memory_card_after_crash(const char **where);
  
  // --- Keys of a window run (docs/play-keys.md): F5 quick save, F8 quick load, F9 problem report ---
@@ -9783,7 +9797,7 @@ index 55ea77d..c86d635 100644
  // What the player should be told. kind: 0 working on it, 1 saved, 2 loaded, 3 report written, 4 trouble. Returns the newest message
  // that was not taken yet.
  struct QuickNotice {
-@@ -229,6 +334,7 @@ std::string quick_newest_state();
+@@ -229,6 +339,7 @@ std::string quick_newest_state();
  // replay_begin reads the file named by --replay (false and a message when it cannot); replay_active is true during such a run.
  bool replay_begin();
  bool replay_active();
@@ -9961,15 +9975,20 @@ index 346889b..5515a90 100644
      default: return 0;
      }
 diff --git a/runtime/src/disc.cpp b/runtime/src/disc.cpp
-index 8820cf7..b8987ee 100644
+index 8820cf7..0d03fb9 100644
 --- a/runtime/src/disc.cpp
 +++ b/runtime/src/disc.cpp
-@@ -1,3 +1,4 @@
+@@ -1,7 +1,9 @@
 +#include <atomic>
  #include "ps2/disc.hpp"
  #include "ps2/disc_bundle.hpp"
  #include "ps2/hitch.hpp"
-@@ -178,13 +179,49 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
+ #include "ps2/os.hpp"
++#include "ps2/system.hpp"
+ #include "disc_folder.hpp"
+ #include "load_stats.hpp"
+ 
+@@ -178,13 +180,50 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
  
  bool is_open() { return static_cast<bool>(g_reader); }
  
@@ -9999,6 +10018,7 @@ index 8820cf7..b8987ee 100644
 +
  bool read(std::uint32_t sector, std::uint32_t count, void *out) {
      if (!g_reader) return false;
++    ps2::stall_disc_bytes(static_cast<std::uint64_t>(count) * 2048u);   // rawdanger-recomp v0.10.29: the performance log's slow frames
 +    if (g_any_remap.load(std::memory_order_relaxed)) {
 +        for (const Remap &r : g_remaps) {
 +            if (!r.on.load(std::memory_order_relaxed)) continue;
@@ -10143,7 +10163,7 @@ index 0319061..6c773b8 100644
          static const bool trace_tags = std::getenv("PS2_TRACE_DMA1") != nullptr;
          if (trace_tags && ch == 1) std::fprintf(stderr, "[dma] ch1 tag at 0x%08X id %u qwc %u irq %d addr 0x%08X next 0x%08X\n", tag_at, id, qwc, irq ? 1 : 0, addr_full, c.tadr);
 diff --git a/runtime/src/ee_live.cpp b/runtime/src/ee_live.cpp
-index 3559ae6..ca0ab4a 100644
+index 3559ae6..8a05d51 100644
 --- a/runtime/src/ee_live.cpp
 +++ b/runtime/src/ee_live.cpp
 @@ -1528,15 +1528,32 @@ bool use_background(std::uint32_t pc, std::uint32_t base, const std::string &nam
@@ -10184,6 +10204,18 @@ index 3559ae6..ca0ab4a 100644
  }
  
  // Code has "jr ra" in it every few hundred words; a window of data (tables, pictures, sound) hardly ever holds that word.
+@@ -2019,6 +2036,11 @@ void translate_program_calls(const std::vector<std::uint8_t> &image, std::uint32
+ bool translate_missing(std::uint32_t pc) {
+     if (!g || !g->ready || g->failed.count(pc)) return false;
+     const auto began = Clock::now();
++    // rawdanger-recomp v0.10.29: the wait counts for the performance log's slow frames (ps2::stall_take)
++    struct Counted {
++        Clock::time_point from;
++        ~Counted() { ps2::stall_code_ms(std::chrono::duration<double, std::milli>(Clock::now() - from).count()); }
++    } counted{began};
+     std::error_code error;
+     // The game waits from here on: builds that only improve code start no more compilers until it goes on.
+     struct Waiting {
 diff --git a/runtime/src/gs/gpu/blit.wgsl b/runtime/src/gs/gpu/blit.wgsl
 index d3132f4..8e5ae34 100644
 --- a/runtime/src/gs/gpu/blit.wgsl
@@ -17158,7 +17190,7 @@ index 1ef2827..d7a67ad 100644
      std::lock_guard<std::mutex> hold(quick::g_notice_lock);
      if (!quick::g_notice_fresh) return false;
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index 5fa45f0..324542b 100644
+index 5fa45f0..b217bd8 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -32,6 +32,7 @@
@@ -17357,7 +17389,7 @@ index 5fa45f0..324542b 100644
              case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
              case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
              case gs::queue::kPath3Idle: gif::vif1_idle(); break;
-@@ -1550,6 +1668,2763 @@ void set_pad_connected(int pad, bool connected) {
+@@ -1550,6 +1668,2770 @@ void set_pad_connected(int pad, bool connected) {
      if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
      g_pad_in[pad].connected = connected;
  }
@@ -19667,6 +19699,13 @@ index 5fa45f0..324542b 100644
 +    else if (id == 6) g_vif1_from_char = g_call_is_piece, g_call_is_piece = false;
 +    else g_vif1_from_char = false;
 +}
++std::atomic<std::uint64_t> g_stall_code_us{0}, g_stall_disc{0};
++void stall_code_ms(double ms) { g_stall_code_us.fetch_add(static_cast<std::uint64_t>(ms * 1000.0), std::memory_order_relaxed); }
++void stall_disc_bytes(std::uint64_t bytes) { g_stall_disc.fetch_add(bytes, std::memory_order_relaxed); }
++void stall_take(double &code_ms, std::uint64_t &disc_bytes) {
++    code_ms = static_cast<double>(g_stall_code_us.exchange(0, std::memory_order_relaxed)) / 1000.0;
++    disc_bytes = g_stall_disc.exchange(0, std::memory_order_relaxed);
++}
 +std::uint32_t vif1_piece_flags() { return g_vif1_from_char ? 1u : 0u; }
 +// A skinned piece is the player's when the character's place it is drawn at (the skinned program's data 1) is within 0.75 m of his
 +// first bone, across the floor, and its palette starts with one of his skin rotations (to 0.05: the light pass may see the step
@@ -20121,7 +20160,7 @@ index 5fa45f0..324542b 100644
  // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
  void latch_pads_now() { latch_pads(); }
  std::uint16_t pad_rumble(int pad) { return iop::sio2::rumble(pad); }
-@@ -1676,6 +4551,7 @@ void enter_thread(Thread thread) {
+@@ -1676,6 +4558,7 @@ void enter_thread(Thread thread) {
  #elif defined(__APPLE__)
      pthread_setname_np(info.system);  // macOS names only the calling thread
  #endif

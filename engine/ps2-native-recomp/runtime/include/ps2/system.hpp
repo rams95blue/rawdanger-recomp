@@ -204,6 +204,11 @@ bool soft_window_on();
 // rawdanger-recomp (v0.10.29): dmac.cpp tells each tag of VIF1's chain (its id; for a call, whether it goes to a character's piece);
 // vif1_from_character: the data sent now is a character's piece, for the softer character lighting's rigid pieces (vu_micro.cpp)
 void note_vif1_tag(std::uint32_t id, bool call_to_piece);
+// rawdanger-recomp v0.10.29: what a slow frame waited for, for the performance log (host/perf_log.cpp): the milliseconds the game
+// waited for its code to be translated (ee_live translate_missing) and the bytes read from the disc, summed until taken.
+void stall_code_ms(double ms);
+void stall_disc_bytes(std::uint64_t bytes);
+void stall_take(double &code_ms, std::uint64_t &disc_bytes);
 std::uint32_t vif1_piece_flags();   // the data VIF1 is sent now (emulation thread): 1 a character's piece (v0.10.29)
 bool hero_palette(const float m[9], const float place[3]);   // v0.10.29 (the wet sheen): a skinned piece drawn at the player's place with his skin rotations
 void set_vu_side_piece(std::uint32_t flags);   // vif.cpp: the flags of the data the vector thread is given now (they travel with it)

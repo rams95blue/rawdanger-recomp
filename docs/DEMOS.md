@@ -21,6 +21,22 @@ page could not: the demo .bin files are larger than what could be copied for thi
   line (`%02d : CHAR(%d) MAP(%d-%d-%d G%d) TIME(...) SAVE(%d)`) and its own memory-card folder `BISLPM-60273`.
 - Both demos keep the developer scenes DEBSEL (40) and MAP SEL (41), like retail.
 
+## The Type-B disc's data (v0.10.29, read from the disc)
+
+`rd.py demos` now reads the demos' ROOT.FAT (their entries are 16 bytes, offset, size, a folder's number and the name; retail's
+are 12): Type-B lists 2128 files, Type-A fewer.
+
+- **The three maps only Type-B names have no data on its disc either**: M3_10_01, M3_12_00 and M4_01_00 are names in its program,
+  nothing more. They cannot be restored from the demos.
+- **183 files are on Type-B and on neither retail disc**, nearly all clothing parts of the player characters and the NPCs
+  (`IMD\CHR\PL02\PARTS\ITEM_0609_OUTER_A_PL02.IMD`...), 23 textures, map-screen pages (`AREA03\ATL_03_03_00_B1.DAT` and `_B2`:
+  basement floors of M3_03, the taxi repair shop's map) and a few map items. Most are the same things under older names: the
+  school backpack is `ITEM_1001_RUCK_PL01_RANDOSERU_PL01` on the demo and `ITEM_0209_RUCK_RANDOSERU_PL01` in retail, the water
+  jug tray `ITEM_0039_MIZUSASI_TRAY` and `_TRAY_OBJ`, the backpack with the recorder `RANDSERU` and `RUNDSERU`. Retail's program
+  names its own files, so the demo's parts are not loaded by it as they are.
+- Worth a look later: the two basement map pages of M3_03 (the repair shop's map has no basement in retail) and the clothing
+  parts retail lacks under any name.
+
 ## What it means for the Enhanced Edition
 
 The three Type-B-only maps are the interesting part. If the Type-B disc carries their data (`rd.py demos` says, under

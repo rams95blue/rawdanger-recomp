@@ -2036,6 +2036,11 @@ void translate_program_calls(const std::vector<std::uint8_t> &image, std::uint32
 bool translate_missing(std::uint32_t pc) {
     if (!g || !g->ready || g->failed.count(pc)) return false;
     const auto began = Clock::now();
+    // rawdanger-recomp v0.10.29: the wait counts for the performance log's slow frames (ps2::stall_take)
+    struct Counted {
+        Clock::time_point from;
+        ~Counted() { ps2::stall_code_ms(std::chrono::duration<double, std::milli>(Clock::now() - from).count()); }
+    } counted{began};
     std::error_code error;
     // The game waits from here on: builds that only improve code start no more compilers until it goes on.
     struct Waiting {

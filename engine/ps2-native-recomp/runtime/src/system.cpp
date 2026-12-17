@@ -3974,6 +3974,13 @@ void note_vif1_tag(std::uint32_t id, bool call_to_piece) {
     else if (id == 6) g_vif1_from_char = g_call_is_piece, g_call_is_piece = false;
     else g_vif1_from_char = false;
 }
+std::atomic<std::uint64_t> g_stall_code_us{0}, g_stall_disc{0};
+void stall_code_ms(double ms) { g_stall_code_us.fetch_add(static_cast<std::uint64_t>(ms * 1000.0), std::memory_order_relaxed); }
+void stall_disc_bytes(std::uint64_t bytes) { g_stall_disc.fetch_add(bytes, std::memory_order_relaxed); }
+void stall_take(double &code_ms, std::uint64_t &disc_bytes) {
+    code_ms = static_cast<double>(g_stall_code_us.exchange(0, std::memory_order_relaxed)) / 1000.0;
+    disc_bytes = g_stall_disc.exchange(0, std::memory_order_relaxed);
+}
 std::uint32_t vif1_piece_flags() { return g_vif1_from_char ? 1u : 0u; }
 // A skinned piece is the player's when the character's place it is drawn at (the skinned program's data 1) is within 0.75 m of his
 // first bone, across the floor, and its palette starts with one of his skin rotations (to 0.05: the light pass may see the step
