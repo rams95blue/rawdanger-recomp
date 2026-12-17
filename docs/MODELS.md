@@ -66,6 +66,31 @@ VU1 data memory as the program starts (dump: `PS2_DUMP_VU1_ENTRY="568,FRAME,FILE
 projection. The character's root matrix is also in vf21-vf24. `tools/rd_vudis.py` disassembles the program memory (the dump's
 last 16 KiB).
 
+## Lighting (v0.10.29)
+
+Found with `PS2_DUMP_VU1_ENTRY` and a GS log of which VU1 program sent each strip (the relief center, the hero standing):
+
+- **Program 0x568 is not the visible character.** It skins positions and normals (palette of up to 8 bones, as above), but its
+  output tag's PRIM is 0x00C (Gouraud triangle strip, **no texture**) and every vertex gets the same colour (data quadword 98:
+  128, 128, 128); the normal it skins is never used. It runs from 0x580 for each batch (its prologue ends with the E bit at
+  0x570), and the same program is loaded at other addresses in other code images (0x560). Painting its vertices black changes
+  nothing on screen: an untextured pass of the characters drawn before the textured one, not seen as colour.
+- **The textured characters are lit per vertex**, by programs like the one at 0x2F0 (run on from 0x318; the hero's head) and
+  others (0x0618, 0x0A48, 0x0FD8: his body and legs). Input 192 quadwords before the packet, 3 quadwords a vertex (place, normal
+  / 32768, a third), output 3 a vertex (ST, RGBAQ, XYZF2). The lighting is the classic PS2 one:
+  - `d = max(0, Lmat x n)`: the **light matrix** (vf5-vf8, also in data 72-75) holds three directional lights as columns; in
+    the hero's room (0, -0.905, 0.426), (-0.434, -0.788, -0.437), (0.365, -0.905, -0.219): all from above (y is down);
+  - `colour = Cmat x (d, 1)`: the **colour matrix** (vf9-vf12): each light's colour, warm ((0.49, 0.46, 0.39), (0.40, 0.37,
+    0.31), (0.40, 0.37, 0.31)), and the ambient (0.38, 0.35, 0.32) through w;
+  - times the material (data 60: 128 each) plus an emissive (data 61: 0), clamped at 255 (MINI with I = 255).
+  So the light is per room (the matrices come with the batch), Lambert, with no specular; between vertices it is only
+  interpolated (Gouraud), which is what flattens the low-polygon faces.
+
+What a better vertex lighting could be, from here: the same kick-time access as above (the input and the packet are both in VU1's
+memory when XGKICK runs, in `vu::xgkick`) lets the engine light each vertex again with the game's own lights and colours, but a
+softer model (a wrapped Lambert, `((n.L + w) / (1 + w))^2`, so the light does not stop dead at the faces turned away; the
+normals renormalized after skinning). A per-pixel light would need the normals carried to the GS rasterizer: a bigger change.
+
 ## What is shared
 
 **Characters of the same model share one copy of the vertex data** (the banquet hall: four guests on one file at 0x194F460,
