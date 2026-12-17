@@ -307,7 +307,8 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kHudRow = static_cast<std::size_t>(-49),
                       kCharLightRow = static_cast<std::size_t>(-50),   // v0.10.29: softer character lighting
                       kRimLightRow = static_cast<std::size_t>(-51),    // v0.10.29: the characters' rim light
-                      kTileThreadRow = static_cast<std::size_t>(-52);  // v0.10.29: the tile helper thread (from the next start)
+                      kTileThreadRow = static_cast<std::size_t>(-52),  // v0.10.29: the tile helper thread (from the next start)
+                      kWetSheenRow = static_cast<std::size_t>(-53);    // v0.10.29: the wet sheen
 // (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
 constexpr const char *kGpuSwitchText[4] = {"GPU (merge): uploads in 8 x 8 squares (off: one thread a pixel, as before)",
                                            "GPU (merge): snapshot cut to the pages read (off: the one range, as before)",
@@ -546,6 +547,7 @@ void set_live_map(int what, int d);
 void set_hud_show(bool moving);
 void set_char_light(bool soft);
 void set_rim_light(int mode);
+void set_wet_sheen(bool on);
 const char *g_tile_thread_started = nullptr;   // v0.10.29: what the tile helper was started with (keys.ini tile_thread or PS2_TILE_THREAD)
 #ifdef PS2_GPU
 void set_texture_packs_saved(bool on);
@@ -1691,6 +1693,7 @@ void load_keys() {
     lens_rain::set_level(g_keys.lens_rain);
     g_overscan = std::clamp(g_keys.overscan, 0, kOverscanCount - 1);
     ps2::set_rim_light(g_keys.rim_light);     // v0.10.29
+    ps2::set_wet_sheen(g_keys.wet_sheen);     // v0.10.29
     // v0.10.29: the tile helper thread, read once at the first drawing (after this); the environment (switches.txt) counts first
     if (!g_tile_thread_started) {
         if (const std::string set = ps2::os::env("PS2_TILE_THREAD"); !set.empty()) g_tile_thread_started = set == "0" ? "off (PS2_TILE_THREAD)" : "on (PS2_TILE_THREAD)";
@@ -2605,6 +2608,9 @@ void menu_paint(bool show_again) {
                         debug_row(kRimLightRow, "Rim light: the characters' edges lit by the room from behind and the side (" + std::to_string(ps2::rim_light_count()) +
                                                     " batches)",
                                   std::string("<  ") + (g_keys.rim_light == 2 ? "strong" : g_keys.rim_light == 1 ? "soft" : "off") + "  >");
+                        debug_row(kWetSheenRow, "Wet sheen: the player's clothes glisten as they get wet (with the wet look; " + std::to_string(ps2::wet_sheen_count()) +
+                                                    " of his batches given it)",
+                                  g_keys.wet_sheen ? "<  on  >" : "<  off  >");
                         debug_row(kTileThreadRow, std::string("GPU: build the tile lists on a helper thread, from the next start (auto: on with Linux, off with Windows; now ") +
                                                       (g_tile_thread_started ? g_tile_thread_started : "auto") + ")",
                                   std::string("<  ") + (g_keys.tile_thread == 1 ? "on" : g_keys.tile_thread == 2 ? "off" : "auto") + "  >");
@@ -3477,6 +3483,8 @@ void native_option_rows() {
     {
         const auto get = [] { return g_keys.wet_look ? 0 : 1; };
         pick("Wet look", "The hero darkens when soaked", {"ON", "OFF"}, get, toggle_to(Command::wet_look, get));
+        // v0.10.29: the wet sheen
+        spin("Wet sheen", "Soaked clothes glisten in the light", [] { return std::string(g_keys.wet_sheen ? "ON" : "OFF"); }, [](int) { set_wet_sheen(!g_keys.wet_sheen); });
     }
     {
         const auto get = [] { return lens_rain::level() ? 0 : 1; };
@@ -3612,6 +3620,11 @@ void native_option_rows() {
 }
 
 // rawdanger-recomp v0.10.29: softer character lighting, kept in keys.ini
+void set_wet_sheen(bool on) {
+    g_keys.wet_sheen = on ? 1 : 0;
+    ps2::set_wet_sheen(g_keys.wet_sheen);
+    rewrite_keys_file([](const std::string &t) { return keymap::with_wet_sheen(t, g_keys.wet_sheen); }, "wet sheen");
+}
 void set_rim_light(int mode) {
     g_keys.rim_light = std::clamp(mode, 0, 2);
     ps2::set_rim_light(g_keys.rim_light);
@@ -4073,6 +4086,10 @@ void menu_command(quickmenu::Command c, int step) {
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kCharLightRow) {
             set_char_light(!g_keys.char_light);
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kWetSheenRow) {
+            set_wet_sheen(!g_keys.wet_sheen);
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kTileThreadRow) {

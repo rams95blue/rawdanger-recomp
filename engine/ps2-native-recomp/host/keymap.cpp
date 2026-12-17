@@ -318,6 +318,7 @@ std::string with_live_map(const std::string &file_text, const Config &c) {
 std::string with_tile_thread(const std::string &file_text, int mode) {
     return with_line(file_text, "tilethread", std::string("tile_thread = ") + (mode == 1 ? "on" : mode == 2 ? "off" : "auto"));
 }
+std::string with_wet_sheen(const std::string &file_text, int on) { return with_line(file_text, "wetsheen", std::string("wet_sheen = ") + (on ? "on" : "off")); }
 const char *rim_light_word(int mode) { return mode == 2 ? "strong" : mode == 1 ? "soft" : "off"; }
 std::string with_rim_light(const std::string &file_text, int mode) { return with_line(file_text, "rimlight", std::string("rim_light = ") + rim_light_word(mode)); }
 std::string with_char_light(const std::string &file_text, int soft) { return with_line(file_text, "characterlight", std::string("character_light = ") + (soft ? "soft" : "game")); }
@@ -806,6 +807,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else if (v == "on" || v == "1") config.tile_thread = 1;
             else if (v == "off" || v == "0") config.tile_thread = 2;
             else bad("tile_thread is auto, on or off, ignored");
+            continue;
+        }
+        if (name == "wetsheen") {   // v0.10.29: the wet sheen
+            const std::string v = squash(value);
+            if (v == "on" || v == "1") config.wet_sheen = 1;
+            else if (v == "off" || v == "0") config.wet_sheen = 0;
+            else bad("wet_sheen is on or off, ignored");
             continue;
         }
         if (name == "rimlight") {   // v0.10.29: the characters' rim light

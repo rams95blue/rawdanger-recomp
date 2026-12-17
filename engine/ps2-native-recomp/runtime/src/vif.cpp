@@ -33,8 +33,14 @@ struct Unit {
     std::uint32_t itops = 0, base = 0, ofst = 0, tops = 0, itop = 0, top = 0, vu_addr = 0;
     std::uint32_t row[4] = {}, col[4] = {};
     bool dbf = false, stalled = false, vu_pending = false;
+    std::uint32_t vu_piece = 0;   // rawdanger-recomp v0.10.29: the piece flags at the MSCAL of a held-back program
     std::vector<std::uint32_t> pending;
 };
+// rawdanger-recomp v0.10.29: whose data a VU1 program came with (ps2::vif1_piece_flags: a character's piece, the player's), for the
+// character light pass at the program's kicks. Taken at the MSCAL from the data being run (on the vector thread, the flags that came
+// with it in the ring), kept with a held-back program, and set for the thread that runs the program.
+std::uint32_t g_side_piece = 0;
+thread_local std::uint32_t t_running_piece = 0;
 
 constexpr std::uint32_t kStatMrk = 0x40u, kStatVis = 0x400u, kStatInt = 0x800u;
 // What the DMA can push into a stalled unit: 4 quadwords on VIF0, 8 on VIF1.
@@ -198,6 +204,7 @@ void flush_vu(int unit) {
     u.vu_pending = false;
     if (shadow(1)) return;
     vu::set_tops(u.top, u.itop);
+    t_running_piece = u.vu_piece;
     vu::run(1, u.vu_addr);
 }
 
@@ -250,6 +257,7 @@ void run_vu(int unit, std::uint32_t address, const Ctx &c) {
         u.dbf = !u.dbf;
         u.tops = u.base + (u.dbf ? u.ofst : 0);
         if (!c.dry) count_up(g_vu_starts);
+        u.vu_piece = c.vu_thread ? g_side_piece : ps2::vif1_piece_flags();
         if (u.ofst != 0 && defer_enabled()) {
             if (!c.dry) count_up(g_vu_held);
             u.vu_pending = true;
@@ -258,6 +266,7 @@ void run_vu(int unit, std::uint32_t address, const Ctx &c) {
         }
         if (c.dry) return;
         vu::set_tops(u.top, u.itop);
+        t_running_piece = u.vu_piece;
     } else {
         u.itop = u.itops;  // VU0 reads it from here (vif::itop); VU1's TOP and ITOP are not VU0's to change
     }
@@ -753,7 +762,7 @@ void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
         take_ticket(words, count & ~kTicketWords);
         return;
     }
-    if (shadow(unit)) gs::queue::vu().post(gs::queue::kVif1, count, 0, words, count * 4);
+    if (shadow(unit)) gs::queue::vu().post(gs::queue::kVif1, count, ps2::vif1_piece_flags(), words, count * 4);
     Unit &u = state(unit);
     g_hist[hist_index(unit)].received += count;
     if (u.pending.empty() && !u.stalled) {
@@ -908,3 +917,9 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+
+namespace ps2 {
+void set_vu_side_piece(std::uint32_t flags) { vif::g_side_piece = flags; }
+std::uint32_t vu1_running_piece() { return vif::t_running_piece; }
+void set_vu1_running_piece(std::uint32_t flags) { vif::t_running_piece = flags; }
+}  // namespace ps2

@@ -157,6 +157,9 @@ docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and 
 - **Settings > Debug > Rim light** (keys.ini `rim_light = off | soft | strong`, also Settings > Options; `PS2_RIM_LIGHT` without a
   window): the characters' edges lit from behind and the side; the row counts the batches that got it. How: docs/MODELS.md,
   "Rim light".
+- **Settings > Debug > Wet sheen** (keys.ini `wet_sheen = on | off`, also Settings > Picture; `PS2_WET_SHEEN` without a window):
+  the player's clothes glisten as they get wet; the row counts his batches given it. Shows only with the wet look on and the
+  clothes wet: the wet look's forced wetness (Debug) or `PS2_WET_FORCE=1` to try it dry. How: docs/MODELS.md, "Wet sheen".
 - **Settings > Debug > GPU: build the tile lists on a helper thread** (keys.ini `tile_thread = auto | on | off`, from the next
   start; `PS2_TILE_THREAD` in switches.txt counts first): the compute painter's lists of which shapes touch which screen tile
   are built on their own thread. Auto is on with Linux and off with Windows (not measured there: try on and compare the Stats).

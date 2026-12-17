@@ -551,6 +551,9 @@ std::atomic<std::uint64_t> g_lit_rigid{0};
 // Rim light (v0.10.29): 0 off, 1 soft, 2 strong (PS2_RIM_LIGHT, keys.ini rim_light). Needs a batch the checks above matched.
 std::atomic<int> g_rim{[] { const char *v = std::getenv("PS2_RIM_LIGHT"); return v && *v ? std::clamp(std::atoi(v), 0, 2) : 0; }()};
 std::atomic<std::uint64_t> g_rimmed{0};
+// Wet sheen (v0.10.29): 0 off, 1 on (PS2_WET_SHEEN, keys.ini wet_sheen): the player's own pieces glisten as the clothes get wet.
+std::atomic<int> g_sheen{[] { const char *v = std::getenv("PS2_WET_SHEEN"); return v && *v ? std::clamp(std::atoi(v), 0, 1) : 0; }()};
+std::atomic<std::uint64_t> g_sheened{0};
 [[gnu::noinline]] void apply(Unit &u, std::uint32_t first) {
     const std::uint32_t Q = u.data_qwords;
     const auto ints = [&](std::uint32_t q) { return reinterpret_cast<std::int32_t *>(u.data + (q & (Q - 1)) * 16); };
@@ -613,7 +616,7 @@ std::atomic<std::uint64_t> g_rimmed{0};
     // rigid: 3 quadwords a vertex (place, normal, texture coordinates and intensity), the lights at 72-75 in the object's own space. The
     // world is lit so too, and a wall lit again beside its unlit parts shows a seam: only when the batch came from a character's model
     // file (dmac.cpp marks the data VIF1 is sent: heads, hair, what hangs on one bone)
-    if (!ok && ps2::vif1_from_character()) {
+    if (!ok && (ps2::vu1_running_piece() & 1u)) {
         const float *L0 = floats(72), *L1 = floats(73), *L2 = floats(74), *L3 = floats(75);
         bool finite = true;
         for (const float *v : {L0, L1, L2, L3})
@@ -638,9 +641,17 @@ std::atomic<std::uint64_t> g_rimmed{0};
     // which holds only when both are the same view turned into the object's space. The rim: (1 - n.v)^3 at the faces turned edge-on to the
     // camera, lit by the ambient and the lights from behind or the side (wrapped, as the soft light), times the material.
     const int rim_mode = g_rim.load(std::memory_order_relaxed);
+    const float wet = g_sheen.load(std::memory_order_relaxed) ? std::clamp(ps2::hero_wet_shown(), 0.0f, 1.0f) : 0.0f;
+    bool hero = false;
+    if (wet > 0.01f && !rigid && floats(1)[3] == 1.0f) {   // the character's place (data 1), the palette's first matrix (4-6)
+        float m[9];
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) m[3 * i + j] = floats(4 + i)[j];
+        hero = ps2::hero_palette(m, floats(1));
+    }
     float F[3] = {0, 0, 0}, rim_col[3] = {0, 0, 0};
     bool rim = false;
-    if (rim_mode) {
+    if (rim_mode || hero) {
         const std::uint32_t row = rigid ? 48u : 52u;
         for (int a = 0; a < 3; ++a) F[a] = floats(row + a)[3];
         const float len = std::sqrt(F[0] * F[0] + F[1] * F[1] + F[2] * F[2]);
@@ -659,10 +670,23 @@ std::atomic<std::uint64_t> g_rimmed{0};
             }
         }
         if (rim) {
-            const float strength = rim_mode == 2 ? 0.75f : 0.4f;
+            const float strength = rim_mode == 2 ? 0.75f : rim_mode == 1 ? 0.4f : 0.0f;
             const auto lift = [](float b) { const float x = std::max(0.0f, (b + 0.5f) / 1.5f); return x * x; };
             for (int a = 0; a < 3; ++a) rim_col[a] = strength * (C3[a] + C0[a] * lift(back[0]) + C1[a] * lift(back[1]) + C2[a] * lift(back[2]));
             for (int a = 0; a < 3; ++a) F[a] /= len;
+        }
+    }
+    // the wet sheen (v0.10.29): on the player's own pieces, a highlight of each light (Blinn: the normal against the half-way
+    // direction between the light and the camera, ^12), as strong as the clothes are wet (the wet look's eased wetness). The colour
+    // multiplies the texture on the GS, so the highlight brightens the cloth's own colour (up to twice it), as wet fabric glints.
+    float H[3][3] = {};
+    const bool sheen = hero && rim;
+    if (sheen) {
+        const float *L0 = floats(rigid ? 72 : 68), *L1 = floats(rigid ? 73 : 69), *L2 = floats(rigid ? 74 : 70);
+        for (int l = 0; l < 3; ++l) {
+            float h[3] = {L0[l] - F[0], L1[l] - F[1], L2[l] - F[2]};
+            const float hl = std::sqrt(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
+            for (int a = 0; a < 3; ++a) H[l][a] = hl > 1e-4f ? h[a] / hl : 0.0f;
         }
     }
     // lit again: the same lights, colours and material, the falloff wrapped (or the game's, with only the rim light on)
@@ -675,22 +699,30 @@ std::atomic<std::uint64_t> g_rimmed{0};
     for (std::uint32_t i = 0; i < n; ++i) {
         const Vertex &v = vx[i];
         const float f[3] = {wrap(v.d[0]), wrap(v.d[1]), wrap(v.d[2])};
-        float r = 0.0f;
+        float r = 0.0f, s[3] = {0, 0, 0};
         if (rim) {
             const float nl = std::sqrt(v.n[0] * v.n[0] + v.n[1] * v.n[1] + v.n[2] * v.n[2]);
             if (nl > 1e-4f) {
                 const float facing = std::clamp(-(v.n[0] * F[0] + v.n[1] * F[1] + v.n[2] * F[2]) / nl, 0.0f, 1.0f);
                 r = (1.0f - facing) * (1.0f - facing) * (1.0f - facing);
+                if (sheen)
+                    for (int l = 0; l < 3; ++l) {
+                        const float nh = std::max(0.0f, (v.n[0] * H[l][0] + v.n[1] * H[l][1] + v.n[2] * H[l][2]) / nl);
+                        float p = nh * nh;   // ^12
+                        p = p * p * nh * nh, p = p * p;   // nh^4 * nh^2 = nh^6, squared: nh^12
+                        s[l] = 1.4f * wet * p * std::clamp(v.d[l] * 4.0f / nl, 0.0f, 1.0f);   // only where the light reaches
+                    }
             }
         }
         std::int32_t *out = ints(first + 2 + 3 * i);
         for (int a = 0; a < 3; ++a) {
-            const float c = C0[a] * f[0] + C1[a] * f[1] + C2[a] * f[2] + C3[a] + r * rim_col[a];
+            const float c = C0[a] * f[0] + C1[a] * f[1] + C2[a] * f[2] + C3[a] + r * rim_col[a] + C0[a] * s[0] + C1[a] * s[1] + C2[a] * s[2];
             out[a] = std::clamp(static_cast<int>(c * v.m[a] + emi[a]), 0, 255);
         }
     }
     (rigid ? g_lit_rigid : g_lit).fetch_add(1, std::memory_order_relaxed);
-    if (rim) g_rimmed.fetch_add(1, std::memory_order_relaxed);
+    if (rim && rim_mode) g_rimmed.fetch_add(1, std::memory_order_relaxed);
+    if (sheen) g_sheened.fetch_add(1, std::memory_order_relaxed);
 }
 }  // namespace charlight
 
@@ -707,7 +739,7 @@ __attribute__((noinline)) void xgkick_wrapped(Unit &u, std::uint32_t first, std:
 // which gif::transfer copies before it returns, so nothing is copied twice and no 16 KiB buffer is set up for each kick.
 void xgkick(Unit &u, std::uint32_t address) {
     if (g_reference_dry) return;
-    if (charlight::g_mode.load(std::memory_order_relaxed) | charlight::g_rim.load(std::memory_order_relaxed)) [[unlikely]] charlight::apply(u, address & (u.data_qwords - 1));   // rawdanger-recomp v0.10.29
+    if (charlight::g_mode.load(std::memory_order_relaxed) | charlight::g_rim.load(std::memory_order_relaxed) | charlight::g_sheen.load(std::memory_order_relaxed)) [[unlikely]] charlight::apply(u, address & (u.data_qwords - 1));   // rawdanger-recomp v0.10.29
     const std::uint32_t qwords = u.data_qwords, first = address & (qwords - 1);
     std::uint32_t q = first, count = 0;
     bool done = false, cut = false;
@@ -2015,4 +2047,7 @@ void char_light_rigid(unsigned long long &rigid) { rigid = ps2::vu::charlight::g
 void set_rim_light(int mode) { ps2::vu::charlight::g_rim.store(std::clamp(mode, 0, 2), std::memory_order_relaxed); }
 int rim_light() { return ps2::vu::charlight::g_rim.load(std::memory_order_relaxed); }
 unsigned long long rim_light_count() { return ps2::vu::charlight::g_rimmed.load(std::memory_order_relaxed); }
+void set_wet_sheen(int on) { ps2::vu::charlight::g_sheen.store(on ? 1 : 0, std::memory_order_relaxed); }
+int wet_sheen() { return ps2::vu::charlight::g_sheen.load(std::memory_order_relaxed); }
+unsigned long long wet_sheen_count() { return ps2::vu::charlight::g_sheened.load(std::memory_order_relaxed); }
 }  // namespace ps2

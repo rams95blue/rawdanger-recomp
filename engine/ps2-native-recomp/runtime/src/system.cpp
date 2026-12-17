@@ -1454,7 +1454,7 @@ void run_vu_thread() {
         if (batch) out.hold();
         while (in.peek(h, payload)) {
             switch (h.type) {
-            case gs::queue::kVif1: vif::transfer_words(1, reinterpret_cast<const std::uint32_t *>(payload), h.arg0); break;
+            case gs::queue::kVif1: set_vu_side_piece(h.arg1), vif::transfer_words(1, reinterpret_cast<const std::uint32_t *>(payload), h.arg0); break;
             case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
             case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
             case gs::queue::kPath3Idle: gif::vif1_idle(); break;
@@ -3930,12 +3930,52 @@ void soft_skin_rotation(std::uint32_t bone, float out[9]) {
 // carries its batches (UNPACKs and MSCNTs), so VU1's kicks while it is sent are that piece's. Any other tag ends it. (Model files'
 // sizes are not known: between them lies map data, which a range would take for a character's.)
 bool g_vif1_from_char = false, g_call_is_piece = false;
+// The player's pose (v0.10.29, the wet sheen): his bones' skin rotations (what a skinned piece's palette starts with) and their
+// places, taken each step and read by the character light pass, which may run on the
+// vector thread a step behind: two copies, the one written and the one shown.
+struct HeroPose { int count = 0; float skin[96][9], pos[96][3]; };
+HeroPose g_pose[2];
+std::atomic<int> g_pose_live{0};
+void hero_pose_update() {
+    HeroPose &p = g_pose[g_pose_live.load(std::memory_order_relaxed) ^ 1];
+    p.count = 0;
+    if (g_head.player && g_head.table) {
+        const std::uint32_t pid = ld32(g_head.player);
+        const std::uint32_t ch = pid < 235u ? ld32(g_head.table + 4u * pid) : 0u;
+        const std::uint32_t model = in_ram(ch) ? ld32(ch + g_head.model) : 0u;
+        if (in_ram(model))
+            for (std::uint32_t b = ld32(model + 4u); p.count < 96 && in_ram(b); b = ld32(b + 4u)) {
+                if (!in_ram(ld32(b + 0xE4))) continue;
+                const int k = p.count;
+                soft_skin_rotation(b, p.skin[k]);
+                for (int i = 0; i < 3; ++i) p.pos[k][i] = word_float(ld32(b + 0x40 + 4u * i));
+                bool fine = std::isfinite(p.pos[k][0]) && std::isfinite(p.pos[k][2]);
+                for (int i = 0; i < 9; ++i) fine = fine && std::isfinite(p.skin[k][i]);
+                if (fine) ++p.count;
+            }
+    }
+    g_pose_live.fetch_xor(1, std::memory_order_release);
+}
 void note_vif1_tag(std::uint32_t id, bool call_to_piece) {
     if (id == 5) g_call_is_piece = call_to_piece, g_vif1_from_char = false;
     else if (id == 6) g_vif1_from_char = g_call_is_piece, g_call_is_piece = false;
     else g_vif1_from_char = false;
 }
-bool vif1_from_character() { return g_vif1_from_char; }
+std::uint32_t vif1_piece_flags() { return g_vif1_from_char ? 1u : 0u; }
+// A skinned piece is the player's when the character's place it is drawn at (the skinned program's data 1) is within 0.75 m of his
+// first bone, across the floor, and its palette starts with one of his skin rotations (to 0.05: the light pass may see the step
+// before the one taken last). (The player's pieces measured are all skinned: none is drawn by the rigid program.)
+bool hero_palette(const float m[9], const float place[3]) {
+    const HeroPose &p = g_pose[g_pose_live.load(std::memory_order_acquire)];
+    if (!p.count || std::hypot(p.pos[0][0] - place[0], p.pos[0][2] - place[2]) > 0.75f) return false;
+    for (int k = 0; k < p.count; ++k) {
+        float err = 0.0f;
+        for (int i = 0; i < 9 && err < 0.05f; ++i) err = std::max(err, std::fabs(p.skin[k][i] - m[i]));
+        if (err < 0.05f) return true;
+    }
+    return false;
+}
+float hero_wet_shown() { return g_wet_shown; }
 
 // dmac.cpp: a DMA call on VIF1's channel into a model file with copies: the copy of the character whose bones made the palette
 // before it (tag_at: the call's tag), or the file itself
@@ -4078,6 +4118,7 @@ void head_follow_call(Cpu &c) {
     }
     if (bone == 0 || idx < 0 || static_cast<std::uint32_t>(idx) != g_head.index) return;
     note_step();
+    hero_pose_update();   // v0.10.29: the player's pose, for the wet sheen
     update_wet_look(bone);
     float want_yaw = 0.0f, want_pitch = 0.0f;
     const std::uint32_t cam = ld32(g_head.pointer);

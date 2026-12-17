@@ -46,6 +46,9 @@ void char_light_rigid(unsigned long long &rigid);   // of those lit, the rigid p
 void set_rim_light(int mode);        // v0.10.29: the characters' rim light, 0 off, 1 soft, 2 strong
 int rim_light();
 unsigned long long rim_light_count();   // batches given a rim light
+void set_wet_sheen(int on);          // v0.10.29: the player's highlights as the clothes get wet
+int wet_sheen();
+unsigned long long wet_sheen_count();   // the player's batches given the sheen
 // rawdanger-recomp (v0.10.29): an upload the game made into block `bp` with buffer width `bw` (one PS2_KEEP_UPLOADS names), as passed:
 // raster order, an index (4 or 8 bits) or a colour (32) per pixel, on a canvas the buffer's width; serial changes with each upload into it
 bool kept_upload(std::uint32_t bp, std::uint32_t bw, std::uint32_t &psm, std::uint32_t &width, std::uint32_t &height, std::vector<std::uint32_t> &px,

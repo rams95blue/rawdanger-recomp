@@ -168,7 +168,9 @@ version darkens the hero as the clothes get wet.
   colour filter, whose dark-end curve used to deepen the darkening two or three times over, so soaked looked almost like dry
   (measured: 0.1 of 255 on average over the frame). Now: colours 40 % richer, a steeper curve (the darks darken most, a
   highlight stays) and 40 % darker: wet hair goes dark, the sweater deep red.
-- **What it misses**: a shoe or a raised hand can fall just outside the capsules, and the look has no highlight yet.
+- **What it misses**: a shoe or a raised hand can fall just outside the capsules.
+- **The sheen** (v0.10.29): the soaked clothes glisten: a highlight of each of the room's lights on the player's own batches, as
+  strong as the clothes are wet (docs/MODELS.md, "Wet sheen"). Settings > Picture > Wet sheen (keys.ini `wet_sheen`, on).
 - Settings > Picture > Wet look (keys.ini `wet_look`, on); Settings > Debug: a forced wetness and the capsules drawn in blue.
 
 ## Debug views (v0.9.6)

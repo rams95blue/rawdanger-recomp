@@ -128,6 +128,24 @@ behind or the side (`max(0, (L.F + 0.5) / 1.5)^2`, F the view's direction), time
 0.4 (soft) or 0.75 (strong). Measured in the relief center at 2x: the pixels changed lie inside the hero (none in the room),
 up to 94 of 765 (soft) at his outline; the head's and hair's edges too.
 
+**Wet sheen** (v0.10.29, later; keys.ini `wet_sheen = on | off`, on; Settings > Picture "Wet sheen" beside the wet look; Settings >
+Debug with its count; `PS2_WET_SHEEN=0|1` without a window): the player's clothes glisten as they get wet. In the same pass, on the
+player's skinned batches only, each of the room's lights adds a highlight (Blinn: the normal against the direction half-way
+between the light and the camera, to the 12th power, only where that light reaches), as strong as the wet look's eased wetness
+(1.4 x the light's colour when soaked). The vertex colour multiplies the texture on the GS, so the highlight brightens the cloth's
+own colour, up to twice it. Which batches are the player's: the skinned program keeps the **character's place** at data **1**
+(x, y, z, 1: the palette's matrices are the skin matrices minus it), and a batch is his when that place is within 0.75 m of his
+first bone across the floor and its palette's first matrix is one of his bones' skin rotations (to 0.05). Measured in the relief
+center: 43 % of the lit skinned batches there are his, the pixels changed lie inside him only (his lit side: the jacket's
+shoulder and sleeve, the jeans). Tried first and dropped: the player's model file (character +0x110) as a range: the calls into
+it draw none of the lit batches (his clothes are drawn from elsewhere), and his worn things hold no model pointer. None of his
+pieces is drawn by the rigid program.
+
+**The piece marks travel with the data** (v0.10.29, later): with a window, VIF1's data is run on the vector thread, later than
+the DMA that marked it; the mark (a character's piece) now goes with the data in the render ring, is taken at the program's
+MSCAL (and kept with a program held back until its UNPACKs are done), and is what the light pass reads at the kicks. A program
+VU0 starts has none. Checked: 13.4 % of the lit batches rigid, the same with and without a window.
+
 A per-pixel light would need the normals carried to the GS rasterizer: a bigger change.
 
 ## What is shared

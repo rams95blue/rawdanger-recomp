@@ -97,6 +97,7 @@ void start_vu1(std::uint32_t address) {
         std::fprintf(stderr, "[vu1] program at 0x%04X never ends, not started\n", (address * 8u) & 16383u);
         return;
     }
+    set_vu1_running_piece(0);   // rawdanger-recomp v0.10.29: not started by VIF1's data
     vu::run(1, address * 8u);
 }
 
