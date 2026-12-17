@@ -252,12 +252,109 @@ TAG = re.compile(r"\[(PL|PIF,\d+|PIL,\d+)\]")
 CODES = re.compile(r"\[[A-Z]+(?:,[^\]]*)?\]")
 
 
+# ---- what a line is: words, or a sound (a breath, a sigh, a cry) ------------------------------------------------------------
+# The game writes a sound as a stage direction, "(Breathing heavily...)", with the Japanese as the sound itself ("はぁっ　はぁっ").
+# Said as text the model reads the direction aloud ("Breathing heavily"); a sound is made from what it is instead, and the voice
+# check (a voice print) is not asked of it: a breath has too little voice in it to say whose it is.
+STAGE = re.compile(r"\(([^()]*)\)|（([^（）]*)）")
+SOUNDS_EN = [   # (words of the direction, what is said for it)
+    (r"breath|pant|out of breath|huff|exhausted", "Hah... hah... hah..."),
+    (r"gasp", "Hah...!"),
+    (r"sigh", "Haaah..."),
+    (r"yawn", "Haaaaahh..."),
+    (r"cough|chok", "Khh! Khh, khh!"),
+    (r"laugh|chuckl|giggl", "Heh heh heh..."),
+    (r"scream|shriek|yell|shout|cries out", "Aaaaah!"),
+    (r"sob|cry|crying|weep|sniff", "Hnn... hic... hnn..."),
+    (r"groan|moan|grunt|strain|effort|pain|hurt|wince", "Nnngh...!"),
+    (r"surpris|startl|shock", "Huh?!"),
+    (r"shiver|cold|freez", "Brrr..."),
+    (r"mumbl|mutter|murmur", "Mmh... mm, mmh..."),
+    (r"^hum", "Hmm, hm hmm..."),
+    (r"throat", "Ahem."),
+    (r"sneez", "Ah... choo!"),
+    (r"silen|pause|\.\.\.$|nod|hesitat", "..."),
+]
+SOUNDS_JA = [
+    (r"息|はぁ|ハァ|あえ", "はぁっ…はぁっ…"), (r"ため息|溜め息", "はぁ…"), (r"笑", "ふふっ…"), (r"泣|すすり", "うっ…ぐすっ…"),
+    (r"咳", "ごほっ、ごほっ"), (r"悲鳴|叫", "きゃあああっ！"), (r"うめ|呻|痛", "うぅっ…！"), (r"驚", "えっ！？"),
+]
+# Japanese that is only a sound: kana of breaths and cries (はぁっ, うっ, ああ, くっ, ひっ, えっ...), no word in it
+JA_SOUND = re.compile(r"^[ぁあぃいぅうぇえぉおはハぁァアイウエオっッーぐグくクひヒふフへヘほホんンきキゃャゅュょョうごゴほ…・。、！？!?〜～\s　]+$")
+KANA_ROMAN = {"はぁ": "Hah", "ハァ": "Hah", "は": "Ha", "ふ": "Fu", "ひ": "Hi", "へ": "He", "ほ": "Ho", "う": "U", "あ": "A", "え": "E",
+              "お": "O", "い": "I", "く": "Ku", "ぐ": "Gu", "ん": "N", "き": "Ki", "ご": "Go"}
+
+
+def sound_said(direction):
+    """what is said for a stage direction that is a sound ("Breathing heavily...", "Cough. Cough.", "Sigh"): None when it is not
+    one (the game also writes a character's thought in parentheses: "(I should leave her alone.)" is words, said as they are)"""
+    low = direction.lower().strip()
+    if not low.strip(" .…"):
+        return ""   # "(...)": a silence, nothing to say
+    if len(re.findall(r"[a-z']+", low)) > 4:
+        return None
+    for pattern, said in SOUNDS_EN:
+        if re.search(pattern, low):
+            return said
+    return None
+
+
+def say_parts(text):
+    """the English text with its parentheses resolved: [(kind, text)], kind "sound" (a direction made into the sound) or "words"
+    (a thought's or the line's words)"""
+    out = []
+    pos = 0
+    for m in STAGE.finditer(text):
+        before = text[pos:m.start()]
+        if before.strip():
+            out.append(("words", before))
+        inner = m.group(1) if m.group(1) is not None else m.group(2)
+        said = sound_said(inner)
+        if said is None:
+            out.append(("words", inner))      # a thought: its words
+        elif said:
+            out.append(("sound", said))
+        pos = m.end()
+    if text[pos:].strip():
+        out.append(("words", text[pos:]))
+    return out
+
+
+def sound_of(english, japanese=""):
+    """(True, what to say, what it is) when the line is a sound and no words: a breath, a sigh, a cough ("(Breathing heavily...)",
+    Japanese "はぁっ　はぁっ"); (False, "", "") when words are said (a thought in parentheses is words)"""
+    t = CODES.sub("", TAG.sub("", english or "")).strip()
+    if not STAGE.search(t):
+        return False, "", ""
+    parts = say_parts(t)
+    if any(k == "words" and re.search(r"[A-Za-z]{2,}", x) for k, x in parts):
+        return False, "", ""
+    what = " ".join((m.group(1) if m.group(1) is not None else m.group(2)).strip() for m in STAGE.finditer(t))
+    said = " ".join(x for k, x in parts if k == "sound")
+    if not said and japanese and JA_SOUND.match(re.sub(r"[\s　]+", "", japanese)):
+        # a direction not known: the Japanese sound read out (はぁっ はぁっ -> "Hah! Hah!")
+        words = []
+        for p in [p for p in re.split(r"[…・。、！？!?〜～　\s]+", japanese.strip()) if p]:
+            p2 = p.replace("っ", "").replace("ッ", "").replace("ー", "")
+            r = "".join(KANA_ROMAN.get(p2[i:i + 2], "") or KANA_ROMAN.get(p2[i], "") for i in range(len(p2)) if p2[i] not in "ぁァ")
+            if r:
+                words.append(r.capitalize() + ("!" if p.endswith(("っ", "ッ")) else "..."))
+        said = " ".join(words)
+    return True, said, what
+
+
 def say(text, names):
-    """the text as it is said: the name tags from dub.ini (or left out), the display codes ([C,5]...) dropped, line breaks spaces"""
+    """the text as it is said: the name tags from dub.ini (or left out), the display codes ([C,5]...) dropped, line breaks spaces;
+    a stage direction that is a sound becomes that sound ("(Coughing) Help..." -> "Khh! Khh, khh! Help..."), a thought in
+    parentheses is said as words; a line that is only a silence "(...)" is ""."""
     def name(m):
         return names.get(m.group(1), "").strip()
     t = TAG.sub(name, text.replace(" / ", " "))
     t = CODES.sub("", t)
+    if STAGE.search(t):
+        t = " ".join(x.strip() for _, x in say_parts(t))
+        if not t.strip():
+            return ""
     t = re.sub(r"\s+", " ", t).strip()
     t = re.sub(r"^,\s*", "", t)
     if not re.search(r"[A-Za-z]", t):
@@ -353,6 +450,10 @@ def cmd_generate(a):
         targets = [t for t in targets if t["voice_file"][6:-4] in a.only]
     if not a.optional:
         targets = [t for t in targets if not t["language_to_dub"].endswith("(optional)")]
+    if getattr(a, "sounds", False):
+        # the lines that are a sound, not words (a breath, a sigh): takes made before v0.10.29 read the direction aloud
+        targets = [t for t in targets if sound_of(t["english"] or lines.get(t["voice_file"][6:-4], {}).get("english", ""), t.get("japanese", ""))[0]]
+        print(f"sound lines (a breath, a sigh, a cough; not words): {len(targets)}")
 
     cuda = torch.cuda.is_available()
     model = Qwen3TTSModel.from_pretrained(model_id, device_map="cuda:0" if cuda else "cpu", dtype=torch.bfloat16 if cuda else torch.float32)
@@ -384,7 +485,14 @@ def cmd_generate(a):
             audio += [x, np.zeros(int(rate * 0.25), dtype=np.float32)]
             said.append(say(lines[p]["english"], names_for(names, p)))
         ref = np.concatenate(audio[:-1])
-        text = say(t["english"] or lines.get(name, {}).get("english", ""), names_for(names, name))
+        english = t["english"] or lines.get(name, {}).get("english", "")
+        text = say(english, names_for(names, name))
+        # a sound and no words (a breath, a sigh: "(Breathing heavily...)"): made as the sound, not read out; a voice print
+        # cannot judge it, so its takes are not checked against the speaker's voice
+        sound, _, what = sound_of(english, t.get("japanese", ""))
+        if not text:
+            print(f"{name}: a silence ({english.strip()}): nothing to say, skipped (the Japanese original can be kept in the wizard)")
+            continue
         folder = os.path.join(HERE, "takes", name)
         os.makedirs(folder, exist_ok=True)
         target = judge.target(speaker_lines(lines, speaker_id, "us") if speaker_id else picks, "us")
@@ -400,8 +508,11 @@ def cmd_generate(a):
         limit = min(max(limit, 1.5), 25.0)
         made = []
         # (the line it is working on first: the retries below are this line's, the summary after them)
-        print(f"{name}: {speaker_name}: making {takes} takes of \"{text}\" (each must reach a voice match of {target[1]:.2f})" if target
-              else f"{name}: {speaker_name}: making {takes} takes of \"{text}\"", flush=True)
+        if sound:
+            print(f"{name}: {speaker_name}: a sound, not words ({what}): making {takes} takes of \"{text}\"", flush=True)
+        else:
+            print(f"{name}: {speaker_name}: making {takes} takes of \"{text}\" (each must reach a voice match of {target[1]:.2f})" if target
+                  else f"{name}: {speaker_name}: making {takes} takes of \"{text}\"", flush=True)
         for k in range(1, takes + 1):
             best = None
             for attempt in range(tries + 1):
@@ -414,7 +525,7 @@ def cmd_generate(a):
                 m = judge.match(y, sr, target)
                 if best is None or (m or 0) > (best[0] or 0):
                     best = (m, y, sr)
-                if m is None or m >= target[1]:
+                if m is None or m >= target[1] or sound:
                     break
                 if len(y) / sr < 1.5:
                     # a cry or a name ("What...!", "Joshua!"): too short for a voice print to say who it is (the same person's
@@ -436,7 +547,8 @@ def cmd_generate(a):
         matches = " ".join(f"{k}:{m:.2f}" if m is not None else f"{k}:?" for k, (m, _, _) in enumerate(made, 1))
         with open(os.path.join(folder, "text.txt"), "w", encoding="utf-8") as f:
             f.write(f"speaker: {speaker_name}" + (f" ({speaker_id})" if speaker_id else "") + "\n"
-                    f"said: {text}\nvoice match: {matches}" + (f" (the speaker's own lines: {target[1] + 0.25:.2f})" if target else "") + "\n"
+                    + (f"kind: a sound, not words ({what}): the takes say \"{text}\"; the Japanese original (J) often fits best\n" if sound else "")
+                    + f"said: {text}\nvoice match: {matches}" + (f" (the speaker's own lines: {target[1] + 0.25:.2f})" if target else "") + "\n"
                     f"references: {', '.join(picks)}\nJapanese: {t['japanese']}\n")
         print(f"  done: {len(made)} takes, best first (voice match {matches}) -> {folder}", flush=True)
     print("Listen, then: python dub/dub.py pick NAME N  (or copy the take to dub/final/NAME.wav yourself)")
@@ -448,9 +560,22 @@ JA_CODES = re.compile(r"\[(PL|PIF,\d+|PIL,\d+)\]")
 
 
 def say_ja(text, names):
-    """a Japanese text as it is said: the names (dub.ini [names_ja] readings, or the JP program's names), codes and breaks out"""
+    """a Japanese text as it is said: the names (dub.ini [names_ja] readings, or the JP program's names), codes and breaks out;
+    a stage direction （息を切らして） beside words left out, one alone the sound it describes"""
     t = JA_CODES.sub(lambda m: names.get(m.group(1), "").strip(), text.replace(" / ", ""))
     t = CODES.sub("", t)
+    if STAGE.search(t):
+        # a direction that is a sound （ため息） becomes the sound; a thought （そっとしておこう） is said as it is
+        def one(m):
+            inner = m.group(1) if m.group(1) is not None else m.group(2)
+            if not re.sub(r"[\s　…。、・.]+", "", inner):
+                return ""
+            if len(inner) <= 6:
+                for pattern, said in SOUNDS_JA:
+                    if re.search(pattern, inner):
+                        return said
+            return inner
+        t = STAGE.sub(one, t)
     t = re.sub(r"[\s　]+", "", t)
     return t
 
@@ -558,6 +683,8 @@ def cmd_text(a):
             if not re.search(r"\w", text):
                 skipped += 1
                 continue
+            # a sound and no words (a breath, a sigh): its takes are not judged by voice print (too little voice to tell)
+            sound = sound_of(r["english"], r["japanese"])[0] if lang == "en" else bool(JA_SOUND.match(text))
             if (speaker, lang) not in prompts:
                 refs, pace = references(speaker, lang)
                 if not refs:
@@ -596,7 +723,7 @@ def cmd_text(a):
                     m = judge.match(y, sr, target)
                     if best is None or (m or 0) > (best[0] or 0):
                         best = (m, y, sr)
-                    if m is None or m >= target[1]:
+                    if m is None or m >= target[1] or sound or len(y) / sr < 1.5:
                         break
                 if best is not None:
                     takes.append(best)
@@ -604,7 +731,7 @@ def cmd_text(a):
                 skipped += 1
                 continue
             # kept: of the takes that sound like the speaker, the one whose length fits their pace; else the closest voice
-            good = [t for t in takes if t[0] is None or target is None or t[0] >= target[1]]
+            good = [t for t in takes if t[0] is None or target is None or t[0] >= target[1] or sound]
             pool = good or [max(takes, key=lambda t: t[0] or 0)]
             m, y, sr = min(pool, key=lambda t: abs(np.log((len(t[1]) / t[2]) / expected)))
             y = np.clip(y * (level / float(np.sqrt(np.mean(y ** 2)) + 1e-9)), -0.99, 0.99)
@@ -721,7 +848,7 @@ def cmd_wizard(a):
             if key() == "y":
                 todo = names
         line()
-        line(" For each line: 1-4 listen to a take, J the Japanese original, Enter keep the take you heard last,")
+        line(" For each line: 1-4 listen to a take, J the Japanese original, Enter keep the one you heard last,")
         line("               R remake its takes (wrong voice, babble: a few minutes), S skip it, B back to the line before,")
         line("               Q stop picking and go on to the pack.")
         i = 0
@@ -742,7 +869,7 @@ def cmd_wizard(a):
             line()
             line(f"[{i + 1}/{len(todo)}] {n}" + ("   (picked before)" if os.path.exists(os.path.join(final, n + ".wav")) else ""))
             for t in info.splitlines():
-                if t.startswith(("speaker:", "said:", "voice match:", "Japanese:")):
+                if t.startswith(("speaker:", "kind:", "said:", "voice match:", "Japanese:")):
                     line("   " + t)
             line(f"   takes: {' '.join(str(k + 1) for k in range(len(takes)))}" + ("   J: Japanese original" if os.path.exists(os.path.join(folder, "original_jp.wav")) else ""))
             heard = None
@@ -758,12 +885,14 @@ def cmd_wizard(a):
                     line(f"   playing take {heard}")
                 elif k == "j" and os.path.exists(os.path.join(folder, "original_jp.wav")):
                     play(os.path.join(folder, "original_jp.wav"))
-                    line("   playing the Japanese original")
+                    heard = "j"
+                    line("   playing the Japanese original (Enter keeps it: a breath, a cry or a sigh needs no English)")
                 elif k == "\r" and heard:
                     stop()
                     os.makedirs(final, exist_ok=True)
-                    shutil.copyfile(os.path.join(folder, takes[heard - 1]), os.path.join(final, n + ".wav"))
-                    line(f"   kept take {heard}")
+                    source = os.path.join(folder, "original_jp.wav") if heard == "j" else os.path.join(folder, takes[heard - 1])
+                    shutil.copyfile(source, os.path.join(final, n + ".wav"))
+                    line("   kept the Japanese original" if heard == "j" else f"   kept take {heard}")
                     i += 1
                     break
                 elif k == "s":
@@ -855,6 +984,7 @@ def main():
     g.add_argument("--takes", type=int, default=0)
     g.add_argument("--only", nargs="*", help="these lines only (names)")
     g.add_argument("--optional", action="store_true", help="also the Japanese-only scene's lines (heard only if that scene is restored)")
+    g.add_argument("--sounds", action="store_true", help="only the lines that are a sound, not words (a breath, a sigh): remakes them")
     p = sub.add_parser("pick")
     p.add_argument("name")
     p.add_argument("take", type=int)

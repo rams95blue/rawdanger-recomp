@@ -111,25 +111,8 @@ namespace RawDangerLauncher
             Controls.Add(lang);
             lang.BringToFront();
 
-            // Extra voices, the AI dub's pack (DubPack.cs; not ready yet: none is published), in the header so every page shows it
-            Button voices = new Button();
-            voices.Text = Lang.L("Extra voices", "追加ボイス");
-            voices.Size = new Size(110, 30);
-            voices.Location = new Point(1180 - 96 - 116 - 118, 46 - 6);
-            Style(voices, false);
-            voices.Font = new Font(Lang.UiFont, 8.5f, FontStyle.Bold);
-            voices.Click += delegate
-            {
-                string have = DubPack.Installed();
-                if (MessageBox.Show(this, Lang.L("Extra voices, made with an AI dub (not ready yet: none is published, the button says so).\n\n", "追加ボイス：AI 吹き替え（準備中：まだ公開されていません）。\n\n")
-                    + (have == "" ? "" : Lang.L("Now in dub\\: ", "dub\\ の現在の内容: ") + have + "\n\n")
-                    + Lang.L("Download Extra voices from GitHub? They voice the lines that have none, in English and Japanese, and fill the silent English lines.",
-                             "GitHub から追加ボイスをダウンロードしますか？音声のない台詞（英語・日本語）と無音だった英語の台詞に声が付きます。"),
-                    Lang.L("Extra voices", "追加ボイス"), MessageBoxButtons.YesNo) == DialogResult.Yes)
-                    DubPack.Download(this);
-            };
-            Controls.Add(voices);
-            voices.BringToFront();
+            // Extra voices (the AI dub's pack, DubPack.cs) have no button: building the Enhanced Edition fetches them by itself (below,
+            // DubPack.Quiet), and the game's Settings > Sound switches them
 
             // Music: the player's own music file, looped; this button switches it (remembered in launcher.ini)
             Music.Find(settings);

@@ -37,6 +37,13 @@ Everything runs on your computer, from your own discs; nothing of the discs or o
    - `dub.py generate`: 4 takes of each line (`dub\takes\NAME\take1.wav` ...), as loud as the character's other lines, with
      `original_jp.wav` (the Japanese performance, for the tone and the length) and `text.txt` (what was said, from which
      references).
+   - **Sounds are not words** (v0.10.29): the game writes a breath, a sigh or a cough as a stage direction, `(Breathing
+     heavily...)`, with the Japanese as the sound itself (`はぁっ　はぁっ`). Such a line is made as the sound ("Hah... hah...
+     hah...", "Haaah...", "Khh! Khh, khh!"), not read aloud; a direction beside words becomes its sound before them ("(Coughing)
+     Help..."), a thought in parentheses ("(I should leave her alone.)") is said as words, and `(...)` is a silence (skipped).
+     A sound's takes are not checked against the speaker's voice print (a breath has too little voice in it to tell whose it
+     is); `text.txt` and the wizard say `kind: a sound, not words`, and the wizard can keep the Japanese original for it (J, then
+     Enter). Takes made before read the direction aloud: `dub.py generate --sounds` makes those lines again.
 4. Listen, and pick the best take of each line: `dub\.venv\Scripts\python dub\dub.py pick NAME 2` (or copy the WAV to
    `dub\final\NAME.wav` yourself; any 16-bit WAV works, a recording of your own as well).
 5. In the launcher, build the Enhanced Edition again: it sees the new lines in `dub\final` and puts them in the English
@@ -87,7 +94,7 @@ NPCs' talk. `UNVOICED_LINES.bat` (`dub.py text`) makes them in English and Japan
 - It asks how many takes a line gets: **1** is the fastest (about half the time), 2 keeps the better of two, 3 the best of
   three. It resumes: stop it any time, run it again. `UNVOICED_LINES.bat --lang en` (or `ja`) for one language, `--only M1_01_00` for one map.
 - At the end, `dub\dub_pack.zip`: `final\` (the picked silent lines) and `final_text\`. Put it on the project's GitHub release
-  **dub-pack** as `dub_pack.zip`; the launcher's **Extra voices** button downloads it into `dub\`.
+  **dub-pack** as `dub_pack.zip`; the launcher downloads it into `dub\` by itself when it builds the Enhanced Edition.
 
 In the game the engine plays `final_text` when a line with no voice opens its box (the English or Japanese file, as the voices
 are set). Settings > Debug: the dub of unvoiced lines on / off, and each line's key in the log.
@@ -97,14 +104,14 @@ are set). Settings > Debug: the dub of unvoiced lines on / off, and each line's 
 `PACK_WIZARD.bat` does it step by step:
 
 1. Each silent line with takes: the takes play one by one as you press **1-4** (**J** the Japanese original), **Enter** keeps the
-   one you heard last (copied to `dub\final`), **R** remakes the line's takes (a wrong voice, babble: the references chosen
+   one you heard last, a take or the Japanese original (copied to `dub\final`), **R** remakes the line's takes (a wrong voice, babble: the references chosen
    again from the speaker's spoken lines, each take checked against their voice), **S** skips (offered again at the end),
    **B** goes back, **Q** stops picking.
 2. It asks whether the unvoiced lines go in too (not ready yet: No by default), then builds `dub\dub_pack.zip`.
 3. It opens GitHub on the release **dub-pack** (a new one, made as a pre-release so the game's own release stays the latest,
    or the existing one's edit page) and the zip's folder: drag `dub_pack.zip` into the attachments, then Publish / Update.
 
-The launcher's **Extra voices** button (in its header) downloads it from
+The launcher downloads it (by itself, when it builds the Enhanced Edition; there is no button) from
 `https://github.com/rams95blue/rawdanger-recomp/releases/download/dub-pack/dub_pack.zip` into `dub\`. The zip holds
 `final\NAME.wav` (the silent lines, NAME the game's voice file; `NAME.jp.wav` a Japanese one), `final_text\en|ja\KEY.wav` (the
 unvoiced lines, keys in `dub\data\text_lines.csv`) and `dub_pack.json`; any 16-bit PCM WAV works.
@@ -112,8 +119,8 @@ unvoiced lines, keys in `dub\data\text_lines.csv`) and `dub_pack.json`; any 16-b
 Players do not have to press anything: when the launcher builds the Enhanced Edition it asks GitHub for that zip and, if it
 is there and not already unpacked (same file), puts it in `dub\` before the build. When the release has no zip, or there is no
 network, the build goes on without a word. In the game, **Settings > Sound > Extra voices** turns them on or off:
-the voiceless lines at once, the silent English lines at the next Enhanced build (they are written into the disc). The header
-button stays for getting it by hand; launcher.ini `ExtraVoices=0` (`VoicePack=0` before v0.10.29) stops the automatic fetch.
+the voiceless lines at once, the silent English lines at the next Enhanced build (they are written into the disc).
+launcher.ini `ExtraVoices=0` (`VoicePack=0` before v0.10.29) stops the automatic fetch.
 
 ## Who is speaking, and does the take sound like them
 
