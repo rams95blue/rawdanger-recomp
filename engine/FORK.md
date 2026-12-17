@@ -228,6 +228,9 @@
   Display page's key labels (with `static_assert`s), keys.ini `overscan`, the `set_budget` cap; `PS2_SCALE_AT` (system.cpp).
   Then: Settings > Debug switches for the merge's GPU changes (`g_gpu_switch`, `set_gpu_switch`; video.hpp), `g_make_pipeline_at` with
   every constant and `remake_programs` making the strip programs too, `PS2_GPU_SWITCH_AT` (system.cpp), `PS2_SNAP_LOG` (gpu.cpp).
+  Then: `apply_scale_request` makes the new resolution's programs on a thread (the game goes on); gs.cpp `hudfade` (PS2_HUD_TEX,
+  PS2_HUD_FONT, `ps2::set_hud_fade`) and `keep` (PS2_KEEP_UPLOADS, `ps2::kept_upload`); window.cpp `dynhud`, `livemap::game_font`;
+  keys.ini `hud`, `extra_voices` (was `ai_voices`); live map disc reads hardened; stray merged comments removed.
 - **0069-rd-names-text-voice** (rawdanger-recomp v0.10.27): **system.cpp**: soft regions read the game's names table
   (PS2_SOFT_NAMES): a minor never gets a bust, an adult woman by the game's label or name always; the subtitle hook (host call
   204) gives each unvoiced line's key (CRC-32 of its text, its speaker or the player's character) to set_text_voice.

@@ -45,7 +45,7 @@ void frame();                                                         // once pe
 std::vector<Row> rows();                                              // for the menu page
 std::string take_note();
 std::string take_note_icon();  // the picture of the achievement just unlocked (a .bmp path; empty: none), right after take_note()
-bool toggle(std::size_t index, std::string &note);                   // switch one on / off (kept in PS2_ACHIEVEMENTS_OFF)                                              // "Achievement unlocked: ..." once, then empty
+bool toggle(std::size_t index, std::string &note);                   // switch one on / off (kept in PS2_ACHIEVEMENTS_OFF)
 bool loaded();
 int unlocked_count();
 int total_points(bool unlocked_only);

@@ -54,7 +54,7 @@ enum class Command {
     window_size,   // Settings > Display: the window's size (presets; windowed only)
     game_blur,     // Settings > Picture: Original PS2 Post Processing Filter (the game's own glow, tint and haze)
     reverb,        // Settings > Sound: the sound chip's reverb (echo of rooms and tunnels)
-    ai_voices,     // Settings > Sound: the voice pack's AI voices (v0.10.28)
+    ai_voices,     // Settings > Sound: Extra voices (v0.10.28; "AI voices" before v0.10.29)
     subtitles,     // Settings > Sound: the voiced lines' subtitles in English or Japanese (v0.10.15)
     sharpen,       // Settings > Picture: contrast-adaptive sharpening (off / low / medium / high)
     black_bars,    // Settings > Picture: the cutscenes' black bars shown or left out
@@ -109,7 +109,7 @@ struct Values {
     std::string window_size;       // "1600 x 900", or "full screen"
     int game_blur = -1;            // the game's post processing: -1 this build has no switch for it, 0 off, 1 on (as on the console)
     bool reverb = true;
-    int ai_voices = -1;            // -1: no voice pack in dub\, 0 off, 1 on
+    int ai_voices = -1;            // -1: no Extra voices in dub\, 0 off, 1 on
     int subtitles = -1;            // -1: not in this game or no Japanese subtitles file, 0 English, 1 Japanese
     int key_prompts = -1;
     int black_bars = 100;
@@ -200,7 +200,7 @@ public:
     bool capturing() const { return capturing_; }        // a line waits for the next key or mouse button
     int key_row() const { return selected_; }            // the highlighted line (a button of the controller, in the order of keys.ini)
     void stop_capture() { capturing_ = false; }
-    bool back();                                         // from the keys page to the main page; false when already there              // the mouse: highlight the entry under the pointer (window pixels); false when none is
+    bool back();                                         // from the keys page to the main page; false when already there
     void draw(int window_width, int window_height, const Values &values, Picture &out);
     // A small panel with one line of text at the top of the window (for a few seconds after the menu is closed: "Saved", "Loaded")
     static void draw_note(int window_width, int window_height, const std::string &text, Picture &out);
@@ -226,6 +226,7 @@ public:
         float face = 0;                  // radians: where the hero faces, on the page (0: north)
         int size = 2, zoom = 1, corner = 0, opacity = 100;
         std::string title;
+        const Tex *title_art = nullptr;  // v0.10.29: the title in the game's own font (24-pixel cells), when the game has uploaded it
     };
     static void draw_live_map(int window_width, int window_height, const LiveMap &m, Picture &out);
     // rawdanger-recomp: the achievement pop-up - its picture (straight RGBA, red in the low byte; may be empty) beside two lines
@@ -241,7 +242,7 @@ private:
     bool keys_from_settings_ = false;      // the keys page was opened from Settings > Controls: Back returns there
     int tab_x_[kTabs + 1] = {}, tab_y_ = 0, tab_h_ = 0;
     int settings_s_ = 0, settings_w_ = 0, settings_h_ = 0;
-    bool native_ = false;   // the Settings panel's last size, so the Game tab has the same panel   // where the last drawing put the tabs (window pixels), for the mouse
+    bool native_ = false;   // the Settings panel's last size, so the Game tab has the same panel
     void draw_list(int window_width, int window_height, const Values &values, Picture &out);
     int recomp_rows_ = 0;
     void draw_recomp(int window_width, int window_height, const Values &values, Picture &out);

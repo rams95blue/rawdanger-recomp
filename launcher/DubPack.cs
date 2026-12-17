@@ -1,6 +1,6 @@
-// NOT READY YET (work in progress): no voice pack is published; the button says so when GitHub has none, and the build's quiet
+// NOT READY YET (work in progress): Extra voices are not published yet; the button says so when GitHub has none, and the build's quiet
 // fetch (Quiet) then skips it without a word.
-// The AI dub's voice pack (dub\README.md): the lines the kit made (dub\final: the silent English lines; dub\final_text: the
+// Extra voices, the AI dub's pack (dub\README.md): the lines the kit made (dub\final: the silent English lines; dub\final_text: the
 // unvoiced lines in English and Japanese), downloaded as one zip from the project's GitHub release "dub-pack" (dub_pack.zip,
 // made by dub\dub.py pack) and unpacked into dub\. The unvoiced lines play at once (the engine reads dub\final_text); the
 // silent English lines go into the Enhanced Edition's voices when it is built again.
@@ -51,22 +51,22 @@ namespace RawDangerLauncher
                 q.Method = "HEAD";
                 q.Timeout = 10000;
                 q.AllowAutoRedirect = true;
-                q.UserAgent = "RawDangerPC/" + Program.Version + " (voice pack)";
+                q.UserAgent = "RawDangerPC/" + Program.Version + " (extra voices)";
                 using (HttpWebResponse r = (HttpWebResponse)q.GetResponse())
                 {
-                    if (r.StatusCode != HttpStatusCode.OK) { Program.Trace("voice pack: " + (int)r.StatusCode + ", skipped"); return; }
+                    if (r.StatusCode != HttpStatusCode.OK) { Program.Trace("extra voices: " + (int)r.StatusCode + ", skipped"); return; }
                     string etag = r.Headers["ETag"];
                     stamp = !string.IsNullOrEmpty(etag) ? etag : r.ContentLength + " " + r.LastModified.ToUniversalTime().ToString("s");
                 }
             }
-            catch (Exception e) { Program.Trace("voice pack: none on GitHub or no network (" + e.Message + "), skipped"); return; }
+            catch (Exception e) { Program.Trace("extra voices: none on GitHub or no network (" + e.Message + "), skipped"); return; }
             string mark = Path.Combine(Folder, "pack_source.txt");
-            try { if (Installed() != "" && File.Exists(mark) && File.ReadAllText(mark).Trim() == stamp) { Program.Trace("voice pack: up to date"); return; } }
+            try { if (Installed() != "" && File.Exists(mark) && File.ReadAllText(mark).Trim() == stamp) { Program.Trace("extra voices: up to date"); return; } }
             catch (Exception) { }
             if (Download(owner, true))
             {
                 try { File.WriteAllText(mark, stamp); } catch (Exception) { }
-                Program.Trace("voice pack: unpacked (" + Installed() + ")");
+                Program.Trace("extra voices: unpacked (" + Installed() + ")");
             }
         }
 
@@ -75,14 +75,14 @@ namespace RawDangerLauncher
         {
             using (Form f = new Form())
             {
-                f.Text = Lang.L("Voice pack", "ボイスパック");
+                f.Text = Lang.L("Extra voices", "追加ボイス");
                 f.FormBorderStyle = FormBorderStyle.FixedDialog;
                 f.StartPosition = FormStartPosition.CenterParent;
                 f.ClientSize = new Size(460, 120);
                 f.MaximizeBox = f.MinimizeBox = false;
                 Label l = new Label();
                 l.SetBounds(16, 14, 428, 40);
-                l.Text = Lang.L("Downloading the voice pack from GitHub...", "GitHub からボイスパックをダウンロードしています…");
+                l.Text = Lang.L("Downloading Extra voices from GitHub...", "GitHub から追加ボイスをダウンロードしています…");
                 ProgressBar bar = new ProgressBar();
                 bar.SetBounds(16, 60, 428, 20);
                 Button cancel = new Button();
@@ -94,7 +94,7 @@ namespace RawDangerLauncher
                 bool ok = false;
                 WebClient wc = new WebClient();
                 cancel.Click += delegate { wc.CancelAsync(); };
-                wc.Headers[HttpRequestHeader.UserAgent] = "RawDangerPC/" + Program.Version + " (voice pack)";
+                wc.Headers[HttpRequestHeader.UserAgent] = "RawDangerPC/" + Program.Version + " (extra voices)";
                 wc.DownloadProgressChanged += delegate(object s, DownloadProgressChangedEventArgs e)
                 {
                     bar.Value = Math.Max(0, Math.Min(100, e.ProgressPercentage));
@@ -108,7 +108,7 @@ namespace RawDangerLauncher
                     {
                         HttpWebResponse r = (e.Error is WebException) ? ((WebException)e.Error).Response as HttpWebResponse : null;
                         result = r != null && r.StatusCode == HttpStatusCode.NotFound
-                            ? Lang.L("There is no voice pack on GitHub yet (the release \"dub-pack\" with dub_pack.zip).", "GitHub にまだボイスパックがありません（リリース「dub-pack」の dub_pack.zip）。")
+                            ? Lang.L("Extra voices are not on GitHub yet (the release \"dub-pack\" with dub_pack.zip).", "GitHub にまだ追加ボイスがありません（リリース「dub-pack」の dub_pack.zip）。")
                             : Lang.L("The download failed: ", "ダウンロードに失敗しました: ") + e.Error.Message;
                         f.Close();
                         return;
@@ -120,7 +120,7 @@ namespace RawDangerLauncher
                     {
                         string done;
                         try { done = Unpack(temp); ok = true; }
-                        catch (Exception ex) { done = Lang.L("The voice pack could not be unpacked: ", "展開できませんでした: ") + ex.Message; }
+                        catch (Exception ex) { done = Lang.L("Extra voices could not be unpacked: ", "追加ボイスを展開できませんでした: ") + ex.Message; }
                         try { File.Delete(temp); } catch (Exception) { }
                         f.BeginInvoke((MethodInvoker)delegate { result = done; f.Close(); });
                     });
@@ -134,7 +134,7 @@ namespace RawDangerLauncher
                 };
                 f.ShowDialog(owner);
                 wc.Dispose();
-                if (!quiet && !string.IsNullOrEmpty(result)) MessageBox.Show(owner, result, Lang.L("Voice pack", "ボイスパック"));
+                if (!quiet && !string.IsNullOrEmpty(result)) MessageBox.Show(owner, result, Lang.L("Extra voices", "追加ボイス"));
                 return ok;
             }
         }
@@ -156,9 +156,9 @@ namespace RawDangerLauncher
                     files++;
                 }
             }
-            return Lang.L("The voice pack is in dub\\ (" + files + " files: " + Installed() + ").\n\nThe lines that had no voice are spoken from the next start of the game. "
+            return Lang.L("Extra voices are in dub\\ (" + files + " files: " + Installed() + ").\n\nThe lines that had no voice are spoken from the next start of the game. "
                           + "The silent English lines go into the Enhanced Edition when it is built again (Rebuild).",
-                          "ボイスパックを dub\\ に入れました（" + files + " ファイル: " + Installed() + "）。\n\n音声のなかった台詞は次回のゲーム起動から再生されます。"
+                          "追加ボイスを dub\\ に入れました（" + files + " ファイル: " + Installed() + "）。\n\n音声のなかった台詞は次回のゲーム起動から再生されます。"
                           + "無音だった英語の台詞は、強化版を再ビルドすると組み込まれます。");
         }
     }

@@ -302,7 +302,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kLiveMapCornerRow = static_cast<std::size_t>(-41), kLiveMapOpacityRow = static_cast<std::size_t>(-42),
                       kLiveMapTurnRow = static_cast<std::size_t>(-43), kLiveMapShowRow = static_cast<std::size_t>(-44),
                       // v0.10.29: the merge's GPU changes, each turned off while playing (docs/DEBUG.md): rows -45 to -48
-                      kGpuSwitchRow0 = static_cast<std::size_t>(-45);
+                      kGpuSwitchRow0 = static_cast<std::size_t>(-45),
+                      // v0.10.29: the dynamic HUD (rows -45 to -48 are the GPU switches)
+                      kHudRow = static_cast<std::size_t>(-49);
 // (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
 constexpr const char *kGpuSwitchText[4] = {"GPU (merge): uploads in 8 x 8 squares (off: one thread a pixel, as before)",
                                            "GPU (merge): snapshot cut to the pages read (off: the one range, as before)",
@@ -538,6 +540,7 @@ bool in_skipped_scene();
 void keep_scene_request();
 void set_notice(const std::string &text);
 void set_live_map(int what, int d);
+void set_hud_show(bool moving);
 #ifdef PS2_GPU
 void set_texture_packs_saved(bool on);
 #endif
@@ -583,7 +586,7 @@ struct LookFirst {
 std::uint32_t g_look_when_address = 0, g_look_when_value = 0;
 bool g_look_parsed = false, g_look_when_set = false;
 double g_look_dx = 0, g_look_dy = 0;
-int g_look_step = 3;   // frames of one game step (PS2_MOUSE_LOOK_STEP; Raw Danger: 3, its 20 steps a second)   // mouse counts since the last frame (relative mode)  // mouse counts since the last sample (only while the mouse pushes a stick)
+int g_look_step = 3;   // frames of one game step (PS2_MOUSE_LOOK_STEP; Raw Danger: 3, its 20 steps a second)
 Uint32 g_mouse_sample = 0;
 double g_mouse_vx = 0.0, g_mouse_vy = 0.0;  // counts per millisecond, smoothed
 Uint32 g_wheel_up_until = 0, g_wheel_down_until = 0;
@@ -863,7 +866,9 @@ bool tim2(const std::uint8_t *b, std::size_t n, Tex &t) {
     std::memcpy(&clut, p + 4, 4), std::memcpy(&img, p + 8, 4), std::memcpy(&hdr, p + 12, 2);
     const int itype = p[0x13];
     std::memcpy(&w, p + 0x14, 2), std::memcpy(&h, p + 0x16, 2);
-    if ((itype != 4 && itype != 5) || !w || !h || 0x10u + hdr + img + clut > n) return false;
+    // (v0.10.29: the picture's bytes must hold w x h pixels too, and the sums are made in 64 bits: a bad header read past the file)
+    const std::uint64_t need = itype == 5 ? static_cast<std::uint64_t>(w) * h : (static_cast<std::uint64_t>(w) * h + 1) / 2;
+    if ((itype != 4 && itype != 5) || !w || !h || 0x10ull + hdr + img + clut > n || img < need) return false;
     const std::uint8_t *pix = p + hdr, *pal = pix + img;
     std::uint32_t colours[256] = {};
     const int nc = std::min<int>(256, static_cast<int>(clut / 4));
@@ -894,7 +899,7 @@ bool archive(const std::vector<std::uint8_t> &b, std::map<int, Tex> &out) {
     for (std::uint32_t i = 0; i < n && 0x100 + i * 12 + 12 <= b.size(); ++i) {
         std::uint32_t w[3];
         std::memcpy(w, &b[0x100 + i * 12], 12);
-        if (w[2] >= b.size() || data0 + w[0] + w[1] > b.size()) continue;
+        if (w[2] >= b.size() || static_cast<std::uint64_t>(data0) + w[0] + w[1] > b.size()) continue;   // (v0.10.29: in 64 bits)
         const char *name = reinterpret_cast<const char *>(&b[w[2]]);
         const std::string nm(name, strnlen(name, b.size() - w[2]));
         const std::size_t slash = nm.find_last_of("\\/");
@@ -1011,7 +1016,8 @@ bool hero_on_page(float &x, float &y, float &fx, float &fy) {
 void put_sprite(std::vector<std::uint32_t> &page, const Tex &t, int u0, int v0, int u1, int v1, float x, float y, float sx, float sy,
                 float degrees, const std::uint8_t tint[4]) {
     const float w = (u1 - u0) * sx, h = (v1 - v0) * sy;
-    if (w <= 0 || h <= 0) return;
+    // (v0.10.29: the numbers come from the game's memory: a NaN or a huge one is left out, not drawn over the whole page)
+    if (!(w > 0) || !(h > 0) || w > 4096 || h > 4096 || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(degrees) || !t.w || !t.h) return;
     const float c = std::cos(degrees * 0.0174533f), s = std::sin(degrees * 0.0174533f);
     const float r = std::hypot(w, h) * 0.5f + 1.0f;
     for (int py = std::max(0, static_cast<int>(y - r)); py < std::min(448, static_cast<int>(y + r) + 1); ++py)
@@ -1090,6 +1096,51 @@ Page &page(const std::string &file) {
     return p;
 }
 
+// v0.10.29 (docs/UI.md "The game's font"): the title in the game's own font. Raw Danger writes its texts from a 4-bit sheet at block
+// 0x370F (buffer width 8: 512 texels), 16 x 16 cells of 24 pixels in ASCII order, with the 16 colours at block 0x390F; the engine keeps
+// those uploads as they pass (PS2_KEEP_UPLOADS, gs.cpp keep). Each letter is as wide as its ink, plus two pixels (the map screen's spacing).
+Tex g_title_tex;
+std::string g_title_tex_for;
+bool game_font(const std::string &text, Tex &out) {
+    std::uint32_t psm = 0, w = 0, h = 0, ppsm = 0, pw = 0, ph = 0;
+    std::vector<std::uint32_t> sheet, pal;
+    if (!ps2::kept_upload(0x370Fu, 8, psm, w, h, sheet) || psm != 0x14 || w < 384 || h < 384) return false;
+    if (!ps2::kept_upload(0x390Fu, 1, ppsm, pw, ph, pal) || ppsm != 0 || pw < 8 || ph < 2) return false;
+    std::uint32_t colours[16];
+    for (int i = 0; i < 16; ++i) {
+        const std::uint32_t c = pal[static_cast<std::size_t>(i / 8) * pw + i % 8];
+        colours[i] = (c & 0x00FFFFFFu) | (static_cast<std::uint32_t>(std::min(255u, (c >> 24) * 2)) << 24);
+    }
+    const auto at = [&](int x, int y) { return colours[sheet[static_cast<std::size_t>(y) * w + x] & 15u]; };
+    struct Glyph { int cx, cy, left, width; };
+    std::vector<Glyph> glyphs;
+    int total = 0;
+    for (const unsigned char ch : text) {
+        if (ch < 32 || ch > 126) continue;
+        const int cx = (ch % 16) * 24, cy = (ch / 16) * 24;
+        int left = 24, right = -1;
+        for (int x = 0; x < 24; ++x)
+            for (int y = 0; y < 24; ++y)
+                if ((at(cx + x, cy + y) >> 24) > 40) left = std::min(left, x), right = std::max(right, x);
+        const Glyph g = right < 0 ? Glyph{cx, cy, 0, 8} : Glyph{cx, cy, left, right - left + 1};
+        glyphs.push_back(g);
+        total += g.width + 2;
+    }
+    if (glyphs.empty() || total <= 0) return false;
+    out.w = total, out.h = 24;
+    out.px.assign(static_cast<std::size_t>(total) * 24, 0u);
+    int pen = 0;
+    for (const Glyph &g : glyphs) {
+        for (int y = 0; y < 24; ++y)
+            for (int x = 0; x < g.width; ++x) {
+                const std::uint32_t c = at(g.cx + g.left + x, g.cy + y);
+                if (c >> 24) out.px[static_cast<std::size_t>(y) * total + pen + x] = c;
+            }
+        pen += g.width + 2;
+    }
+    return true;
+}
+
 bool showing() { return g_showing; }
 
 // a message window is up (the conversation's or a notice): the window at 0x629740, +0x18 its state
@@ -1147,10 +1198,54 @@ bool frame() {
     g_view.opacity = static_cast<int>(g_keys.live_map_opacity * g_fade);
     if (file != g_view_key) g_view_key = file, g_title = page_title();
     g_view.title = g_title;
+    static std::uint64_t font_tried = 0;
+    // (until the game has uploaded its font, the window's own; asked again once a second)
+    if (g_title != g_title_tex_for || (g_title_tex.px.empty() && now >= font_tried + 60)) {
+        font_tried = now, g_title_tex_for = g_title, g_title_tex = Tex{};
+        if (!g_title.empty()) game_font(g_title, g_title_tex);
+    }
+    g_view.title_art = g_title_tex.px.empty() ? nullptr : &g_title_tex;
     return true;
 }
 
 }  // namespace livemap
+
+// rawdanger-recomp (v0.10.29, docs/UI.md "The HUD"): the dynamic HUD. While playing, the game's HUD (the clothes' state and the compass,
+// gs.cpp hudfade) is shown while the hero moves or turns, while his clothes are wet or his body temperature is below its most, and for
+// four seconds after; then it fades out, and it stays out while a message window is up. keys.ini hud = moving (default) / always.
+namespace dynhud {
+std::uint64_t g_frame = 0, g_active_until = 0;
+float g_x = 0, g_z = 0, g_face = 0, g_fade = 1, g_sent = -1;
+bool g_needed = false;   // something the HUD tells is not as it should be (wet, cold): it stays
+void frame() {
+    const std::uint64_t now = ps2::frames_run();
+    if (now == g_frame) return;
+    g_frame = now;
+    float target = 1.0f;
+    const std::uint32_t idx = ps2::ld32(0x48F3E4u);
+    const std::uint32_t hero = idx < 235 ? ps2::ld32(0x5EAC80u + 4 * idx) : 0u;
+    if (g_keys.hud_show && ps2::ld32(0x48F488u) == 21 && livemap::ram(hero)) {
+        const float x = livemap::f32(hero + 0x40), z = livemap::f32(hero + 0x48);
+        const float face = std::atan2(livemap::f32(hero + 0x30), livemap::f32(hero + 0x38));
+        const std::int32_t warm = static_cast<std::int32_t>(ps2::ld32(hero + 0x370)), most = static_cast<std::int32_t>(ps2::ld32(hero + 0x374));
+        g_needed = ps2::hero_wetness() > 0.5f || (most > 0 && warm < most);
+        const float moved = std::hypot(x - g_x, z - g_z), turned = std::fabs(std::remainder(face - g_face, 6.2831853f));
+        if (!std::isfinite(x) || !std::isfinite(z) || moved > 2.0f || turned > 0.15f || g_needed) {
+            if (now >= g_active_until)
+                std::fprintf(stderr, "[hud] shown: %s (moved %.1f, turned %.2f)\n", g_needed ? "wet or cold" : moved > 2.0f ? "he moves" : "he turns", moved, turned);
+            g_active_until = now + 240, g_x = x, g_z = z, g_face = face;
+        }
+        target = livemap::message_up() ? 0.0f : now < g_active_until ? 1.0f : 0.0f;
+        static bool told_out = false;
+        if (now >= g_active_until && !told_out) std::fprintf(stderr, "[hud] fades: he stands still, dry and warm\n");
+        told_out = now >= g_active_until;
+    }
+    const bool playing = g_keys.hud_show && ps2::ld32(0x48F488u) == 21;
+    if (!playing) g_fade = 1.0f;   // the map screen, the menus, another scene: as the game draws it, at once
+    else g_fade = target > g_fade ? std::min(target, g_fade + 0.12f) : std::max(target, g_fade - 0.03f);
+    if (std::fabs(g_fade - g_sent) > 0.005f) ps2::set_hud_fade(g_fade), g_sent = g_fade;
+}
+}  // namespace dynhud
 std::uint64_t g_script_extra = 0;  // the pad script's clock goes on while the menu is open (the game's frames stand still)
 
 void refresh_title() {
@@ -2485,6 +2580,10 @@ void menu_paint(bool show_again) {
                     debug_row(kLiveMapZoomRow, "Live map: scale (1 is the map screen's own, 2 three quarters, 3 half)", "< " + std::to_string(g_keys.live_map_zoom) + " >");
                     debug_row(kLiveMapCornerRow, "Live map: corner", std::string("< ") + keymap::live_map_corner_word(g_keys.live_map_corner) + " >");
                     debug_row(kLiveMapOpacityRow, "Live map: opacity", "< " + std::to_string(g_keys.live_map_opacity) + " % >");
+                    if (ps2::hud_fade_known())
+                        debug_row(kHudRow, "Dynamic HUD: the game's HUD fades while the hero stands still, dry and warm (now " +
+                                               std::to_string(static_cast<int>(dynhud::g_fade * 100.0f + 0.5f)) + " %)",
+                                  g_keys.hud_show ? "< moving >" : "< always >");
                     debug_row(kLiveMapShowRow, "Live map: shown while the hero moves, turns or reaches a floor (then it fades), or always",
                               g_keys.live_map_show ? "< moving >" : "< always >");
                     debug_row(kLiveMapTurnRow, "Live map: the drawing turns with the hero (the sheet stays), or north up", g_keys.live_map_turn ? "< player >" : "< north >");
@@ -3425,6 +3524,10 @@ void native_option_rows() {
         if (blur_section() >= 0)
             spin("PS2 filter", "The game's own picture filter", [] { return std::string(post_filter_on() ? "ON" : "OFF"); }, command(Command::game_blur));
         // v0.10.28: the live map
+        // v0.10.29: the dynamic HUD
+        if (ps2::hud_fade_known())
+            spin("HUD shows", "While moving (or wet, or cold), or always", [] { return std::string(g_keys.hud_show ? "MOVING" : "ALWAYS"); },
+                 [](int) { set_hud_show(!g_keys.hud_show); });
         spin("Live map", "The map in a corner (M opens it)", [] { return nopt::upper(keymap::live_map_size_word(g_keys.live_map)); },
              [](int d) { set_live_map(4, d); });
         spin("Live map scale", "1:1 is the map screen's own", [] { return std::string(g_keys.live_map_zoom == 1 ? "1:1" : g_keys.live_map_zoom == 2 ? "3/4" : "1/2"); },
@@ -3443,7 +3546,7 @@ void native_option_rows() {
                  [](int) { set_texture_packs_saved(!ps2::texture_packs()); });
 #endif
         if (text_voice::available())
-            spin("AI voices", "Voices for the silent lines", [] { return std::string(g_keys.ai_voices ? "ON" : "OFF"); },
+            spin("Extra voices", "Voices for the silent lines", [] { return std::string(g_keys.ai_voices ? "ON" : "OFF"); },
                  command(Command::ai_voices));
         spin("Debug tools", "Test switches and logs", [] { return std::string("OPEN"); },
              [](int) {
@@ -3471,6 +3574,14 @@ void native_option_rows() {
         };
         rows.push_back(std::move(r));
     }
+}
+
+// rawdanger-recomp v0.10.29: the dynamic HUD on (moving) or off (always), kept in keys.ini
+void set_hud_show(bool moving) {
+    g_keys.hud_show = moving ? 1 : 0;
+    rewrite_keys_file([](const std::string &t) { return keymap::with_hud(t, g_keys.hud_show); }, "HUD");
+    g_recomp_note = moving ? "HUD: shown while the hero moves, is wet or cold; it fades when he stands still" : "HUD: always shown, as the game draws it";
+    set_notice(g_recomp_note);
 }
 
 // rawdanger-recomp v0.10.28: the live map's settings, kept in keys.ini: what 0 size (off, small, medium, large), 1 zoom (1 to 3),
@@ -3693,8 +3804,8 @@ void menu_command(quickmenu::Command c, int step) {
         if (!text_voice::available()) break;
         g_keys.ai_voices = g_keys.ai_voices ? 0 : 1;
         text_voice::set_on(g_keys.ai_voices != 0);
-        rewrite_keys_file([](const std::string &t) { return keymap::with_ai_voices(t, g_keys.ai_voices); }, "AI voices");
-        set_notice(g_keys.ai_voices ? "AI voices: on (the silent English lines follow at the next Enhanced build)" : "AI voices: off (the silent English lines leave at the next Enhanced build)");
+        rewrite_keys_file([](const std::string &t) { return keymap::with_extra_voices(t, g_keys.ai_voices); }, "Extra voices");
+        set_notice(g_keys.ai_voices ? "Extra voices: on (the silent English lines follow at the next Enhanced build)" : "Extra voices: off (the silent English lines leave at the next Enhanced build)");
         break;
     case Command::reverb:
         g_keys.reverb = ps2::reverb() ? 0 : 1;
@@ -3909,6 +4020,10 @@ void menu_command(quickmenu::Command c, int step) {
                                                  "Short one."};
             ps2::show_game_message(kTests[n++ % 3], -1);
             g_recomp_note = "Queued: it shows while playing, once the game's window is free (close the menu)";
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kHudRow) {
+            set_hud_show(!g_keys.hud_show);
             break;
         }
         if (row < g_recomp_row_section.size()) {
@@ -4769,6 +4884,7 @@ void poll() {
         }
     }
     // v0.10.28: the live map follows the hero (and comes and goes with the game's scenes)
+    dynhud::frame();   // v0.10.29
     if (livemap::frame() && !g_menu.is_open()) menu_paint();
     // rawdanger-recomp: the keys on screen come and go with the setting (at the start, and when keys.ini is read again)
     if (!g_menu.is_open() && g_note_text.empty() && !g_native_hint && (keys_on_screen_now() || !g_sub_shown.empty() || livemap::showing()) != g_overlay_on) menu_paint();
@@ -5676,7 +5792,7 @@ int run_window(const std::function<int()> &emulate) {
         subtitles_jp::load(f);   // (it says what it read, or why not)
     }
     text_voice::init();   // v0.10.27: the dub of unvoiced lines (PS2_DUB_TEXT)
-    if (text_voice::available()) text_voice::set_on(g_keys.ai_voices != 0);   // v0.10.28: Settings > Sound > AI voices (keys.ini ai_voices)
+    if (text_voice::available()) text_voice::set_on(g_keys.ai_voices != 0);   // v0.10.28: Settings > Sound > Extra voices (keys.ini extra_voices, ai_voices before v0.10.29)
 #ifdef _WIN32
     // The graphics start compiles the shaders: about 4 s with DXC on the test laptop (7 s without an answer from the window), 37 s with FXC
     // on a weak PC (Tekken 5's log). Windows marks a window "not responding" after 5 s, so it runs as the cache loading does

@@ -191,7 +191,7 @@ int g_since = 1000, g_period = 3;
 std::chrono::steady_clock::time_point g_mark_time{};   // v0.10.7: when the last step's mark came (the paced pictures' clock)
 double g_step_seconds = 3.0 / 59.94;                   // v0.10.7: the real time between two steps' marks, smoothed
 Pic g_show_cur, g_show_prev, g_show_prev2;
-float g_follow_lead = 0.0f;   // v0.10.11: follow's last lead (0 smooth .. 1 predict), for the log and the stats                            // v0.10.7: the steps of the game picture taken last (paced pictures)
+float g_follow_lead = 0.0f;   // v0.10.11: follow's last lead (0 smooth .. 1 predict), for the log and the stats
 std::chrono::steady_clock::time_point g_show_mark_time{};
 std::uint64_t g_generated = 0, g_marks = 0;
 std::atomic<bool> g_log_on{std::getenv("PS2_FRAME_GEN_LOG") != nullptr};   // Settings > Debug: each step and refresh in the log
@@ -7690,7 +7690,9 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
 // as a save state does, the scale-sized buffers are made again, and the memory goes back at the new scale (each texel's samples
 // from its first one), as when a state of another scale is loaded. Done by the GS thread between two pictures.
 // the programs again, with the current SCALE and SHARP (a moment, or a few seconds the first time on some drivers; the game waits)
+std::atomic<std::uint32_t> g_program_gen{0};   // (v0.10.29) every remake: programs made ahead for another inner resolution with older constants are dropped
 void remake_programs() {
+    ++g_program_gen;
     const auto compile_start = std::chrono::steady_clock::now();
     if (g_raster_mip_thread) {
         if (g_raster_mip_thread->joinable()) g_raster_mip_thread->join();
@@ -7753,19 +7755,93 @@ void apply_scale_request() {
         remake_programs();
         dec_reset();
     }
-    std::uint32_t want = g_scale_request.exchange(0);
-    if (want > g_max_scale) {
-        std::fprintf(stderr, "[gpu] inner resolution %ux is more than %s can hold: %ux instead\n", want, g_api_name, g_max_scale);
-        want = g_max_scale;
+    std::uint32_t asked = g_scale_request.exchange(0);
+    if (asked > g_max_scale) {
+        std::fprintf(stderr, "[gpu] inner resolution %ux is more than %s can hold: %ux instead\n", asked, g_api_name, g_max_scale);
+        asked = g_max_scale;
     }
-    if (want == 0 || want == g_scale || !g_vram) return;
+    // rawdanger-recomp (v0.10.29): the programs for the new inner resolution are made on a thread of their own while the game goes on at
+    // the old one (it stood still for the whole compile: 2.5 s on Direct3D 12, long enough for the sound to run dry); only the memory's
+    // move to the new size is done here, when they are ready. Asked again meanwhile: the last one asked wins.
+    struct Prep {
+        std::thread *thread = nullptr;
+        std::atomic<bool> done{false};
+        std::uint32_t scale = 0, gen = 0;
+        double ms = 0;
+        WGPUComputePipeline programs[kPipelines] = {};
+        WGPUComputePipeline mip = nullptr, strips = nullptr, strips_mip = nullptr;
+        void drop() {
+            for (WGPUComputePipeline &q : programs)
+                if (q) wgpuComputePipelineRelease(q), q = nullptr;
+            for (WGPUComputePipeline *q : {&mip, &strips, &strips_mip})
+                if (*q) wgpuComputePipelineRelease(*q), *q = nullptr;
+        }
+    };
+    static Prep prep;
+    static std::uint32_t target = 0;
+    if (asked) target = std::clamp<std::uint32_t>(asked, 1u, 8u);
+    if (!g_vram || !g_make_pipeline_at) return;
+    if (prep.thread) {
+        if (!prep.done.load(std::memory_order_acquire)) return;   // still making them: the game goes on
+        prep.thread->join();
+        delete prep.thread;
+        prep.thread = nullptr;
+        if (prep.scale != target || prep.gen != g_program_gen.load() || prep.scale == g_scale) {
+            prep.drop();   // another resolution was asked meanwhile, or the programs were made again (a Debug switch): start over below
+            if (target == g_scale) target = 0;
+        }
+    }
+    if (target == 0 || (target == g_scale && !prep.programs[0])) {
+        target = 0;
+        return;
+    }
+    if (!prep.programs[0]) {   // start making them
+        prep.done = false;
+        prep.scale = target;
+        prep.gen = g_program_gen.load();
+        const bool want_mip = true, want_strips = g_raster_strips != nullptr, want_strips_mip = g_raster_strips_mip != nullptr;
+        prep.thread = new std::thread([want_mip, want_strips, want_strips_mip] {
+            const auto t0 = std::chrono::steady_clock::now();
+            const int sc = static_cast<int>(prep.scale);
+            for (int i = 0; i < kPipelines; ++i) prep.programs[i] = g_make_pipeline_at(i, false, sc, false);
+            if (want_mip) prep.mip = g_make_pipeline_at(kRaster, true, sc, false);
+            if (want_strips) prep.strips = g_make_pipeline_at(kRaster, false, sc, true);
+            if (want_strips_mip) prep.strips_mip = g_make_pipeline_at(kRaster, true, sc, true);
+            prep.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            prep.done.store(true, std::memory_order_release);
+        });
+        std::fprintf(stderr, "[gpu] inner resolution %ux: making its programs while the game goes on\n", target);
+        return;
+    }
+    // the programs are ready: the memory moves to the new size now
+    const std::uint32_t want = prep.scale;
+    target = 0;
     std::vector<std::uint32_t> vram, clut;
     std::uint32_t old = 1;
     read_state(vram, old, clut);
     wait_idle();
-    if (!g_make_pipeline_at) return;
-    g_scale = std::clamp<std::uint32_t>(want, 1u, 8u);
-    remake_programs();
+    g_scale = want;
+    if (g_raster_mip_thread) {   // the start's mipmap program (still the old resolution) is not needed any more
+        if (g_raster_mip_thread->joinable()) g_raster_mip_thread->join();
+        delete g_raster_mip_thread;
+        g_raster_mip_thread = nullptr;
+    }
+    for (int i = 0; i < kPipelines; ++i)
+        if (prep.programs[i]) {
+            if (g_pipelines[i]) wgpuComputePipelineRelease(g_pipelines[i]);
+            g_pipelines[i] = prep.programs[i], prep.programs[i] = nullptr;
+        }
+    const auto install = [](WGPUComputePipeline &slot, WGPUComputePipeline &made) {
+        if (!made) return;
+        if (slot) wgpuComputePipelineRelease(slot);
+        slot = made, made = nullptr;
+    };
+    install(g_raster_mip, prep.mip);
+    g_raster_mip_ready.store(true, std::memory_order_release);
+    install(g_raster_strips, prep.strips);
+    install(g_raster_strips_mip, prep.strips_mip);
+    ++g_program_gen;
+    std::fprintf(stderr, "[gpu] programs for %ux made in %.0f ms (beside the game)\n", g_scale, prep.ms);
     g_copy_words = (1u << 20) * g_scale * g_scale;
     g_field_words = (1u << 19) * g_scale * g_scale;
     tiles::configure(static_cast<int>(g_scale), g_tile, g_strips, g_strip_ratio);   // (rawdanger-recomp v0.10.29: as at the start)

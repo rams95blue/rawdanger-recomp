@@ -315,11 +315,34 @@ std::string with_live_map(const std::string &file_text, const Config &c) {
     t = with_line(t, "livemapshow", std::string("live_map_show = ") + (c.live_map_show ? "moving" : "always"));
     return with_line(t, "livemapopacity", "live_map_opacity = " + std::to_string(c.live_map_opacity));
 }
+std::string with_hud(const std::string &file_text, int moving) { return with_line(file_text, "hud", std::string("hud = ") + (moving ? "moving" : "always")); }
 std::string with_overscan(const std::string &file_text, int preset) {
     static const char *const w[] = {"off", "3", "5", "7", "10"};
     return with_line(file_text, "overscan", std::string("overscan = ") + w[preset >= 0 && preset <= 4 ? preset : 0]);
 }
-std::string with_ai_voices(const std::string &file_text, int on) { return with_line(file_text, "aivoices", std::string("ai_voices = ") + (on ? "on" : "off")); }
+// v0.10.29: "Extra voices" (ai_voices before): an old ai_voices line becomes the extra_voices line, in its place
+std::string with_extra_voices(const std::string &file_text, int on) {
+    const std::string line = std::string("extra_voices = ") + (on ? "on" : "off");
+    std::string out, rest = file_text;
+    bool placed = false;
+    std::size_t pos = 0;
+    while (pos < rest.size()) {
+        const std::size_t end = rest.find('\n', pos);
+        std::string row = rest.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        const std::string t = trim(row);
+        const std::size_t eq = t.find('=');
+        const std::string name = eq != std::string::npos && !t.empty() && t[0] != '#' && t[0] != ';' ? squash(t.substr(0, eq)) : std::string();
+        const bool cr = !row.empty() && row.back() == '\r';
+        if (name == "aivoices" || name == "extravoices") {
+            if (placed) row.clear();   // a second one goes
+            else row = line + (cr ? "\r" : ""), placed = true;
+        }
+        if (!(row.empty() && (name == "aivoices" || name == "extravoices"))) out += row + (end == std::string::npos ? "" : "\n");
+        pos = end == std::string::npos ? rest.size() : end + 1;
+    }
+    if (!placed) out = with_line(out, "extravoices", line);
+    return out;
+}
 std::string with_window_size(const std::string &file_text, int w, int h) {
     return with_line(file_text, "windowsize", "window_size = " + std::to_string(w) + "x" + std::to_string(h));
 }
@@ -684,11 +707,11 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else config.overscan = i;
             continue;
         }
-        if (name == "aivoices") {   // (names are compared squashed: no "_")
+        if (name == "extravoices" || name == "aivoices") {   // (names are compared squashed: no "_"; ai_voices before v0.10.29)
             const std::string v = squash(value);
             if (v == "on" || v == "1") config.ai_voices = 1;
             else if (v == "off" || v == "0") config.ai_voices = 0;
-            else bad("ai_voices is on or off, ignored");
+            else bad("extra_voices is on or off, ignored");
             continue;
         }
         if (name == "reverb") {
@@ -771,6 +794,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             continue;
         }
         if (name == "keysversion") continue;   // v0.10.28 (with_new_defaults)
+        if (name == "hud") {   // v0.10.29: the dynamic HUD
+            const std::string v = squash(value);
+            if (v == "moving" || v == "dynamic") config.hud_show = 1;
+            else if (v == "always") config.hud_show = 0;
+            else bad("hud is moving or always, ignored");
+            continue;
+        }
         if (name == "livemapshow") {   // v0.10.28
             const std::string v = squash(value);
             if (v == "moving" || v == "dynamic") config.live_map_show = 1;

@@ -699,7 +699,7 @@ def cmd_wizard(a):
     unvoiced_en = len(os.listdir(os.path.join(HERE, "final_text", "en"))) if os.path.isdir(os.path.join(HERE, "final_text", "en")) else 0
     unvoiced_ja = len(os.listdir(os.path.join(HERE, "final_text", "ja"))) if os.path.isdir(os.path.join(HERE, "final_text", "ja")) else 0
     line("=" * 78)
-    line(" VOICE PACK WIZARD")
+    line(" EXTRA VOICES WIZARD")
     line("=" * 78)
     line(f" Silent English lines with takes: {len(names)}   picked: {len(picked)}")
     line(f" Unvoiced lines made (not ready yet): {unvoiced_en} English, {unvoiced_ja} Japanese")
@@ -801,7 +801,7 @@ def cmd_wizard(a):
     cmd_pack(a)
     zip_path = os.path.join(HERE, "dub_pack.zip")
     line()
-    line(" Publish it on GitHub, where the launcher's Voice pack button looks for it:")
+    line(" Publish it on GitHub, where the launcher's Extra voices button looks for it:")
     line("   the release with the tag  dub-pack , the file named  dub_pack.zip , as a pre-release")
     line("   (so the game's own release stays the latest). The page opens in your browser and the zip's folder")
     line("   next to it: drag dub_pack.zip into the page's attachments box, then Publish (or Update) release.")
@@ -822,7 +822,7 @@ def cmd_wizard(a):
         webbrowser.open(f"https://github.com/{REPO}/releases/new?tag=dub-pack&title=Voice%20pack%20(AI%20dub)&prerelease=1")
     if os.name == "nt":
         subprocess.Popen(["explorer", "/select,", zip_path])
-    line(" Done here. After publishing, the launcher's Voice pack button downloads it.")
+    line(" Done here. After publishing, the launcher's Extra voices button downloads it.")
 
 
 def cmd_status(a):

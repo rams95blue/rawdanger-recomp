@@ -27,15 +27,15 @@ namespace RawDangerLauncher
         // v0.10.25: the AI dub's picked lines (dub\final\*.wav next to RawDangerPC.exe, dub\README.md) are in the disc: a disc made
         // with other ones (or none) is made again. The stamp is "count total-bytes", as tools\rd_hybrid.py --dub writes it.
         public static string DubFolder() { return Path.Combine(Path.Combine(Settings.ExeDir, "dub"), "final"); }
-        // v0.10.28: the game's Settings > Sound > AI voices (keys.ini ai_voices, on unless "off"): off leaves the silent lines out of the
-        // next build, as when there is no voice pack
+        // v0.10.28: the game's Settings > Sound > Extra voices (keys.ini extra_voices, ai_voices before v0.10.29; on unless "off"): off leaves
+        // the silent lines out of the next build, as when there are no Extra voices
         public static bool AiVoices(Settings s)
         {
             try
             {
                 string keys = Path.Combine(Games.Folder(s, Name), "keys.ini");
                 if (!File.Exists(keys)) return true;
-                Match m = Regex.Match(File.ReadAllText(keys, Encoding.UTF8), @"(?m)^\s*ai_voices\s*=\s*(\S+)");
+                Match m = Regex.Match(File.ReadAllText(keys, Encoding.UTF8), @"(?m)^\s*(?:extra_voices|ai_voices)\s*=\s*(\S+)");
                 return !(m.Success && (m.Groups[1].Value.ToLowerInvariant() == "off" || m.Groups[1].Value == "0"));
             }
             catch (Exception) { return true; }

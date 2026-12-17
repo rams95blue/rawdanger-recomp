@@ -3387,7 +3387,7 @@ std::atomic<bool> g_soft_log{std::getenv("PS2_SOFT_LOG") != nullptr};   // (Sett
 std::uint32_t g_soft_nearest = 0;   // the character nearest the player (Settings > Debug: show / mark it)
 std::atomic<std::uint64_t> g_soft_nearest_sig{0};   // its model's signature (read by the window's thread)
 std::mutex g_soft_lock;             // (the list is changed from the window's thread)
-std::vector<std::uint64_t> g_soft_marked_now;   // signatures to add or take away at the next step   // (the test offset held, for still pictures)
+std::vector<std::uint64_t> g_soft_marked_now;   // signatures to add or take away at the next step
 std::vector<std::uint64_t> g_soft_listed;   // soft_models.txt: model signatures that get a bust without the measured lobes
 constexpr std::uint32_t kSoftWindow = 0x0A000000u, kSoftWindowSize = 32u << 20;
 std::unique_ptr<std::uint8_t[]> g_soft_window;

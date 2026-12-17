@@ -186,7 +186,7 @@ namespace RawDangerLauncher
         public string CastPictures = "";   // another folder with the cast pictures and music; empty = the art folder
         public string Unofficial = "0";    // also RetroAchievements' unofficial (experimental) achievements, 1 / 0
         public string MusicOn = "1";       // launcher music (a music file in the art folder), 1 on / 0 off
-        public string VoicePack = "1";  // v0.10.28: 1 the voice pack is fetched quietly when the Enhanced Edition is built, 0 never
+        public string ExtraVoices = "1";  // v0.10.28: 1 Extra voices are fetched quietly when the Enhanced Edition is built, 0 never (VoicePack before v0.10.29)
         public string MusicVolume = "0.25";  // launcher music volume, 0 ... 1
         public string BuildGentle = "1";   // builds leave the PC usable: fewer compiler jobs, below-normal priority (0 = all cores)
         public string BuildJobs = "";      // a fixed number of compiler jobs (empty = worked out from the cores and memory)
@@ -220,7 +220,7 @@ namespace RawDangerLauncher
                     else if (key == "Language") s.Language = value;
                     else if (key == "CastPictures") s.CastPictures = value;
                     else if (key == "Music") s.MusicOn = value;
-                    else if (key == "VoicePack") s.VoicePack = value;
+                    else if (key == "ExtraVoices" || key == "VoicePack") s.ExtraVoices = value;
                     else if (key == "MusicVolume") s.MusicVolume = value;
                     else if (key == "Window") s.Window = value;
                     else if (key == "EngineCheck2") s.EngineCheck = value;   // (v0.7.4: a new name, so the old "on" of earlier versions is not kept)
@@ -330,7 +330,7 @@ namespace RawDangerLauncher
             sb.AppendLine("Language=" + Language);
             sb.AppendLine("CastPictures=" + CastPictures);
             sb.AppendLine("Music=" + MusicOn);
-            sb.AppendLine("VoicePack=" + VoicePack);
+            sb.AppendLine("ExtraVoices=" + ExtraVoices);
             sb.AppendLine("MusicVolume=" + MusicVolume);
             sb.AppendLine("Window=" + Window);
             sb.AppendLine("EngineCheck2=" + EngineCheck);
@@ -618,6 +618,13 @@ namespace RawDangerLauncher
             // the game's colour filter (its brightness tint and depth haze, about 2,800 small draws a frame) done by the engine in one
             // pass with the same result to the last bit (engine patch 0023, docs/GRAPHICS.md): only used while that filter is on
             psi.EnvironmentVariables["PS2_GAME_FILTER_PASS"] = "1";
+            // v0.10.29: the dynamic HUD (docs/UI.md, "The HUD"): the game's HUD textures (the clothes' state, the compass) lie at blocks
+            // 0x3700 to 0x37FF; the engine fades their draws in the bottom corners while the hero stands still (keys.ini hud)
+            psi.EnvironmentVariables["PS2_HUD_TEX"] = "3700-3800";
+            // the game's font sheet (0x370F) is in that range too: its letters belong to the HUD only with the HUD's palette (0x371F)
+            psi.EnvironmentVariables["PS2_HUD_FONT"] = "370F:371F";
+            // the game's font sheet and its palette, kept as uploaded: the live map writes the floor's name with the game's own letters
+            psi.EnvironmentVariables["PS2_KEEP_UPLOADS"] = "370F,390F";
             string set = AchievementSet.For(name);
             if (set != "") { psi.EnvironmentVariables["PS2_ACHIEVEMENTS"] = set; psi.EnvironmentVariables["PS2_ACHIEVEMENTS_UNLOCKS"] = AchievementSet.Unlocks(s, name); psi.EnvironmentVariables["PS2_ACHIEVEMENTS_UNOFFICIAL"] = s.Unofficial == "1" ? "1" : "0"; psi.EnvironmentVariables["PS2_ACHIEVEMENTS_ICONS"] = AchievementSet.Icons(s, name); }
             if (System.IO.File.Exists(options)) psi.EnvironmentVariables["PS2_RECOMP_OPTIONS"] = options;
@@ -668,7 +675,7 @@ namespace RawDangerLauncher
                     psi.EnvironmentVariables["PS2_MOUSE_LOOK_PITCH"] = "0x5FDB88,0.00358,59,-9,12";   // v0.8.6: -9 (about 55 degrees up, with [Free camera tilt]) to 12 (about 65 down); the game: -3.6 to 1.2
                     psi.EnvironmentVariables["PS2_MOUSE_LOOK_WHEN"] = "0x48F488=21";
                     psi.EnvironmentVariables["PS2_DEBUG_HERO"] = "5EAC80,48F3E4,EB,368,36C,370,374";   // v0.9.2: Settings > Game > Heal and warm / Keep healthy and warm: the characters' table, the player's number, 235 of them, health and body temperature (value, most)
-                    // (v0.10.28: whenever a voice pack is there, so Settings > Sound shows its AI voices switch)
+                    // (v0.10.28: whenever Extra voices are there, so Settings > Sound shows their switch)
                     if (DubPack.Installed() != "") { try { Directory.CreateDirectory(DubPack.TextFolder); } catch (Exception) { } }
                     if (Directory.Exists(DubPack.TextFolder)) psi.EnvironmentVariables["PS2_DUB_TEXT"] = DubPack.TextFolder;   // v0.10.27: the dub of unvoiced lines (host/text_voice.cpp)
                     psi.EnvironmentVariables["PS2_SOFT_NAMES"] = "406628,14";   // v0.10.27: the game's table of character names (label, surname, first name, flags, number = the character's + 1): who is a woman, who is a minor (soft regions, docs/CHARACTERS.md)

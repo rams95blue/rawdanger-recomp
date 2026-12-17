@@ -111,9 +111,9 @@ namespace RawDangerLauncher
             Controls.Add(lang);
             lang.BringToFront();
 
-            // the AI dub's voice pack (DubPack.cs; not ready yet: no pack is published), in the header so every page shows it
+            // Extra voices, the AI dub's pack (DubPack.cs; not ready yet: none is published), in the header so every page shows it
             Button voices = new Button();
-            voices.Text = Lang.L("Voice pack", "ボイスパック");
+            voices.Text = Lang.L("Extra voices", "追加ボイス");
             voices.Size = new Size(110, 30);
             voices.Location = new Point(1180 - 96 - 116 - 118, 46 - 6);
             Style(voices, false);
@@ -121,11 +121,11 @@ namespace RawDangerLauncher
             voices.Click += delegate
             {
                 string have = DubPack.Installed();
-                if (MessageBox.Show(this, Lang.L("AI dub voice pack (not ready yet: no pack is published, the button says so).\n\n", "AI 吹き替えボイスパック（準備中：まだ公開されていません）。\n\n")
+                if (MessageBox.Show(this, Lang.L("Extra voices, made with an AI dub (not ready yet: none is published, the button says so).\n\n", "追加ボイス：AI 吹き替え（準備中：まだ公開されていません）。\n\n")
                     + (have == "" ? "" : Lang.L("Now in dub\\: ", "dub\\ の現在の内容: ") + have + "\n\n")
-                    + Lang.L("Download the voice pack from GitHub? It voices the lines that have none, in English and Japanese, and fills the silent English lines.",
-                             "GitHub からボイスパックをダウンロードしますか？音声のない台詞（英語・日本語）と無音だった英語の台詞に声が付きます。"),
-                    Lang.L("Voice pack", "ボイスパック"), MessageBoxButtons.YesNo) == DialogResult.Yes)
+                    + Lang.L("Download Extra voices from GitHub? They voice the lines that have none, in English and Japanese, and fill the silent English lines.",
+                             "GitHub から追加ボイスをダウンロードしますか？音声のない台詞（英語・日本語）と無音だった英語の台詞に声が付きます。"),
+                    Lang.L("Extra voices", "追加ボイス"), MessageBoxButtons.YesNo) == DialogResult.Yes)
                     DubPack.Download(this);
             };
             Controls.Add(voices);
@@ -1256,10 +1256,10 @@ namespace RawDangerLauncher
             if (settings.PnrDir == "") { MessageBox.Show(Lang.L("The engine folder (engine\\ps2-native-recomp) is missing next to this program.", "エンジンフォルダ（engine\\ps2-native-recomp）がこのプログラムの隣にありません。"), Program.AppName); return; }
             list.RemoveAll(delegate(DiscInfo d) { return d == null || d.Error != ""; });
             if (list.Count == 0) return;
-            // v0.10.28: building the Enhanced Edition gets the voice pack from GitHub without asking (new or changed only); none published,
-            // no network or a failed download: the build goes on without a word (DubPack.Quiet). The game's Settings > Sound > AI voices
-            // turns it on or off; launcher.ini VoicePack=0 never fetches it.
-            if (!faster && list.Exists(Enhanced.Is) && settings.VoicePack != "0") DubPack.Quiet(this);
+            // v0.10.28: building the Enhanced Edition gets Extra voices from GitHub without asking (new or changed only); none published,
+            // no network or a failed download: the build goes on without a word (DubPack.Quiet). The game's Settings > Sound > Extra voices
+            // turns it on or off; launcher.ini ExtraVoices=0 never fetches them.
+            if (!faster && list.Exists(Enhanced.Is) && settings.ExtraVoices != "0") DubPack.Quiet(this);
             int gathered = BuildTools.Gather(settings);   // build tools saved elsewhere on this PC: no download for those
             if (gathered > 0) Program.Trace("build tools: copied " + gathered + " saved file(s) into the engine's downloads");
             finished.Clear();

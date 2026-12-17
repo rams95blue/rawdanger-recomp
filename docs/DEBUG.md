@@ -151,6 +151,21 @@ docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and 
 - Also from the merge: the Display page's F11 label was on Widescreen (the pages' labels are now checked against their rows when
   building), the overscan crop is kept in keys.ini (`overscan = off, 3, 5, 7, 10`), and the overclock's budget is capped again.
 
+- **Settings > Debug > Dynamic HUD** (keys.ini `hud`, also Settings > Options "HUD shows"): the game's HUD fades while the hero
+  stands still, dry and warm; the row shows how visible it is now. How it finds the HUD: docs/UI.md, "The HUD".
+- **`PS2_KEEP_UPLOADS=BLOCK,BLOCK`** (hex): the uploads into those blocks are kept as they pass, for the window (`ps2::kept_upload`):
+  how the live map writes the floor's name in the game's own font (docs/UI.md, "The game's font"). `PS2_HUD_TEX=LO-HI` and
+  `PS2_HUD_FONT=SHEET:CLUT` tell the dynamic HUD which draws are the HUD (docs/UI.md, "The HUD").
+- **A new inner resolution no longer stops the game while its programs are made**: they are made on a thread of their own and the
+  picture switches when they are ready (the log: `making its programs while the game goes on`, then `programs for Nx made in ...
+  (beside the game)`). Before, the game and its sound stood still for the whole compile (2.5 s on Direct3D 12).
+- The live map reads the disc's pictures more carefully (a picture's bytes must hold its size; offsets added in 64 bits) and leaves
+  out a sprite whose numbers from the game's memory are not finite.
+- **"Voice pack" is now "Extra voices"** everywhere it is shown: the launcher's header button and its messages, Settings > Sound,
+  the dub kit (dub\README.md, PACK_WIZARD). keys.ini `extra_voices = on | off` (an old `ai_voices` line is read, and becomes
+  `extra_voices` at the next change); launcher.ini `ExtraVoices` (an old `VoicePack` is read). The GitHub release keeps its
+  name (`dub-pack`, `dub_pack.zip`). The Japanese voice swap (`rd.py voicepack`) is another thing and keeps its name.
+
 ## v0.10.28 (in progress): the engine on upstream's latest, profiling one thread, AI voices switch
 
 - **The engine is merged with upstream** (exoteric33/ps2-native-recomp `be84718`, 2026-12-13: 303 changes since our base
@@ -190,7 +205,7 @@ docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and 
   (`ps2::vu::run_fast`, 58 % of the thread) until live translation has compiled them, which a window always does and a
   headless run only with `PS2_VU_LIVE`. What the merge may gain on a real graphics card (strip lists, upload squares, skipped
   pictures) a software Vulkan cannot show (the F9 recording, Settings > Debug > Stats).
-- **Settings > Sound > AI voices** (when a voice pack is in `dub\`; keys.ini `ai_voices = on | off`): the lines the voice pack
+- **Settings > Sound > AI voices** (v0.10.29: renamed **Extra voices**, keys.ini `extra_voices`, the old line still read) (when a voice pack is in `dub\`; keys.ini `ai_voices = on | off`): the lines the voice pack
   gives a voice to. Off stops the voiceless lines at once; the silent English lines are part of the built disc, so the launcher
   leaves them out (or puts them back) at the next Enhanced Edition build, which reads this setting.
 

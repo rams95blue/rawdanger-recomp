@@ -8,6 +8,37 @@ Addresses are for the US release (SLUS-21501). gp = 0x493E70. They are also in `
 - The frame's 2D tail: 0x32EB20, 0x330760, 0x185C40, 0x2C76A0, 0x182370 (the pause box), 0x321690.
 - The scene number is at 0x48F488. Examples: 16 is SETTING (the Options screen), 27 is MAP, 37 is COMPASS.
 
+## The HUD (v0.10.29)
+
+- Found from the GS draws of a gameplay frame (Settings > Debug's logs, the relief center, widescreen): after the game's last
+  full-screen pass (its copy strips of frame 0x1180 into the shown buffer), the HUD is drawn into the 640-wide picture
+  (FRAME 0x8C, block 0x1180):
+  - **the clothes' state**, bottom left (about x 26 to 67, y 397 to 437): sprites from 4-bit textures at blocks 0x370F and 0x3720
+    and an 8-bit one at 0x3729, at the front of the depth range (z 0xFFFFFE00), blended (ALPHA 0x44);
+  - **the compass**, bottom right (about x 517 to 622, y 397 to 435): a small 3D model, triangles textured from block 0x37AD
+    (8-bit) and untextured ones (the red needle), with depth.
+- Everything the HUD reads lies at blocks 0x3700 to 0x37FF; the font sheet (0x3592) and the message windows elsewhere. So a
+  draw into the 640-wide picture, textured from that range and lying in a bottom corner, is the HUD.
+- **Dynamic HUD** (keys.ini `hud = moving | always`, Settings > Options "HUD shows", Settings > Debug): the engine scales the
+  alpha of those draws (gs.cpp `hudfade`, `PS2_HUD_TEX=3700-3800`, set by the launcher); the window decides how visible
+  (window.cpp `dynhud`): shown while the hero moves (more than 2 units) or turns, while his clothes are wet (the worn clothes'
+  wetness) or his body temperature (+0x370) is below its most (+0x374), and for four seconds after; then it fades out over
+  about a second, and stays out while a message window is up (0x629740 + 0x18). The log says each change (`[hud] shown: ...`,
+  `[hud] fades: ...`).
+
+## The game's font (v0.10.29)
+
+- Not a file of its own on the disc: the game uploads its text font into graphics memory as it needs it, during play too (seen
+  with `PS2_KEEP_UPLOADS`): a **4-bit sheet at block 0x370F**, buffer width 8 (512 texels), 384 x 384 used: **16 x 16 cells of
+  24 pixels in ASCII order** (the map screen's "D" is cell 4,4 = 0x44). Its colours: 16 entries at **block 0x390F** (an 8 x 2
+  upload, 32-bit, alpha 0x80 = full). The map screen writes its floor title with it, each letter drawn about 20 x 22 on the
+  448-line screen and placed by its own width (proportional). The HUD's "Dry" uses the same sheet with its own colours
+  (0x371F). Block 0x370F holds other pictures in turn (a 72 x 56 HUD picture, buffer width 2), so a copy is kept per buffer width.
+- The engine keeps the uploads into the blocks `PS2_KEEP_UPLOADS` names (hex list; the launcher: `370F,390F`) as they pass
+  (gs.cpp `keep`, `ps2::kept_upload`), since the GPU renderer has no CPU copy of graphics memory. The live map's title is written
+  with them (window.cpp `livemap::game_font`: each letter as wide as its ink, two pixels between), once the game has uploaded the
+  sheet; until then with the window's own font.
+
 ## Message windows (the talk and notice boxes)
 
 The window list starts at 0x629720. The main window is at 0x629740.
@@ -154,8 +185,8 @@ M*_*.BIN and AREA*.BIN are loaded by the level code.
   (13101), the title bar (13301) and the compass (13306, in the sheet's top left corner, turning with the drawing) are the map
   screen's too. The page is made again when the flags change (a new mark). It shows while the hero moves, turns, changes floor
   or a mark appears, then fades after four seconds (keys.ini `live_map_show = moving`; `always` keeps it), and hides under a
-  message window. Known gaps: the floor's name is in the PC font (the game's is a VRAM font, not found on the disc yet), and
-  it is drawn by the window over the game's picture, not in the game's own pass.
+  message window. The floor's name is written in the game's own font (v0.10.29, "The game's font" below). Known gap: it is drawn by the
+  window over the game's picture, not in the game's own pass.
 
 ## Map screen: what opens it
 

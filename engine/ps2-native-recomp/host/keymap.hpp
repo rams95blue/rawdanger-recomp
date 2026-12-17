@@ -60,15 +60,16 @@ struct Config {
     int menu_skin = -1;        // rawdanger-recomp: the F1 menu's look: 0 hazard (yellow on black), 1 Japanese (blue on white, the
                                // launcher's Japanese skin); -1 = from the game's language (PS2_LANGUAGE / PS2_MENU_SKIN)
     int reverb = 1;            // rawdanger-recomp: the sound chip's reverb (0 off)
-    int ai_voices = 1;
+    int ai_voices = 1;         // rawdanger-recomp v0.10.28: Extra voices on (keys.ini extra_voices, ai_voices before v0.10.29; the launcher reads it at a build)
     int overscan = 0;          // rawdanger-recomp v0.10.29: upstream's overscan crop (keys.ini overscan: off, 3, 5, 7 or 10 per cent)
     int record_ask = 1;        // rawdanger-recomp v0.10.28: F9 asks what is tested before it records (keys.ini record_note)
-    int record_pictures = 1;   // rawdanger-recomp v0.10.28: F9 recordings keep the pictures (keys.ini record_pictures; off: a few MB)         // rawdanger-recomp v0.10.28: the voice pack's AI voices (keys.ini ai_voices; the launcher reads it at a build)
+    int record_pictures = 1;   // rawdanger-recomp v0.10.28: F9 recordings keep the pictures (keys.ini record_pictures; off: a few MB)
     int texture_packs = 1;     // rawdanger-recomp v0.10.28: the texture packs in textures\ (keys.ini texture_packs)
     // rawdanger-recomp v0.10.28: the live map in a corner while playing (keys.ini live_map = off / small / medium / large,
     // live_map_zoom = 1 to 3 (1 the map screen's own scale, 2 three quarters, 3 half), live_map_corner = top right / top left / bottom right / bottom left, live_map_opacity = 40 to 100)
     int live_map = 2, live_map_zoom = 1, live_map_corner = 0, live_map_opacity = 100;
     int live_map_turn = 1;   // keys.ini live_map_turn = player (the drawing turns, where he faces is up) / north
+    int hud_show = 1;        // v0.10.29: keys.ini hud = moving (the game's HUD fades while the hero stands still and nothing needs it) / always
     int live_map_show = 1;   // keys.ini live_map_show = moving (shown while he moves, turns or reaches a floor, then fades) / always
     int key_prompts = 1;       // rawdanger-recomp: the game's texts show the keys instead of the PlayStation symbols (0: the symbols)
     int black_bars = 100;      // rawdanger-recomp: the cutscenes' black bars, opacity in % (0: left out, the picture fills the screen)
@@ -89,7 +90,7 @@ struct Config {
     int frame_generation = 0;  // rawdanger-recomp (v0.10.5): 0 off, 1 smooth (the camera between the last two game steps), 2 predict (carried on),
                                // 3 follow (v0.10.11: predict while the move is steady, smooth where it changes)
     int graphics_api = 0;      // rawdanger-recomp (v0.10.4): 0 auto (Direct3D 12 on Windows, Vulkan when the resolution needs it), 1 Vulkan, 2 Direct3D 12; at the next start
-    int smaa = 0;              // rawdanger-recomp: SMAA 1x on the console picture (anti-aliasing), 0 off, 1 on   // rawdanger-recomp: the volume of everything the game plays, 0 to 100 (%)
+    int smaa = 0;              // rawdanger-recomp: SMAA 1x on the console picture (anti-aliasing), 0 off, 1 on
 };
 
 // The picture looks the F2 key goes through. The number is also the video option bits (ps2/video.hpp): bit 0 smooth edges, bit 1 soft, bit 2 sharp (look 4: cubic enlargement + light sharpening; look 5 = sharp + smooth edges).
@@ -120,7 +121,8 @@ std::string with_master_volume(const std::string &file_text, int percent);
 std::string with_integer_scale(const std::string &file_text, int on);
 std::string with_menu_skin(const std::string &file_text, int skin);
 std::string with_reverb(const std::string &file_text, int on);
-std::string with_ai_voices(const std::string &file_text, int on);
+std::string with_extra_voices(const std::string &file_text, int on);
+std::string with_hud(const std::string &file_text, int moving);   // v0.10.29: the 'hud' line (moving / always)   // v0.10.29 (ai_voices before)
 std::string with_overscan(const std::string &file_text, int preset);  // the 'overscan' line (off, 3, 5, 7, 10)
 std::string with_record_ask(const std::string &file_text, int on);
 std::string with_record_pictures(const std::string &file_text, int on);
@@ -136,7 +138,7 @@ std::string pad_source_name(int source, bool playstation);            // "A" / "
 std::string pad_text(const Config &config, int action, bool playstation);  // the sources working this button: "A", "LB, Paddle 1", "" for none
 bool assign_pad(Config &config, int action, int source, bool playstation, std::string &message);  // false: nothing changed (message says why)
 bool restore_default_pad(Config &config);                             // true when something changed
-std::string with_controller(const std::string &file_text, const Config &config);  // the 'controller' line (removed when default)   // v0.10.28: the old default roll line (Left Ctrl, Mouse X1) made "none"   // the 'ai_voices' line (on / off)
+std::string with_controller(const std::string &file_text, const Config &config);  // the 'controller' line (removed when default)
 std::string with_key_prompts(const std::string &file_text, int on);
 std::string with_black_bars(const std::string &file_text, int percent);
 std::string with_sharpen(const std::string &file_text, int level);
@@ -145,7 +147,7 @@ std::string with_camera_orbit(const std::string &file_text, int on);
 std::string with_anim_layers(const std::string &file_text, int on);    // the 'anim_layers' line
 std::string with_wet_look(const std::string &file_text, int on);    // the 'wet_look' line
 std::string with_head_follow(const std::string &file_text, int on);
-std::string with_subtitles(const std::string &file_text, int japanese);   // the 'subtitles' line (english / japanese)    // the 'head_follow' line
+std::string with_subtitles(const std::string &file_text, int japanese);   // the 'subtitles' line (english / japanese)
 std::string with_free_camera(const std::string &file_text, int on);    // the 'free_camera' line  // the 'camera_orbit' line
 std::string with_mouse_speed(const std::string &file_text, double speed);
 std::string with_mouse_invert(const std::string &file_text, int invert);

@@ -427,8 +427,8 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::black_bars: return "Cutscene black bars:  < " + (v.black_bars <= 0 ? std::string("removed") : std::to_string(v.black_bars) + " % opaque") + " >";
     case Command::reverb: return std::string("Reverb (rooms, tunnels):  < ") + (v.reverb ? "on" : "off") + " >";
     case Command::ai_voices:
-        if (v.ai_voices < 0) return "AI voices: no voice pack (the launcher gets it when it builds the Enhanced Edition)";
-        return std::string("AI voices (lines the game leaves silent):  < ") + (v.ai_voices ? "on" : "off") + " >";
+        if (v.ai_voices < 0) return "Extra voices: not installed (the launcher gets them when it builds the Enhanced Edition)";
+        return std::string("Extra voices (lines the game leaves silent):  < ") + (v.ai_voices ? "on" : "off") + " >";
     case Command::subtitles:
         if (v.subtitles < 0) return "Subtitles: English (the Japanese ones are made with the Enhanced Edition)";
         return std::string("Subtitles:  < ") + (v.subtitles ? "Japanese" : "English") + " >";
@@ -1235,7 +1235,7 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
     }
     // the floor's name on the map screen's title bar (13301), at the top
     if (!m.title.empty()) {
-        const int tw = shown_text_width(s, m.title);
+        const int tw = m.title_art && m.title_art->h > 0 ? static_cast<int>(m.title_art->w * (bar_h * 0.92f / m.title_art->h)) : shown_text_width(s, m.title);
         const int bw = std::min(pw, tw + 24 * s);
         if (m.bar && m.bar->w > 0) {
             for (int j = 0; j < bar_h; ++j)
@@ -1249,7 +1249,26 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
         } else {
             cv.fill(pw - bw, 0, bw, bar_h, rgba(16, 64, 89, std::max(180, alpha)));
         }
-        cv.text(pw - tw - 8 * s, (bar_h - 9 * s) / 2, s, m.title, rgba(230, 236, 240, alpha));
+        if (m.title_art && m.title_art->w > 0) {
+            // v0.10.29: in the game's own font, as the map screen writes it (its letters 20 of 24 pixels on a 448-line screen)
+            const float sc = bar_h * 0.92f / m.title_art->h;
+            const int tw2 = static_cast<int>(m.title_art->w * sc);
+            for (int j = 0; j < bar_h; ++j)
+                for (int i = 0; i < tw2 && pw - tw2 - 6 * s + i >= 0; ++i) {
+                    const int u = std::min(m.title_art->w - 1, static_cast<int>((i + 0.5f) / sc)), v = std::min(m.title_art->h - 1, static_cast<int>((j + 0.5f - bar_h * 0.04f) / sc));
+                    if (v < 0) continue;
+                    const std::uint32_t src = m.title_art->px[static_cast<std::size_t>(v) * m.title_art->w + u];
+                    const int a = static_cast<int>((src >> 24) * alpha / 255);
+                    if (a <= 0) continue;
+                    std::uint32_t &d = out.rgba[static_cast<std::size_t>(j) * pw + (pw - tw2 - 6 * s + i)];
+                    const float fa = a / 255.0f, da = (d >> 24) / 255.0f, oa = fa + da * (1 - fa);
+                    int o[3];
+                    for (int q = 0; q < 3; ++q) o[q] = static_cast<int>((((src >> (8 * q)) & 0xFF) * fa + ((d >> (8 * q)) & 0xFF) * da * (1 - fa)) / std::max(oa, 1e-4f));
+                    d = rgba(o[0], o[1], o[2], static_cast<int>(oa * 255));
+                }
+        } else {
+            cv.text(pw - tw - 8 * s, (bar_h - 9 * s) / 2, s, m.title, rgba(230, 236, 240, alpha));
+        }
     }
     const int fade = std::clamp(m.opacity, 0, 100);
     if (fade < 100)

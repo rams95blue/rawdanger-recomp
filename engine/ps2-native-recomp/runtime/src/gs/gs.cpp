@@ -26,6 +26,7 @@
 #include <stdexcept>
 #include <string>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <cstdio>
 #include <cstdlib>
@@ -394,10 +395,78 @@ void transfer_pixel(std::uint32_t value) {
 std::uint8_t g_carry[4];
 std::size_t g_carried = 0;
 
+// rawdanger-recomp (v0.10.29, docs/UI.md "The game's font"): uploads kept for the window. The GPU renderer keeps no CPU copy of the
+// graphics memory, so the host could not read the game's own pictures there; the uploads into the blocks PS2_KEEP_UPLOADS names (hex,
+// "370F,390F,371F": Raw Danger's font sheet and the palettes it is written with) are copied here as they pass, in raster order, onto a
+// canvas per block (index or colour per pixel), for ps2::kept_upload.
+namespace keep {
+struct Canvas { std::uint32_t psm = 0, width = 0, height = 0; std::vector<std::uint32_t> px; std::uint64_t serial = 0; };
+std::mutex g_mutex;
+std::map<std::uint64_t, Canvas> g_canvas;   // by block and buffer width (bp << 8 | bw): a block can hold pictures of several widths in turn
+std::uint64_t g_key = 0;
+std::vector<std::uint32_t> g_blocks = [] {
+    std::vector<std::uint32_t> v;
+    if (const char *e = std::getenv("PS2_KEEP_UPLOADS"))
+        for (const char *p = e; *p;) {
+            char *end = nullptr;
+            const unsigned long b = std::strtoul(p, &end, 16);
+            if (end == p) break;
+            v.push_back(static_cast<std::uint32_t>(b));
+            p = *end == ',' ? end + 1 : end;
+        }
+    return v;
+}();
+bool g_active = false;
+std::uint32_t g_bp = 0, g_x = 0, g_y = 0, g_sx = 0, g_sy = 0, g_w = 0, g_h = 0, g_bits = 0;
+std::uint64_t g_serial = 0;
+void begin(const State &s) {
+    g_active = false;
+    if (g_blocks.empty()) return;
+    const std::uint64_t buf = s.bitbltbuf;
+    const std::uint32_t dbp = static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu;
+    if (std::find(g_blocks.begin(), g_blocks.end(), dbp) == g_blocks.end()) return;
+    const std::uint32_t psm = static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, bits = bits_per_pixel(psm);
+    if (bits != 4 && bits != 8 && bits != 32) return;
+    g_bp = dbp, g_bits = bits, g_x = g_y = 0;
+    g_sx = static_cast<std::uint32_t>(s.trxpos >> 32) & 0x7FFu, g_sy = static_cast<std::uint32_t>(s.trxpos >> 48) & 0x7FFu;
+    g_w = static_cast<std::uint32_t>(s.trxreg) & 0xFFFu, g_h = static_cast<std::uint32_t>(s.trxreg >> 32) & 0xFFFu;
+    if (!g_w || !g_h || g_sx + g_w > 2048 || g_sy + g_h > 2048) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_key = static_cast<std::uint64_t>(dbp) << 8 | ((buf >> 48) & 0x3Fu);
+    Canvas &c = g_canvas[g_key];
+    const std::uint32_t width = std::max<std::uint32_t>(64u * std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu), g_sx + g_w);
+    const std::uint32_t height = std::max(c.height, g_sy + g_h);
+    if (c.psm != psm || c.width != width || c.height != height) {
+        std::vector<std::uint32_t> grown(static_cast<std::size_t>(width) * height, 0u);
+        if (c.psm == psm)
+            for (std::uint32_t y = 0; y < std::min(c.height, height); ++y)
+                for (std::uint32_t x = 0; x < std::min(c.width, width); ++x) grown[static_cast<std::size_t>(y) * width + x] = c.px[static_cast<std::size_t>(y) * c.width + x];
+        c.px = std::move(grown), c.psm = psm, c.width = width, c.height = height;
+    }
+    g_active = true;
+}
+void data(const std::uint8_t *bytes, std::size_t n) {
+    if (!g_active) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Canvas &c = g_canvas[g_key];
+    for (std::size_t bit = 0; bit + g_bits <= n * 8 && g_active; bit += g_bits) {
+        std::uint32_t v = 0;
+        if (g_bits == 4) v = (bytes[bit / 8] >> (bit & 4)) & 15u;
+        else std::memcpy(&v, bytes + bit / 8, g_bits / 8);
+        c.px[static_cast<std::size_t>(g_sy + g_y) * c.width + g_sx + g_x] = v;
+        if (++g_x >= g_w) {
+            g_x = 0;
+            if (++g_y >= g_h) g_active = false, c.serial = ++g_serial;
+        }
+    }
+}
+}
+
 void feed_image(const std::uint8_t *data, std::size_t bytes) {
 #ifdef PS2_GPU
     if (gpu_on() && (g_state.trxdir & 3u) == 0) gpu::image_data(data, bytes);
 #endif
+    if (keep::g_active) [[unlikely]] keep::data(data, bytes);
     if (!cpu_raster()) return;
     if (!g_transfer.active || (g_state.trxdir & 3u) != 0) return;
     const std::uint32_t psm = static_cast<std::uint32_t>(g_state.bitbltbuf >> 56) & 0x3Fu;
@@ -885,6 +954,58 @@ std::atomic<int> g_bar_opacity{[] { const char *v = std::getenv("PS2_BAR_OPACITY
 std::atomic<bool> g_watch_bars{false};
 std::atomic<std::int64_t> g_bars_ms{0};
 std::int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+// rawdanger-recomp (v0.10.29, docs/UI.md "The HUD"): the dynamic HUD. Raw Danger draws its HUD after the last full-screen pass of a
+// picture, into the 640-wide picture: the clothes' state ("Dry", the drops, the temperature arrow) as sprites in the bottom left, and the
+// compass as a small 3D model in the bottom right, all from textures at blocks 0x3700 to 0x37FF (PS2_HUD_TEX=LO-HI, hex; the font sheet
+// and the message windows lie elsewhere). The host says how visible it is (set_hud_fade, 0 to 128): those draws get their alpha scaled
+// (the blended ones) or are left out below half (the others).
+namespace hudfade {
+std::atomic<int> g_alpha{128};
+std::uint32_t g_lo = 0, g_hi = 0;
+std::uint32_t g_font = 0, g_font_clut = 0;   // the game's font sheet in that range: only with this palette is it the HUD's ("Dry")
+bool g_read = false;
+bool active() {
+    if (!g_read) {
+        g_read = true;
+        if (const char *v = std::getenv("PS2_HUD_TEX")) {
+            char *end = nullptr;
+            g_lo = static_cast<std::uint32_t>(std::strtoul(v, &end, 16));
+            if (end && *end == '-') g_hi = static_cast<std::uint32_t>(std::strtoul(end + 1, nullptr, 16));
+        }
+        // PS2_HUD_FONT=SHEET:CLUT (hex): the font sheet the game also writes its texts with (the map screen's title, prompts, the
+        // message windows); its letters are the HUD's only with the HUD's palette
+        if (const char *v = std::getenv("PS2_HUD_FONT")) {
+            char *end = nullptr;
+            g_font = static_cast<std::uint32_t>(std::strtoul(v, &end, 16));
+            if (end && *end == ':') g_font_clut = static_cast<std::uint32_t>(std::strtoul(end + 1, nullptr, 16));
+        }
+    }
+    return g_hi > g_lo && g_alpha.load(std::memory_order_relaxed) < 128;
+}
+// false: leave the draw out
+[[gnu::noinline]] bool step(State &s, int needed) {
+    std::uint64_t attr = s.prim;
+    if (!(s.prmodecont & 1u)) attr = (s.prim & 7u) | (s.prmode & ~7ull);
+    const Context &c = s.ctx[(attr >> 9) & 1u];
+    if (((c.frame >> 16) & 0x3Fu) != 10u) return true;   // not the 640-wide picture
+    const std::uint32_t tbp = static_cast<std::uint32_t>(c.tex0 & 0x3FFFu);
+    if (tbp < g_lo || tbp >= g_hi) return true;
+    if (g_font && tbp == g_font && static_cast<std::uint32_t>((c.tex0 >> 37) & 0x3FFFu) != g_font_clut) return true;   // a text, not the HUD
+    const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
+    int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30);
+    for (int i = 0; i < needed; ++i) {
+        const int x = (static_cast<int>(s.queue[i].x) - ofx) >> 4, y = (static_cast<int>(s.queue[i].y) - ofy) >> 4;
+        x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y);
+    }
+    if (y0 < 340 || (x1 > 180 && x0 < 460)) return true;   // not in a bottom corner
+    const int a = g_alpha.load(std::memory_order_relaxed);
+    if (!(attr & 0x40u)) return a >= 64;   // not blended: on or off
+    if (a <= 2) return false;
+    for (int i = 0; i < needed; ++i) s.queue[i].a = static_cast<std::uint8_t>(s.queue[i].a * a / 128);
+    return true;
+}
+}
 
 // rawdanger-recomp: where the game's 2D lies on the picture (its HUD, texts, subtitles, the cutscenes' bars), for the rain on
 // the lens to stay under it (blit.wgsl, ui boxes). The game draws its 2D as sprites at the front of the depth range (z of
@@ -1866,6 +1987,7 @@ void interp_step(const float *data, int n) {
             else if (bar == 2 && opacity < 50) draw = false;
         }
     }
+    if (draw && hudfade::active()) [[unlikely]] draw = hudfade::step(s, needed);
     if (draw && sjis::g_tbp) [[unlikely]] {
         std::uint64_t attr = s.prim;
         if (!(s.prmodecont & 1u)) attr = (s.prim & 7u) | (s.prmode & ~7ull);
@@ -2020,6 +2142,8 @@ void write(std::uint32_t reg, std::uint64_t value) {
         s.trxdir = value;
         g_transfer = Transfer{};
         g_carried = 0;
+        if ((value & 3u) == 0) keep::begin(s);   // rawdanger-recomp (v0.10.29)
+        else keep::g_active = false;
 #ifdef PS2_GPU
         if (gpu_on()) {
             if ((value & 3u) == 0) gpu::image_begin(s);
@@ -3467,6 +3591,19 @@ int frame_generation() {
     return 0;
 #endif
 }
+// rawdanger-recomp (v0.10.29): an upload kept for the window (gs.cpp, keep): the canvas of block `bp` (index or colour per pixel)
+bool kept_upload(std::uint32_t bp, std::uint32_t bw, std::uint32_t &psm, std::uint32_t &width, std::uint32_t &height, std::vector<std::uint32_t> &px,
+                 std::uint64_t *serial) {
+    std::lock_guard<std::mutex> lock(ps2::gs::keep::g_mutex);
+    const auto it = ps2::gs::keep::g_canvas.find(static_cast<std::uint64_t>(bp) << 8 | (bw & 0x3Fu));
+    if (it == ps2::gs::keep::g_canvas.end() || it->second.px.empty()) return false;
+    psm = it->second.psm, width = it->second.width, height = it->second.height, px = it->second.px;
+    if (serial) *serial = it->second.serial;
+    return true;
+}
+// rawdanger-recomp (v0.10.29): the dynamic HUD's visibility, 0 to 1 (gs.cpp, hudfade)
+void set_hud_fade(float visible) { ps2::gs::hudfade::g_alpha.store(static_cast<int>(std::clamp(visible, 0.0f, 1.0f) * 128.0f + 0.5f), std::memory_order_relaxed); }
+bool hud_fade_known() { (void)ps2::gs::hudfade::active(); return ps2::gs::hudfade::g_hi > ps2::gs::hudfade::g_lo; }
 #ifdef PS2_GPU
 void set_fps_limit(int fps) { ps2::gs::gpu::set_fps_limit(fps); }
 void set_frame_generation_objects(bool on) { ps2::gs::gpu::set_frame_generation_objects(on); }

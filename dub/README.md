@@ -1,4 +1,4 @@
-# The AI dub: voices for the lines the English release left silent
+# Extra voices (the AI dub): voices for the lines the English release left silent
 
 The US disc has **30 voice lines that are silence** (1- or 2-second placeholders) where the Japanese disc has a real
 recording: a nurse, a guest, the restroom gag, and most often someone calling the hero's name. `tools/rd_voice_audit.py`
@@ -72,7 +72,7 @@ A neutral call ("Hey...!") fits everyone; a name in `dub.ini` fits one hero.
 ## The lines with no voice (UNVOICED_LINES.bat): NOT READY YET
 
 **Work in progress.** The pieces below are written but not finished: the takes are not checked by ear yet, the engine's
-playback of these lines has not been heard in the game, and no voice pack is published. Use it to try it, not to rely on it.
+playback of these lines has not been heard in the game, and Extra voices are not published yet. Use it to try it, not to rely on it.
 
 About 1,840 of the game's texts are said by someone but have no recording at all: the heroes' thoughts on what they examine,
 NPCs' talk. `UNVOICED_LINES.bat` (`dub.py text`) makes them in English and Japanese:
@@ -87,12 +87,12 @@ NPCs' talk. `UNVOICED_LINES.bat` (`dub.py text`) makes them in English and Japan
 - It asks how many takes a line gets: **1** is the fastest (about half the time), 2 keeps the better of two, 3 the best of
   three. It resumes: stop it any time, run it again. `UNVOICED_LINES.bat --lang en` (or `ja`) for one language, `--only M1_01_00` for one map.
 - At the end, `dub\dub_pack.zip`: `final\` (the picked silent lines) and `final_text\`. Put it on the project's GitHub release
-  **dub-pack** as `dub_pack.zip`; the launcher's **Voice pack (AI dub)** button downloads it into `dub\`.
+  **dub-pack** as `dub_pack.zip`; the launcher's **Extra voices** button downloads it into `dub\`.
 
 In the game the engine plays `final_text` when a line with no voice opens its box (the English or Japanese file, as the voices
 are set). Settings > Debug: the dub of unvoiced lines on / off, and each line's key in the log.
 
-## Publishing the voice pack (PACK_WIZARD.bat)
+## Publishing Extra voices (PACK_WIZARD.bat)
 
 `PACK_WIZARD.bat` does it step by step:
 
@@ -104,16 +104,16 @@ are set). Settings > Debug: the dub of unvoiced lines on / off, and each line's 
 3. It opens GitHub on the release **dub-pack** (a new one, made as a pre-release so the game's own release stays the latest,
    or the existing one's edit page) and the zip's folder: drag `dub_pack.zip` into the attachments, then Publish / Update.
 
-The launcher's **Voice pack** button (in its header) downloads it from
+The launcher's **Extra voices** button (in its header) downloads it from
 `https://github.com/rams95blue/rawdanger-recomp/releases/download/dub-pack/dub_pack.zip` into `dub\`. The zip holds
 `final\NAME.wav` (the silent lines, NAME the game's voice file; `NAME.jp.wav` a Japanese one), `final_text\en|ja\KEY.wav` (the
 unvoiced lines, keys in `dub\data\text_lines.csv`) and `dub_pack.json`; any 16-bit PCM WAV works.
 
 Players do not have to press anything: when the launcher builds the Enhanced Edition it asks GitHub for that zip and, if it
 is there and not already unpacked (same file), puts it in `dub\` before the build. When the release has no zip, or there is no
-network, the build goes on without a word. In the game, **Settings > Sound > AI voices** turns the pack's voices on or off:
+network, the build goes on without a word. In the game, **Settings > Sound > Extra voices** turns them on or off:
 the voiceless lines at once, the silent English lines at the next Enhanced build (they are written into the disc). The header
-button stays for getting it by hand; launcher.ini `VoicePack=0` stops the automatic fetch.
+button stays for getting it by hand; launcher.ini `ExtraVoices=0` (`VoicePack=0` before v0.10.29) stops the automatic fetch.
 
 ## Who is speaking, and does the take sound like them
 
