@@ -470,6 +470,30 @@ void vblank() {
     if (g_options.on_vblank) g_options.on_vblank();
     path1_vblank_hand_on();
     iop::sio2::flush_cards();
+    // rawdanger-recomp (v0.10.29, docs/DEBUG.md): PS2_SCALE_AT="FRAME:SCALE,FRAME:SCALE" changes the inner resolution at those
+    // frames, as the menu does, so a live switch can be tested without a window
+    {
+        static std::vector<std::pair<std::uint64_t, unsigned>> at = [] {
+            std::vector<std::pair<std::uint64_t, unsigned>> v;
+            if (const char *e = std::getenv("PS2_SCALE_AT"))
+                for (const char *p = e; *p;) {
+                    char *end = nullptr;
+                    const unsigned long long f = std::strtoull(p, &end, 10);
+                    if (!end || *end != ':') break;
+                    const unsigned long sc = std::strtoul(end + 1, &end, 10);
+                    v.emplace_back(f, static_cast<unsigned>(sc));
+                    p = *end == ',' ? end + 1 : end;
+                }
+            return v;
+        }();
+        for (const auto &x : at)
+            if (x.first == g_frames) {
+                std::fprintf(stderr, "[test] PS2_SCALE_AT: resolution %ux at frame %llu\n", x.second, static_cast<unsigned long long>(g_frames));
+#ifdef PS2_GPU
+                set_internal_scale(x.second);
+#endif
+            }
+    }
     if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
     if (!g_options.frames_dir.empty() && frame_capture_requested(g_frames)) dump_frame();
     hw::vblank_start();
@@ -537,7 +561,7 @@ std::uint64_t hblank_cycles() { return g_options.pal ? kEeClock * 2u / (50u * 62
 void set_budget(Cpu &c, std::int64_t cycles) {
     ++g_slices;
     g_base = now();
-    g_given = cycles * g_ee_speed / 100;
+    g_given = std::min<std::int64_t>(cycles * g_ee_speed / 100, 0x7FFFFFFF);   // (rawdanger-recomp v0.10.29: the cap our overclock had; the merge dropped it)
     c.budget = static_cast<std::int32_t>(g_given);
 }
 

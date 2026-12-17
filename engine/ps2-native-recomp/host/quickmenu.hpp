@@ -210,17 +210,22 @@ public:
     // rawdanger-recomp: the player's keys at the left of the screen while playing (F10); note: a line under it, may be empty
     static void draw_keys_on_screen(int window_width, int window_height, const std::vector<std::pair<std::string, std::string>> &rows,
                                     const std::string &note, Picture &out, const std::string &title = "KEYS   (F10 hides)");
-    // rawdanger-recomp v0.10.28: the live map in a corner: the map screen's sheet of paper (fixed), the floor's drawing laid on it
-    // around the hero (640 x 448 page units, RGBA, alpha high; null until the player opened the map on this floor), at the map
-    // screen's own scale (zoom 1; 2 is 3/4 of it, 3 half), turned so that angle points up, the hero's marks in the middle
+    // rawdanger-recomp v0.10.28: the live map in a corner, from the game's own art (decoded from the disc): the map screen's sheet of
+    // paper (fixed), the floor's drawing laid on it around the hero (640 x 448 page units, RGBA, alpha high) at the map screen's own
+    // scale (zoom 1; 2 is 3/4 of it, 3 half), turned so that angle points up, the hero's ring and arrow, the title bar
+    struct Tex {
+        int w = 0, h = 0;
+        std::vector<std::uint32_t> px;   // RGBA, red low, alpha high
+    };
     struct LiveMap {
         const std::vector<std::uint32_t> *art = nullptr, *paper = nullptr;
         int paper_w = 0, paper_h = 0;
+        const Tex *ring = nullptr, *arrow = nullptr, *bar = nullptr, *compass = nullptr;
         float hero_x = 0, hero_y = 0;    // in the page's units
         float angle = 0;                 // radians: the page direction shown up (0: north up)
         float face = 0;                  // radians: where the hero faces, on the page (0: north)
         int size = 2, zoom = 1, corner = 0, opacity = 100;
-        std::string title, hint;
+        std::string title;
     };
     static void draw_live_map(int window_width, int window_height, const LiveMap &m, Picture &out);
     // rawdanger-recomp: the achievement pop-up - its picture (straight RGBA, red in the low byte; may be empty) beside two lines

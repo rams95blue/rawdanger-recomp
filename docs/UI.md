@@ -141,12 +141,21 @@ M*_*.BIN and AREA*.BIN are loaded by the level code.
   is the floor's name ("Convention Center B4"). ATLAS_n holds, after its entries, the table from the game's area codes to the
   entries (0x860C00 in chapter 1).
 - The hero's facing on the page: his matrix's row at +0x30 / +0x38 (x, z), y turned over.
-- **Live map** (v0.10.28): a corner of the window shows the map screen's own sheet of paper (`launcher\art\map_paper.png`, the
-  game's texture), fixed, with the floor's drawing laid on it around the hero at the map screen's scale, turning so that where he
-  faces is up (or north up). The drawing comes from the map screen: the first time the player opens the map on a floor, the
-  window keeps that picture, finds the sheet in it, paints out the screen's bars, the cursor and the hero's marks, and keeps only
-  what differs from the paper of its row (`maps\<page>.png`, RGBA). The drawing is also separate textures on the map screen (a
-  texture dump shows them), so it could later be built from the game's own textures instead.
+- **Live map** (v0.10.28, built from the disc since v0.10.29): a corner of the window shows the map screen's sheet of paper
+  (TEX 13004 in ATLAS\ATL*.DAT), fixed, with the floor's drawing laid on it around the hero at the map screen's scale (1:1),
+  turning so that where he faces is up (or north up). Nothing is captured from the screen: the drawing is made from the same
+  pieces the map screen draws, read from the disc (ROOT.FAT / ROOT.DAT): the floor file named by the page entry's +4 is a
+  "FAT " archive (count at +4, data from +0xFC, entries of offset, size, name at 0x100) whose TEX\n entries are TIM2 pictures
+  (type 5: 8 bits with a CSM1 palette, type 4: 4 bits; alpha doubled). The page record's sprite list (+0x48 / +0x4C, 0x2C bytes:
+  id, centre x, y, angle in degrees, scale x / y, r, g, b, a with 0x80 = 1) is drawn when its mark's (+0x50 / +0x54, 0x24 bytes)
+  first flag is set in the event flags (bits at 0x6092F0, 0x189E00): ids 0x40 and up are the floor's textures (id - 0x40 into
+  the record's table at +0x40 / +0x44: number, w, h, u0, v0, ?, u1, v1), ids below are ATLAS.BIN's icons (table at 0x5B80 of
+  the file: 0 to 5 TEX 13102 to 13107, 6 to 9 the tapes 13108 to 13111, 10 and up 13112). The hero's ring (13100) and arrow
+  (13101), the title bar (13301) and the compass (13306, in the sheet's top left corner, turning with the drawing) are the map
+  screen's too. The page is made again when the flags change (a new mark). It shows while the hero moves, turns, changes floor
+  or a mark appears, then fades after four seconds (keys.ini `live_map_show = moving`; `always` keeps it), and hides under a
+  message window. Known gaps: the floor's name is in the PC font (the game's is a VRAM font, not found on the disc yet), and
+  it is drawn by the window over the game's picture, not in the game's own pass.
 
 ## Map screen: what opens it
 

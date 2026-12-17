@@ -222,6 +222,10 @@
   overlays translated ahead of time, `tools/rd_overlay.py images`, run by the launcher before port.sh); **texture packs**
   with streaming and a runtime dump (docs/TEXTURE_PACKS.md); the **Map** key (M, R3); fixes: `blit.wgsl` texel helpers lost
   in the merge, the texture override sparse-page skip, the speakers of the message records (flags first).
+- **v0.10.29** (same patch): the live map built from the disc's map pieces (window.cpp `livemap`, quickmenu.cpp
+  `draw_live_map`); merge fixes: `show_speed` no longer undoes the menu's resolution through `ps2::video_scale()` (which
+  `apply_scale_request` now keeps current), `write_state` resamples on a live scale change and keeps the drawn pages, the
+  Display page's key labels (with `static_assert`s), keys.ini `overscan`, the `set_budget` cap; `PS2_SCALE_AT` (system.cpp).
 - **0069-rd-names-text-voice** (rawdanger-recomp v0.10.27): **system.cpp**: soft regions read the game's names table
   (PS2_SOFT_NAMES): a minor never gets a bust, an adult woman by the game's label or name always; the subtitle hook (host call
   204) gives each unvoiced line's key (CRC-32 of its text, its speaker or the player's character) to set_text_voice.

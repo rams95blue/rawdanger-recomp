@@ -119,13 +119,18 @@ constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F3", "F4", "", ""};
 constexpr const char *kTabNames[Menu::kTabs] = {"DISPLAY", "PICTURE", "SOUND", "CONTROLS", "GAME", "DEBUG"};
 constexpr int kAchievementRows = 7;   // rawdanger-recomp: achievements lines shown at a time (bigger panel)
 constexpr Command kDisplay[] = {Command::scale, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::popup_size, Command::back};
-constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "", "F11", "", "", "", "", "", "", "Esc"};
+constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "F11", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
 constexpr Command kPicture[] = {Command::field_of_view, Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::wet_look, Command::black_bars, Command::lens_rain, Command::back};
 constexpr const char *kPictureKeys[] = {"", "F2", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::subtitles, Command::ai_voices, Command::back};
 constexpr const char *kSoundKeys[] = {"", "", "", "", "Esc"};
 constexpr Command kControls[] = {Command::change_keys, Command::keys_on_screen, Command::mouse_look, Command::camera_orbit, Command::free_camera, Command::head_follow, Command::anim_layers, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::key_prompts, Command::back};
 constexpr const char *kControlsKeys[] = {"", "F10", "", "", "", "", "", "", "", "", "", "Esc"};
+// rawdanger-recomp (v0.10.29): each page's labels line up with its rows (the upstream merge shifted the Display page's by one)
+static_assert(std::size(kDisplay) == std::size(kDisplayKeys), "kDisplay: a key label for each row");
+static_assert(std::size(kPicture) == std::size(kPictureKeys), "kPicture: a key label for each row");
+static_assert(std::size(kSound) == std::size(kSoundKeys), "kSound: a key label for each row");
+static_assert(std::size(kControls) == std::size(kControlsKeys), "kControls: a key label for each row");
 struct TabList { const Command *commands; const char *const *keys; int n; };
 static_assert(std::size(kDisplay) == std::size(kDisplayKeys) && std::size(kPicture) == std::size(kPictureKeys) && std::size(kSound) == std::size(kSoundKeys) &&
               std::size(kControls) == std::size(kControlsKeys), "one key text per line");
@@ -1134,18 +1139,8 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
     const float k = window_height / 448.0f * kZoom[std::clamp(m.zoom, 1, 3)];   // window pixels per page unit (1:1: the map screen's)
     const int margin = std::max(8, window_height / 40);
     const int bar_h = std::max(12, window_height / 36), s = std::max(1, bar_h / 11);
-    const int alpha = std::clamp(m.opacity, 40, 100) * 255 / 100;
-    if (!m.art) {
-        // no drawing for this floor yet: only the hint, in the map screen's bar
-        const int tw = shown_text_width(s, m.hint);
-        out.width = tw + 16 * s, out.height = bar_h;
-        out.x = (m.corner == 1 || m.corner == 3) ? margin : window_width - margin - out.width;
-        out.y = (m.corner >= 2) ? window_height - margin - out.height : margin;
-        out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, rgba(16, 64, 89, 200));
-        Canvas cv{out};
-        cv.text(8 * s, (bar_h - 9 * s) / 2, s, m.hint, rgba(230, 236, 240, 255));
-        return;
-    }
+    const int alpha = 255;   // (the opacity and the fade are applied to the whole piece at the end)
+    if (!m.art) return;
     // the sheet, fixed: the game's own (with its holes, torn edge and shadow), or a plain ruled one
     const bool have_paper = m.paper && m.paper_w > 0 && m.paper_h > 0;
     const int sheet_w = have_paper ? m.paper_w : 468, sheet_h = have_paper ? m.paper_h : 472;
@@ -1201,51 +1196,64 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
                 rgba(static_cast<int>(col[0] / std::max(a, 1e-3f)), static_cast<int>(col[1] / std::max(a, 1e-3f)),
                      static_cast<int>(col[2] / std::max(a, 1e-3f)), oa);
         }
-    // the hero as the map screen draws him: a salmon ring where he stands, a yellow arrow beside it where he faces
-    const float unit = std::max(0.9f, k * 1.1f);
-    const auto put = [&](int i, int j, std::uint32_t c) {
-        if (i >= 0 && i < pw && j >= 0 && j < ph) out.rgba[static_cast<std::size_t>(j) * pw + i] = c;
-    };
-    const float ring_r = 6.5f * unit, ring_w = std::max(1.5f, 1.6f * unit);
-    for (int j = static_cast<int>(ay - ring_r - 3); j <= static_cast<int>(ay + ring_r + 3); ++j)
-        for (int i = static_cast<int>(ax - ring_r - 3); i <= static_cast<int>(ax + ring_r + 3); ++i) {
-            const float d = std::fabs(std::hypot(i + 0.5f - ax, j + 0.5f - ay) - ring_r);
-            if (d < ring_w * 0.5f) put(i, j, rgba(236, 140, 120, 255));
-            else if (d < ring_w * 0.5f + 1.0f) put(i, j, rgba(120, 50, 40, 255));
-        }
+    // the hero as the map screen draws him: its ring (13100) where he stands, its arrow (13101) beside it where he faces, at the
+    // map's scale (the procedural ones when the disc's are missing)
+    const float unit = std::max(0.9f, k * 1.0f);
     const float t = m.face - m.angle;   // the hero's facing on the screen
     const float fx = std::sin(t), fy = -std::cos(t);
-    const float hx = ax + fx * 13.0f * unit, hy = ay + fy * 13.0f * unit, tip = 6.0f * unit, wing = 4.5f * unit;
-    const float tx = hx + fx * tip, ty = hy + fy * tip, bx = hx - fx * tip * 0.6f - fy * wing, by = hy - fy * tip * 0.6f + fx * wing,
-                cx2 = hx - fx * tip * 0.6f + fy * wing, cy2 = hy - fy * tip * 0.6f - fx * wing;
-    const auto inside = [](float px, float py, float x0, float y0, float x1, float y1, float x2, float y2) {
-        const float d0 = (px - x1) * (y0 - y1) - (x0 - x1) * (py - y1), d1 = (px - x2) * (y1 - y2) - (x1 - x2) * (py - y2),
-                    d2 = (px - x0) * (y2 - y0) - (x2 - x0) * (py - y0);
-        return !(((d0 < 0) || (d1 < 0) || (d2 < 0)) && ((d0 > 0) || (d1 > 0) || (d2 > 0)));
+    const auto blit = [&](const Tex &tx, int u0, int v0, int u1, int v1, float cxp, float cyp, float scale, float turn) {
+        const float w = (u1 - u0) * scale, h = (v1 - v0) * scale, c = std::cos(turn), s2 = std::sin(turn), r = std::hypot(w, h) * 0.5f + 1;
+        for (int j = std::max(0, static_cast<int>(cyp - r)); j < std::min(ph, static_cast<int>(cyp + r) + 1); ++j)
+            for (int i = std::max(0, static_cast<int>(cxp - r)); i < std::min(pw, static_cast<int>(cxp + r) + 1); ++i) {
+                const float dx = i + 0.5f - cxp, dy = j + 0.5f - cyp, lx = dx * c + dy * s2, ly = -dx * s2 + dy * c;
+                const float u = u0 + (lx / w + 0.5f) * (u1 - u0), v = v0 + (ly / h + 0.5f) * (v1 - v0);
+                if (u < u0 || v < v0 || u >= u1 || v >= v1) continue;
+                const std::uint32_t src = tx.px[static_cast<std::size_t>(std::min(static_cast<int>(v), tx.h - 1)) * tx.w + std::min(static_cast<int>(u), tx.w - 1)];
+                const float a = (src >> 24) / 255.0f;
+                if (a <= 0) continue;
+                std::uint32_t &d = out.rgba[static_cast<std::size_t>(j) * pw + i];
+                const float da = (d >> 24) / 255.0f, oa = a + da * (1 - a);
+                int o[3];
+                for (int q = 0; q < 3; ++q) o[q] = static_cast<int>((((src >> (8 * q)) & 0xFF) * a + ((d >> (8 * q)) & 0xFF) * da * (1 - a)) / std::max(oa, 1e-4f));
+                d = rgba(o[0], o[1], o[2], static_cast<int>(oa * 255));
+            }
     };
-    for (int j = static_cast<int>(hy - tip - 3); j <= static_cast<int>(hy + tip + 3); ++j)
-        for (int i = static_cast<int>(hx - tip - 3); i <= static_cast<int>(hx + tip + 3); ++i) {
-            const float px = i + 0.5f, py = j + 0.5f;
-            if (inside(px, py, tx, ty, bx, by, cx2, cy2)) put(i, j, rgba(250, 196, 60, 255));
-            else if (inside(px + 1, py, tx, ty, bx, by, cx2, cy2) || inside(px - 1, py, tx, ty, bx, by, cx2, cy2) ||
-                     inside(px, py + 1, tx, ty, bx, by, cx2, cy2) || inside(px, py - 1, tx, ty, bx, by, cx2, cy2))
-                put(i, j, rgba(110, 60, 10, 255));
-        }
+    if (m.ring && m.arrow) {
+        blit(*m.ring, 0, 0, std::min(32, m.ring->w), std::min(32, m.ring->h), ax, ay, unit * 0.55f, 0.0f);
+        blit(*m.arrow, 1, 1, std::min(15, m.arrow->w), std::min(23, m.arrow->h), ax + fx * 14.0f * unit * 0.8f, ay + fy * 14.0f * unit * 0.8f, unit * 0.8f, t);
+    }
     Canvas cv{out};
-    // north, on a circle around the hero, turning with the drawing
-    {
+    // north: the map screen's compass (13306) in the sheet's top left corner, turning with the drawing
+    if (m.compass && m.compass->w > 0) {
+        const float cs2 = std::max(24.0f, ph * 0.16f) / std::max(m.compass->w, m.compass->h);
+        blit(*m.compass, 0, 0, m.compass->w, m.compass->h, pw * 0.13f, bar_h + ph * 0.11f, cs2, -m.angle);
+    } else {
         const float nx = -std::sin(m.angle), ny = -std::cos(m.angle), rr = std::min(pw, ph) * 0.40f;
         const int x = std::clamp(static_cast<int>(ax + nx * rr) - 3 * s, 2, pw - 9 * s), y = std::clamp(static_cast<int>(ay + ny * rr) - 4 * s, 2, ph - 12 * s);
         cv.fill(x - s, y - s, 8 * s, 11 * s, rgba(200, 40, 40, 220));
         cv.text(x, y, s, "N", rgba(255, 255, 255, 255));
     }
-    // the floor's name in the map screen's title bar, at the top
+    // the floor's name on the map screen's title bar (13301), at the top
     if (!m.title.empty()) {
         const int tw = shown_text_width(s, m.title);
-        const int bw = std::min(pw, tw + 16 * s);
-        cv.fill(pw - bw, 0, bw, bar_h, rgba(16, 64, 89, std::max(180, alpha)));
-        cv.text(pw - bw + 8 * s, (bar_h - 9 * s) / 2, s, m.title, rgba(230, 236, 240, 255));
+        const int bw = std::min(pw, tw + 24 * s);
+        if (m.bar && m.bar->w > 0) {
+            for (int j = 0; j < bar_h; ++j)
+                for (int i = 0; i < bw; ++i) {
+                    const int u = m.bar->w - 1 - static_cast<int>((bw - 1 - i) * static_cast<float>(m.bar->w) / std::max(bw, 1) * 0.999f);
+                    const int v = std::min(m.bar->h - 1, j * m.bar->h / bar_h);
+                    const std::uint32_t src = m.bar->px[static_cast<std::size_t>(v) * m.bar->w + std::clamp(u, 0, m.bar->w - 1)];
+                    const int a = static_cast<int>((src >> 24) * alpha / 255);
+                    if (a > 0) out.rgba[static_cast<std::size_t>(j) * pw + (pw - bw + i)] = (src & 0x00FFFFFFu) | (static_cast<std::uint32_t>(a) << 24);
+                }
+        } else {
+            cv.fill(pw - bw, 0, bw, bar_h, rgba(16, 64, 89, std::max(180, alpha)));
+        }
+        cv.text(pw - tw - 8 * s, (bar_h - 9 * s) / 2, s, m.title, rgba(230, 236, 240, alpha));
     }
+    const int fade = std::clamp(m.opacity, 0, 100);
+    if (fade < 100)
+        for (std::uint32_t &px : out.rgba) px = (px & 0x00FFFFFFu) | (static_cast<std::uint32_t>((px >> 24) * fade / 100) << 24);
 }
 
 void Menu::draw_debug_menu(int window_width, int window_height, int cursor, Picture &out) {

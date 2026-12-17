@@ -312,7 +312,12 @@ std::string with_live_map(const std::string &file_text, const Config &c) {
     t = with_line(t, "livemapzoom", "live_map_zoom = " + std::to_string(c.live_map_zoom));
     t = with_line(t, "livemapcorner", std::string("live_map_corner = ") + live_map_corner_word(c.live_map_corner));
     t = with_line(t, "livemapturn", std::string("live_map_turn = ") + (c.live_map_turn ? "player" : "north"));
+    t = with_line(t, "livemapshow", std::string("live_map_show = ") + (c.live_map_show ? "moving" : "always"));
     return with_line(t, "livemapopacity", "live_map_opacity = " + std::to_string(c.live_map_opacity));
+}
+std::string with_overscan(const std::string &file_text, int preset) {
+    static const char *const w[] = {"off", "3", "5", "7", "10"};
+    return with_line(file_text, "overscan", std::string("overscan = ") + w[preset >= 0 && preset <= 4 ? preset : 0]);
 }
 std::string with_ai_voices(const std::string &file_text, int on) { return with_line(file_text, "aivoices", std::string("ai_voices = ") + (on ? "on" : "off")); }
 std::string with_window_size(const std::string &file_text, int w, int h) {
@@ -671,6 +676,14 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             }
             continue;
         }
+        if (name == "overscan") {   // v0.10.29: off, 3, 5, 7 or 10 (per cent of each side; a "%" is fine)
+            std::string v = squash(value);
+            if (!v.empty() && v.back() == '%') v.pop_back();
+            const int i = v == "off" || v == "0" ? 0 : v == "3" ? 1 : v == "5" ? 2 : v == "7" ? 3 : v == "10" ? 4 : -1;
+            if (i < 0) bad("overscan is off, 3, 5, 7 or 10, ignored");
+            else config.overscan = i;
+            continue;
+        }
         if (name == "aivoices") {   // (names are compared squashed: no "_")
             const std::string v = squash(value);
             if (v == "on" || v == "1") config.ai_voices = 1;
@@ -758,6 +771,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             continue;
         }
         if (name == "keysversion") continue;   // v0.10.28 (with_new_defaults)
+        if (name == "livemapshow") {   // v0.10.28
+            const std::string v = squash(value);
+            if (v == "moving" || v == "dynamic") config.live_map_show = 1;
+            else if (v == "always") config.live_map_show = 0;
+            else bad("live_map_show is moving or always, ignored");
+            continue;
+        }
         if (name == "livemapturn") {   // v0.10.28
             const std::string v = squash(value);
             if (v == "player" || v == "on") config.live_map_turn = 1;

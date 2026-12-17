@@ -125,6 +125,20 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.29: the resolution switch after the merge
+
+- **`PS2_SCALE_AT=FRAME:SCALE,FRAME:SCALE`** (a test aid, no window needed): the inner resolution changes at those frames, as the
+  menu changes it. `rd.py` runs and replays can test a live switch with it (`--load-state` a state, then `PS2_SCALE_AT=8840:3,8852:2`).
+- What the merge broke, found from an F9 recording: upstream's window followed a scale number that was set only when the
+  graphics started, and wrote it into keys.ini every second, so the menu's resolution was undone (it looked stuck at 2x) and never
+  saved. Now the menu's choice stays and is saved; `ps2::video_scale()` follows a live change.
+- A live change of resolution now carries each sample over from the old one nearest to it (it took a texel's first sample):
+  what the game drew once (the floor's light, the wall picture's reflection, the compass's backing) keeps its detail through 3x
+  to 2x or supersampling off, and pages the game drew stay counted as drawn. Going through 1x still leaves those at 1x until the
+  game draws them again (a new area): there is no detail to carry.
+- Also from the merge: the Display page's F11 label was on Widescreen (the pages' labels are now checked against their rows when
+  building), the overscan crop is kept in keys.ini (`overscan = off, 3, 5, 7, 10`), and the overclock's budget is capped again.
+
 ## v0.10.28 (in progress): the engine on upstream's latest, profiling one thread, AI voices switch
 
 - **The engine is merged with upstream** (exoteric33/ps2-native-recomp `be84718`, 2026-12-13: 303 changes since our base

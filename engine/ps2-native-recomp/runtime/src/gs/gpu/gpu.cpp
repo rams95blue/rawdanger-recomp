@@ -7609,20 +7609,36 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     // A page counts as drawn by the GS when its samples differ within a texel; one that is the same in all of them was uploaded (or
     // is flat, which reads the same either way).
     std::fill(std::begin(g_rendered), std::end(g_rendered), false);
-    if (from == to && to > 1 && vram.size() == words * to)
+    // (rawdanger-recomp v0.10.29: read from the old samples whenever there were several, a live change of resolution too, which
+    // had every page count as uploaded afterwards)
+    if (from > 1 && to > 1 && vram.size() >= words * from)
         for (std::size_t page = 0; page < 512; ++page)
             for (std::size_t w = page * 2048; w < (page + 1) * 2048 && !g_rendered[page]; ++w)
-                for (std::uint32_t k = 1; k < to; ++k)
-                    if (vram[w * to + k] != vram[w * to]) {
+                for (std::uint32_t k = 1; k < from; ++k)
+                    if (vram[w * from + k] != vram[w * from]) {
                         g_rendered[page] = true;
                         break;
                     }
     if (from == to && vram.size() == words * to) {
         wgpuQueueWriteBuffer(g_queue, g_vram, 0, vram.data(), vram.size() * 4);
     } else {
+        // rawdanger-recomp (v0.10.29): each new sample takes the old sample nearest to it (a texel's samples are sy * scale + sx),
+        // where it took the texel's first one: what the game drew once and only samples (a light spot on the floor, a reflection,
+        // the compass's backing) kept its detail through a live change of resolution instead of turning into blocks of one
+        // sample's colour (the dithered 1x look, made big) until the game drew it again
         std::vector<std::uint32_t> layers(words * to);
-        for (std::size_t w = 0; w < words; ++w)
-            for (std::uint32_t k = 0; k < to; ++k) layers[w * to + k] = vram[w * from];
+        const std::uint32_t s1 = scale, s2 = g_scale;
+        if (s1 > 1 && vram.size() >= words * from) {
+            std::vector<std::uint32_t> pick(to);
+            for (std::uint32_t y = 0; y < s2; ++y)
+                for (std::uint32_t x = 0; x < s2; ++x)
+                    pick[y * s2 + x] = std::min(s1 - 1, (2 * y + 1) * s1 / (2 * s2)) * s1 + std::min(s1 - 1, (2 * x + 1) * s1 / (2 * s2));
+            for (std::size_t w = 0; w < words; ++w)
+                for (std::uint32_t k = 0; k < to; ++k) layers[w * to + k] = vram[w * from + pick[k]];
+        } else {
+            for (std::size_t w = 0; w < words; ++w)
+                for (std::uint32_t k = 0; k < to; ++k) layers[w * to + k] = vram[w * from];
+        }
         wgpuQueueWriteBuffer(g_queue, g_vram, 0, layers.data(), layers.size() * 4);
     }
     if (clut.size() >= kClutEntries) wgpuQueueWriteBuffer(g_queue, g_clut, static_cast<std::uint64_t>(g_clut_slot) * kClutEntries * 4, clut.data(), kClutEntries * 4);
@@ -7697,7 +7713,8 @@ void apply_scale_request() {
     remake_programs();
     g_copy_words = (1u << 20) * g_scale * g_scale;
     g_field_words = (1u << 19) * g_scale * g_scale;
-    tiles::configure(static_cast<int>(g_scale), g_tile);
+    tiles::configure(static_cast<int>(g_scale), g_tile, g_strips, g_strip_ratio);   // (rawdanger-recomp v0.10.29: as at the start)
+    g_strips = tiles::strips() != 0;
     wgpuBufferRelease(g_vram);
     g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     wgpuBufferRelease(g_scratch);
@@ -7727,6 +7744,7 @@ void apply_scale_request() {
         wgpuBindGroupLayoutRelease(layout);
     }
     write_state(vram, old, clut);
+    ps2::set_video_scale(g_scale);   // rawdanger-recomp (v0.10.29): what the rest reads (recordings, the window) follows the change
     std::fprintf(stderr, "[gpu] inner resolution now %ux (was %ux), without a restart\n", g_scale, old);
 }
 
