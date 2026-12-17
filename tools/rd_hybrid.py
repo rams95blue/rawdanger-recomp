@@ -156,6 +156,47 @@ def voi_info(head):
     return (ch, n, flag) if ch in (1, 2) and flag in (0, 1) else None
 
 
+def wav_to_voi(path):
+    """a dubbed line (a 16-bit PCM WAV, any rate, mono or stereo) as a .VOI: mono, 24 kHz (the English dialogue's format).
+    v0.10.29: needs no numpy (the launcher's Python has only the standard library): numpy's windowed-sinc resampling
+    (rd_voice_export) when it is there, else linear (a 24 kHz WAV, as the dub makes them, is taken as it is)"""
+    import array
+    import wave
+    with wave.open(path, "rb") as w:
+        if w.getsampwidth() != 2:
+            return None
+        ch, rate = w.getnchannels(), w.getframerate()
+        raw = w.readframes(w.getnframes())
+    x = array.array("h")
+    x.frombytes(raw[:len(raw) // 2 * 2])
+    if sys.byteorder == "big":
+        x.byteswap()
+    if ch > 1:
+        x = array.array("h", (int(sum(x[i:i + ch]) / ch) for i in range(0, len(x) - ch + 1, ch)))
+    if rate != 24000:
+        try:
+            import numpy as np
+            import rd_voice_export
+            x = array.array("h", rd_voice_export.resample(np.asarray(x, dtype=np.int16), rate, 24000).tolist())
+        except ImportError:
+            n = int(len(x) * 24000 / rate)
+            step = rate / 24000
+            y = array.array("h", bytes(2 * n))
+            for i in range(n):
+                t = i * step
+                k = int(t)
+                f = t - k
+                a0 = x[k] if k < len(x) else 0
+                a1 = x[k + 1] if k + 1 < len(x) else a0
+                y[i] = max(-32768, min(32767, int(round(a0 + (a1 - a0) * f))))
+            x = y
+    if sys.byteorder == "big":
+        x.byteswap()
+    body = x.tobytes()
+    head = struct.pack("<III", 1, len(x), 1).ljust(2048, b"\0")
+    return head + body + b"\0" * ((-len(body)) % 2048)
+
+
 def converted_size(info):
     """the byte size of a 48 kHz line once made 24 kHz, or None when it is not converted"""
     ch, n, flag = info
@@ -604,12 +645,13 @@ def main(argv=None):
     # disc has as silence), FOLDER/<NAME>.jp.wav its Japanese one; a dubbed line with no Japanese recording is used in both areas
     dub_en, dub_jp, dub_stamp = {}, {}, "0 0"
     if a.dub and os.path.isdir(a.dub):
-        import rd_voice_export
         wavs = sorted(f for f in os.listdir(a.dub) if f.lower().endswith(".wav"))
         dub_stamp = f"{len(wavs)} {sum(os.path.getsize(os.path.join(a.dub, f)) for f in wavs)}"
         for f in wavs:
-            pcm, rate = rd_voice_export.read_wav(os.path.join(a.dub, f))
-            voi = rd_voice_export.pcm_to_voi(rd_voice_export.resample(pcm, rate, 24000), 24000)
+            voi = wav_to_voi(os.path.join(a.dub, f))
+            if voi is None:
+                print(f"dub: {f} is not a 16-bit PCM WAV, left out")
+                continue
             stem = f[:-4]
             if stem.lower().endswith(".jp"):
                 dub_jp["VOICE\\" + stem[:-3].upper() + ".VOI"] = voi
