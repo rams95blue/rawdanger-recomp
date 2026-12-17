@@ -309,7 +309,8 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kRimLightRow = static_cast<std::size_t>(-51),    // v0.10.29: the characters' rim light
                       kTileThreadRow = static_cast<std::size_t>(-52),  // v0.10.29: the tile helper thread (from the next start)
                       kWetSheenRow = static_cast<std::size_t>(-53),    // v0.10.29: the wet sheen
-                      kDebugModelsRow = static_cast<std::size_t>(-54); // v0.10.29: the developers' debug models (collision, water, triggers)
+                      kDebugModelsRow = static_cast<std::size_t>(-54), // v0.10.29: the developers' debug models (collision, water, triggers)
+                      kDebugTextRow = static_cast<std::size_t>(-55);   // v0.10.29: the developers' debug text consoles
 // (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
 constexpr const char *kGpuSwitchText[4] = {"GPU (merge): uploads in 8 x 8 squares (off: one thread a pixel, as before)",
                                            "GPU (merge): snapshot cut to the pages read (off: the one range, as before)",
@@ -357,6 +358,44 @@ const DebugWord &debug_models_config() {
     return d;
 }
 bool g_debug_models = false;
+// rawdanger-recomp v0.10.29: the developers' debug text, still printed by the game every frame and never shown: eight text consoles
+// of 64 bytes (Raw Danger US at 0x709E80; the current one's pointer at gp-0x3AA0, its cell size at +24/+28, the cursor at +36/+40),
+// a print (0x32E070: vsprintf, then drawn with the game's debug font) does nothing unless the console's word at +56 is 1. The camera
+// prints its direction and angle ("ZD = ...", "ANG = ..."), the people walking the map's rails their rail, nodes and speed, the
+// animation its speed. PS2_DEBUG_TEXT="FIRST WORD,COUNT,STRIDE" (hex): US 709EB8,8,40. On: 1 in each, written every pass; off: the
+// words as they were.
+struct DebugConsoles {
+    bool set = false;
+    std::uint32_t first = 0, count = 0, stride = 0;
+};
+const DebugConsoles &debug_text_config() {
+    static const DebugConsoles d = [] {
+        DebugConsoles r;
+        const char *v = std::getenv("PS2_DEBUG_TEXT");
+        unsigned long a = 0, n = 0, s = 0;
+        if (v && *v && std::sscanf(v, "%lx,%lx,%lx", &a, &n, &s) == 3 && n > 0 && n <= 32)
+            r = {true, static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(s)};
+        return r;
+    }();
+    return d;
+}
+bool g_debug_text = false;
+void debug_text_step() {
+    static bool was = false;
+    static std::uint32_t kept[32] = {};
+    const DebugConsoles &d = debug_text_config();
+    if (!d.set) return;
+    if (g_debug_text) {
+        for (std::uint32_t i = 0; i < d.count; ++i) {
+            const std::uint32_t a = d.first + i * d.stride;
+            if (!was) kept[i] = ps2::ld32(a);
+            if (ps2::ld32(a) != 1u) ps2::st32(a, 1u);
+        }
+    } else if (was) {
+        for (std::uint32_t i = 0; i < d.count; ++i) ps2::st32(d.first + i * d.stride, kept[i]);
+    }
+    was = g_debug_text;
+}
 void debug_models_step() {
     static bool was = false;
     const DebugWord &d = debug_models_config();
@@ -2141,6 +2180,7 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     if (g_keep_hero || g_noclip.load()) heal_hero();
     noclip_step();
     debug_models_step();   // v0.10.29
+    debug_text_step();     // v0.10.29
     {
         static bool was = false;
         const bool on = mouse_look_on();
@@ -2596,6 +2636,9 @@ void menu_paint(bool show_again) {
                 if (debug_hero().set) {
                     debug_row(kHealRow, "Heal, warm and dry the hero", "now");
                     debug_row(kKeepRow, "Keep the hero healthy and warm", g_keep_hero ? "<  on  >" : "<  off >");
+                    if (debug_text_config().set)   // v0.10.29
+                        debug_row(kDebugTextRow, "Developers' debug text: the camera's direction, the rail walkers' nodes and speed, as the game prints them",
+                                  g_debug_text ? "<  on  >" : "<  off >");
                     if (debug_models_config().set)   // v0.10.29
                         debug_row(kDebugModelsRow, "Developers' debug models: the map's collision, water and event triggers drawn over the world",
                                   g_debug_models ? "<  on  >" : "<  off >");
@@ -4009,6 +4052,11 @@ void menu_command(quickmenu::Command c, int step) {
         const std::size_t row = static_cast<std::size_t>(g_menu.recomp_row());
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kHealRow) {
             g_recomp_note = heal_hero() ? "The hero's health and body temperature are full" : "No hero to heal here (only while playing)";
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kDebugTextRow) {
+            g_debug_text = !g_debug_text;
+            g_recomp_note = g_debug_text ? "The developers' debug text is shown (what the game prints for itself every frame)" : "The debug text is hidden again";
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kDebugModelsRow) {

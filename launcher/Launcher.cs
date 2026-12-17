@@ -681,6 +681,7 @@ namespace RawDangerLauncher
                     psi.EnvironmentVariables["PS2_SOFT_NAMES"] = "406628,14";   // v0.10.27: the game's table of character names (label, surname, first name, flags, number = the character's + 1): who is a woman, who is a minor (soft regions, docs/CHARACTERS.md)
                     psi.EnvironmentVariables["PS2_NOCLIP"] = "40,48F4E0+160,5FD690";   // v0.10.20: Settings > Debug > Noclip: a character's place, the active camera block's word and its place, the world-to-screen matrix
                     psi.EnvironmentVariables["PS2_DEBUG_MODELS"] = "3A6524,2,3";   // v0.10.29: Settings > Debug > the developers' debug models: the map objects' type masks (0x3A6520), the debug type's word, its value off and on
+                    psi.EnvironmentVariables["PS2_DEBUG_TEXT"] = "709EB8,8,40";   // v0.10.29: Settings > Debug > the developers' debug text: the eight text consoles' 'shown' words (0x709E80 + 56, 64 bytes apart)
                     psi.EnvironmentVariables["PS2_DEBUG_INFO"] = "48F488,48F4E0,3EC,310,48F3E4";   // v0.9.1: Settings > Game > Where am I: the scene, the camera block's mode and follow point, the player's character
                     psi.EnvironmentVariables["PS2_MOUSE_LOOK_FIRST"] = "48F4E0=5FDC60";   // v0.9.1: in the first-person view (Triangle; the active camera block is mode 1's) the mouse pushes the left stick, which looks round there
                     // (v0.8.1 made texture switches wait for the next area load; v0.8.3 found the real cause of the garbled
