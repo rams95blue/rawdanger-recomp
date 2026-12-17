@@ -541,11 +541,13 @@ void note_runaway(std::uint32_t first) {
 // in the palette's space; 76-79 their colours and the ambient; 60 the material; 61 the emissive). The game's colour is worked out again
 // from them and, only when it is what the program wrote (every vertex of the batch, to one step), each vertex is lit again with a
 // wrapped falloff, max(0, (d + 0.5) / 1.5) ^ 2: the same where the light is full, a gentler turn into the shade, and over all the
-// directions a surface can face, as much light as max(0, d) gives (so the character is no lighter than his rigid pieces, the head). Rigid batches (the
+// directions a surface can face, as much light as max(0, d) gives. A character's rigid pieces (the head, hair: the rigid program, 3
+// quadwords a vertex, the lights at 72-75 in the object's space) are lit again too when their data came from a character's model file. Rigid batches (the
 // world, and some of a character's pieces) are left as they are: lit again on their own, a wall shows a seam beside its unlit parts.
 namespace charlight {
 std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_CHAR_LIGHT"); return v && *v ? std::clamp(std::atoi(v), 0, 1) : 0; }()};
 std::atomic<std::uint64_t> g_lit{0}, g_other{0};
+std::atomic<std::uint64_t> g_lit_rigid{0};
 [[gnu::noinline]] void apply(Unit &u, std::uint32_t first) {
     const std::uint32_t Q = u.data_qwords;
     const auto ints = [&](std::uint32_t q) { return reinterpret_cast<std::int32_t *>(u.data + (q & (Q - 1)) * 16); };
@@ -555,47 +557,77 @@ std::atomic<std::uint64_t> g_lit{0}, g_other{0};
     const std::uint32_t n = static_cast<std::uint32_t>(tag) & 0x7FFFu, nreg = static_cast<std::uint32_t>(tag >> 60) & 0xFu;
     std::uint32_t regs;
     std::memcpy(&regs, u.data + (first & (Q - 1)) * 16 + 8, 4);
-    // a packet of ST, RGBAQ, XYZF2 a vertex, as many as its input's tag says, at most what 192 quadwords of input hold at 5 a vertex
-    if (!n || n > 38 || nreg != 3 || (regs & 0xFFFu) != 0x412u) return;
+    // a packet of ST, RGBAQ, XYZF2 a vertex, as many as its input's tag says, at most what 192 quadwords of input hold
+    if (!n || n > 62 || nreg != 3 || (regs & 0xFFFu) != 0x412u) return;
     const std::uint32_t base = first - 192;
     if ((static_cast<std::uint32_t>(ints(base)[0]) & 0x7FFFu) != n) return;
-    const int count = ints(3)[0];
-    if (count < 1 || count > 8) return;
-    const float *L0 = floats(68), *L1 = floats(69), *L2 = floats(70);
     const float *C0 = floats(76), *C1 = floats(77), *C2 = floats(78), *C3 = floats(79), *mat = floats(60), *emi = floats(61);
-    for (const float *v : {L0, L1, L2, C0, C1, C2, C3, mat, emi})
+    for (const float *v : {C0, C1, C2, C3, mat, emi})
         for (int a = 0; a < 4; ++a)
             if (!std::isfinite(v[a]) || std::fabs(v[a]) > 4096.0f) return;
-    for (int k = 0; k < count; ++k)
-        for (int c = 0; c < 3; ++c)
-            for (int a = 0; a < 3; ++a)
-                if (!std::isfinite(floats(4 + 4 * k + c)[a])) return;
     struct Vertex { float d[3], m[3]; };
-    Vertex vx[38];
-    for (std::uint32_t i = 0; i < n; ++i) {
-        const std::uint32_t r = base + 2 + 5 * i;
-        const std::int32_t *nv = ints(r + 1), *st = ints(r + 2), *w0 = ints(r + 3), *w1 = ints(r + 4);
-        const float nm[3] = {nv[0] / 32768.0f, nv[1] / 32768.0f, nv[2] / 32768.0f}, k = st[3] / 4096.0f;
-        float ns[3] = {0, 0, 0};   // the skinned normal, as the program blends it (not made unit)
-        for (int b = 0; b < count; ++b) {
-            const float w = (b < 4 ? w0[b] : w1[b - 4]) / 4096.0f;
-            if (w == 0.0f) continue;
-            const float *c0 = floats(4 + 4 * b), *c1 = floats(5 + 4 * b), *c2 = floats(6 + 4 * b);
-            for (int a = 0; a < 3; ++a) ns[a] += w * (c0[a] * nm[0] + c1[a] * nm[1] + c2[a] * nm[2]);
-        }
-        Vertex &v = vx[i];
-        for (int l = 0; l < 3; ++l) v.d[l] = L0[l] * ns[0] + L1[l] * ns[1] + L2[l] * ns[2];
-        for (int a = 0; a < 3; ++a) v.m[a] = mat[a] * k;
-        // the game's colour, to check that this is such a batch
-        const std::int32_t *out = ints(first + 2 + 3 * i);
-        for (int a = 0; a < 3; ++a) {
-            const float c = C0[a] * std::max(0.0f, v.d[0]) + C1[a] * std::max(0.0f, v.d[1]) + C2[a] * std::max(0.0f, v.d[2]) + C3[a];
-            const int game = static_cast<int>(std::min(255.0f, c * v.m[a] + emi[a]));
-            if (std::abs(game - out[a]) > 1) {
-                g_other.fetch_add(1, std::memory_order_relaxed);
-                return;
+    Vertex vx[62];
+    // the game's colour for the light amounts in vx: what the program wrote, every vertex to one step?
+    const auto matches = [&]() {
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const std::int32_t *out = ints(first + 2 + 3 * i);
+            for (int a = 0; a < 3; ++a) {
+                const float c = C0[a] * std::max(0.0f, vx[i].d[0]) + C1[a] * std::max(0.0f, vx[i].d[1]) + C2[a] * std::max(0.0f, vx[i].d[2]) + C3[a];
+                if (std::abs(static_cast<int>(std::min(255.0f, c * vx[i].m[a] + emi[a])) - out[a]) > 1) return false;
             }
         }
+        return true;
+    };
+    bool ok = false, rigid = false;
+    // skinned: 5 quadwords a vertex (place, normal, texture coordinates and intensity, 8 weights), the lights at 68-70 in the palette's space
+    const int count = ints(3)[0];
+    if (n <= 38 && count >= 1 && count <= 8) {
+        const float *L0 = floats(68), *L1 = floats(69), *L2 = floats(70);
+        bool finite = true;
+        for (const float *v : {L0, L1, L2})
+            for (int a = 0; a < 3; ++a) finite = finite && std::isfinite(v[a]);
+        for (int k = 0; k < count && finite; ++k)
+            for (int c = 0; c < 3; ++c)
+                for (int a = 0; a < 3; ++a) finite = finite && std::isfinite(floats(4 + 4 * k + c)[a]);
+        if (finite) {
+            for (std::uint32_t i = 0; i < n; ++i) {
+                const std::uint32_t r = base + 2 + 5 * i;
+                const std::int32_t *nv = ints(r + 1), *st = ints(r + 2), *w0 = ints(r + 3), *w1 = ints(r + 4);
+                const float nm[3] = {nv[0] / 32768.0f, nv[1] / 32768.0f, nv[2] / 32768.0f}, k = st[3] / 4096.0f;
+                float ns[3] = {0, 0, 0};   // the skinned normal, as the program blends it (not made unit)
+                for (int b = 0; b < count; ++b) {
+                    const float w = (b < 4 ? w0[b] : w1[b - 4]) / 4096.0f;
+                    if (w == 0.0f) continue;
+                    const float *c0 = floats(4 + 4 * b), *c1 = floats(5 + 4 * b), *c2 = floats(6 + 4 * b);
+                    for (int a = 0; a < 3; ++a) ns[a] += w * (c0[a] * nm[0] + c1[a] * nm[1] + c2[a] * nm[2]);
+                }
+                for (int l = 0; l < 3; ++l) vx[i].d[l] = L0[l] * ns[0] + L1[l] * ns[1] + L2[l] * ns[2];
+                for (int a = 0; a < 3; ++a) vx[i].m[a] = mat[a] * k;
+            }
+            ok = matches();
+        }
+    }
+    // rigid: 3 quadwords a vertex (place, normal, texture coordinates and intensity), the lights at 72-75 in the object's own space. The
+    // world is lit so too, and a wall lit again beside its unlit parts shows a seam: only when the batch came from a character's model
+    // file (dmac.cpp marks the data VIF1 is sent: heads, hair, what hangs on one bone)
+    if (!ok && ps2::vif1_from_character()) {
+        const float *L0 = floats(72), *L1 = floats(73), *L2 = floats(74), *L3 = floats(75);
+        bool finite = true;
+        for (const float *v : {L0, L1, L2, L3})
+            for (int a = 0; a < 4; ++a) finite = finite && std::isfinite(v[a]);
+        if (finite) {
+            for (std::uint32_t i = 0; i < n; ++i) {
+                const std::int32_t *nv = ints(base + 2 + 3 * i + 1), *st = ints(base + 2 + 3 * i + 2);
+                const float nm[3] = {nv[0] / 32768.0f, nv[1] / 32768.0f, nv[2] / 32768.0f}, k = st[3] / 4096.0f;
+                for (int l = 0; l < 3; ++l) vx[i].d[l] = L0[l] * nm[0] + L1[l] * nm[1] + L2[l] * nm[2] + L3[l];
+                for (int a = 0; a < 3; ++a) vx[i].m[a] = mat[a] * k;
+            }
+            ok = rigid = matches();
+        }
+    }
+    if (!ok) {
+        g_other.fetch_add(1, std::memory_order_relaxed);
+        return;
     }
     // lit again: the same lights, colours and material, the falloff wrapped
     const auto wrap = [](float d) { const float x = std::max(0.0f, (d + 0.5f) / 1.5f); return x * x; };
@@ -608,7 +640,7 @@ std::atomic<std::uint64_t> g_lit{0}, g_other{0};
             out[a] = std::clamp(static_cast<int>(c * v.m[a] + emi[a]), 0, 255);
         }
     }
-    g_lit.fetch_add(1, std::memory_order_relaxed);
+    (rigid ? g_lit_rigid : g_lit).fetch_add(1, std::memory_order_relaxed);
 }
 }  // namespace charlight
 
@@ -1926,6 +1958,8 @@ namespace ps2 {
 void set_char_light(int mode) { ps2::vu::charlight::g_mode.store(std::clamp(mode, 0, 1), std::memory_order_relaxed); }
 int char_light() { return ps2::vu::charlight::g_mode.load(std::memory_order_relaxed); }
 void char_light_counts(unsigned long long &lit, unsigned long long &other) {
-    lit = ps2::vu::charlight::g_lit.load(std::memory_order_relaxed), other = ps2::vu::charlight::g_other.load(std::memory_order_relaxed);
+    lit = ps2::vu::charlight::g_lit.load(std::memory_order_relaxed) + ps2::vu::charlight::g_lit_rigid.load(std::memory_order_relaxed);
+    other = ps2::vu::charlight::g_other.load(std::memory_order_relaxed);
 }
+void char_light_rigid(unsigned long long &rigid) { rigid = ps2::vu::charlight::g_lit_rigid.load(std::memory_order_relaxed); }
 }  // namespace ps2

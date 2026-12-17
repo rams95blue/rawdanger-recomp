@@ -42,6 +42,7 @@ void set_hud_fade(float visible);
 void set_char_light(int mode);
 int char_light();
 void char_light_counts(unsigned long long &lit, unsigned long long &other);
+void char_light_rigid(unsigned long long &rigid);   // of those lit, the rigid pieces (heads, hair)
 // rawdanger-recomp (v0.10.29): an upload the game made into block `bp` with buffer width `bw` (one PS2_KEEP_UPLOADS names), as passed:
 // raster order, an index (4 or 8 bits) or a colour (32) per pixel, on a canvas the buffer's width; serial changes with each upload into it
 bool kept_upload(std::uint32_t bp, std::uint32_t bw, std::uint32_t &psm, std::uint32_t &width, std::uint32_t &height, std::vector<std::uint32_t> &px,

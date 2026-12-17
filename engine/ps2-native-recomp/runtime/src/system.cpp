@@ -3924,6 +3924,19 @@ void soft_skin_rotation(std::uint32_t bone, float out[9]) {
 }
 }  // namespace
 }  // namespace (the public part of the soft regions, ps2/system.hpp)
+// rawdanger-recomp (v0.10.29, docs/MODELS.md "Lighting"): whether the data VIF1 is sent now is a character's piece, for the softer
+// character lighting's rigid pieces. dmac.cpp tells each tag of VIF1's chain: a call whose target follows a piece header (0x30 bytes:
+// 0x58, 0, 4, ...) and starts with a ret tag is a character's piece (a model file or a soft region's copy of one); the ret tag there
+// carries its batches (UNPACKs and MSCNTs), so VU1's kicks while it is sent are that piece's. Any other tag ends it. (Model files'
+// sizes are not known: between them lies map data, which a range would take for a character's.)
+bool g_vif1_from_char = false, g_call_is_piece = false;
+void note_vif1_tag(std::uint32_t id, bool call_to_piece) {
+    if (id == 5) g_call_is_piece = call_to_piece, g_vif1_from_char = false;
+    else if (id == 6) g_vif1_from_char = g_call_is_piece, g_call_is_piece = false;
+    else g_vif1_from_char = false;
+}
+bool vif1_from_character() { return g_vif1_from_char; }
+
 // dmac.cpp: a DMA call on VIF1's channel into a model file with copies: the copy of the character whose bones made the palette
 // before it (tag_at: the call's tag), or the file itself
 std::uint32_t soft_call(std::uint32_t target, std::uint32_t tag_at) {

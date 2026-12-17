@@ -9430,7 +9430,7 @@ index bf1c207..31aa0f3 100644
 +
  }
 diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
-index 55ea77d..a5b2142 100644
+index 55ea77d..d09e9bb 100644
 --- a/runtime/include/ps2/system.hpp
 +++ b/runtime/include/ps2/system.hpp
 @@ -43,7 +43,9 @@ struct Options {
@@ -9444,7 +9444,7 @@ index 55ea77d..a5b2142 100644
      unsigned language = 0;  // --language: the console's language the game reads (1 English ... 7 Portuguese); 0 leaves PS2_LANGUAGE in charge
      bool rate_forced = false;
      std::uint64_t max_frames = 0;
-@@ -142,6 +144,78 @@ bool load_state(const std::uint8_t *data, std::size_t size);
+@@ -142,6 +144,82 @@ bool load_state(const std::uint8_t *data, std::size_t size);
  bool halted();
  const std::string &halt_reason();
  std::uint64_t frame_count();
@@ -9505,6 +9505,10 @@ index 55ea77d..a5b2142 100644
 +std::uint32_t soft_call(std::uint32_t target, std::uint32_t tag_at);   // dmac.cpp: a call on VIF1's chain, sent to a copy or not
 +const std::uint8_t *soft_window(std::uint32_t address);                // dmac.cpp: a copy's bytes (0x0A000000..)
 +bool soft_window_on();
++// rawdanger-recomp (v0.10.29): dmac.cpp tells each tag of VIF1's chain (its id; for a call, whether it goes to a character's piece);
++// vif1_from_character: the data sent now is a character's piece, for the softer character lighting's rigid pieces (vu_micro.cpp)
++void note_vif1_tag(std::uint32_t id, bool call_to_piece);
++bool vif1_from_character();
 +void set_anim_gain(float gain);   // debug: the layers bigger (1 as made)
 +float anim_gain();
 +float head_test();
@@ -9523,7 +9527,7 @@ index 55ea77d..a5b2142 100644
  
  bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
  
-@@ -163,7 +237,18 @@ void start_render_thread();
+@@ -163,7 +241,18 @@ void start_render_thread();
  void start_vu_thread();
  // The emulation thread is about to read or write the memory of VU1 itself: wait until the vector unit thread has done what was posted
  // to it (VIF1 packets, programs), as the console would have by then. Nothing happens without that thread or when it has nothing to do.
@@ -9543,7 +9547,7 @@ index 55ea77d..a5b2142 100644
  void run_vu_thread();
  double vu_thread_idle_ms();
  std::uint64_t vu1_interpreted_calls();
-@@ -175,6 +260,11 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
+@@ -175,6 +264,11 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
  void wait_render_work(int timeout_ms);
  void wake_render_thread();
  bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
@@ -9555,7 +9559,7 @@ index 55ea77d..a5b2142 100644
  bool parse_press(const std::string &spec, Press &press);
  bool parse_axis(const std::string &spec, AxisPress &press);
  bool load_patches(const std::string &path);
-@@ -205,9 +295,15 @@ bool memory_card_image(std::vector<std::uint8_t> &out, bool wait);
+@@ -205,9 +299,15 @@ bool memory_card_image(std::vector<std::uint8_t> &out, bool wait);
  int save_memory_card_after_crash(const char **where);
  
  // --- Keys of a window run (docs/play-keys.md): F5 quick save, F8 quick load, F9 problem report ---
@@ -9572,7 +9576,7 @@ index 55ea77d..a5b2142 100644
  // What the player should be told. kind: 0 working on it, 1 saved, 2 loaded, 3 report written, 4 trouble. Returns the newest message
  // that was not taken yet.
  struct QuickNotice {
-@@ -229,6 +325,7 @@ std::string quick_newest_state();
+@@ -229,6 +329,7 @@ std::string quick_newest_state();
  // replay_begin reads the file named by --replay (false and a message when it cannot); replay_active is true during such a run.
  bool replay_begin();
  bool replay_active();
@@ -9581,7 +9585,7 @@ index 55ea77d..a5b2142 100644
  int replay_status();
  // A recording of this run from its start (after --load-state, else from power-on); main calls it once before run().
 diff --git a/runtime/include/ps2/video.hpp b/runtime/include/ps2/video.hpp
-index 6f9cdb4..0254a22 100644
+index 6f9cdb4..086d306 100644
 --- a/runtime/include/ps2/video.hpp
 +++ b/runtime/include/ps2/video.hpp
 @@ -1,4 +1,6 @@
@@ -9591,7 +9595,7 @@ index 6f9cdb4..0254a22 100644
  #include <cstdint>
  
  namespace ps2 {
-@@ -8,6 +10,127 @@ namespace ps2 {
+@@ -8,6 +10,128 @@ namespace ps2 {
  // bit 1: soft enlargement (a smooth blend everywhere) instead of the sharp one (hard pixels, only their borders blend).
  void set_video_options(std::uint32_t options);
  std::uint32_t video_options();
@@ -9627,6 +9631,7 @@ index 6f9cdb4..0254a22 100644
 +void set_char_light(int mode);
 +int char_light();
 +void char_light_counts(unsigned long long &lit, unsigned long long &other);
++void char_light_rigid(unsigned long long &rigid);   // of those lit, the rigid pieces (heads, hair)
 +// rawdanger-recomp (v0.10.29): an upload the game made into block `bp` with buffer width `bw` (one PS2_KEEP_UPLOADS names), as passed:
 +// raster order, an index (4 or 8 bits) or a colour (32) per pixel, on a canvas the buffer's width; serial changes with each upload into it
 +bool kept_upload(std::uint32_t bp, std::uint32_t bw, std::uint32_t &psm, std::uint32_t &width, std::uint32_t &height, std::vector<std::uint32_t> &px,
@@ -9860,7 +9865,7 @@ index 3e14cda..e703233 100644
          c.pc = pc | kUnwind;
          return;
 diff --git a/runtime/src/dmac.cpp b/runtime/src/dmac.cpp
-index 0319061..95d7ba0 100644
+index 0319061..6c773b8 100644
 --- a/runtime/src/dmac.cpp
 +++ b/runtime/src/dmac.cpp
 @@ -82,7 +82,7 @@ bool tag_data_in_ring(std::uint32_t chcr) {
@@ -9882,15 +9887,38 @@ index 0319061..95d7ba0 100644
      if (const std::uint8_t *vu = vu_window(address, false)) [[unlikely]] return vu;
      return g_ram + (address & (kRamSize - 16));
  }
-@@ -494,6 +497,8 @@ void run_chain(int ch) {
+@@ -481,7 +484,7 @@ void run_chain(int ch) {
+             std::memcpy(g_spr + (c.sadr & (kScratchpadSize - 1)), tagp, 16);
+             c.sadr = (c.sadr + 16) & (kScratchpadSize - 1);
+         }
+-        bool end = false;
++        bool end = false, piece_call = false;
+         const std::uint32_t tag_at = c.tadr;
+         std::uint32_t data = c.tadr + 16;
+         switch (id) {
+@@ -494,6 +497,14 @@ void run_chain(int ch) {
              if (asp < 2) c.asr[asp] = data + qwc * 16;
              c.chcr = (c.chcr & ~0x30u) | (std::min(asp + 1, 2u) << 4);
              c.tadr = addr_full;
 +            // rawdanger-recomp v0.10.26: a call into a model file is sent to the character's moved copy (soft regions)
 +            if (ch == 1 && !mfifo && soft_window_on()) c.tadr = soft_call(addr_full, tag_at);
++            if (ch == 1) {   // rawdanger-recomp v0.10.29: a call to a character's piece? (its header before it, a ret tag at it)
++                std::uint32_t head[3], first_tag[2];
++                std::memcpy(head, source(c.tadr - 0x30u), 12);
++                std::memcpy(first_tag, source(c.tadr), 8);
++                piece_call = head[0] == 0x58u && head[1] == 0u && head[2] == 4u && ((first_tag[0] >> 28) & 7u) == 6u;
++            }
              break;
          }
          case 6: {
+@@ -516,6 +527,7 @@ void run_chain(int ch) {
+             c.tadr = ring(c.tadr);
+         }
+         c.madr = data;
++        if (ch == 1) note_vif1_tag(id, piece_call);   // rawdanger-recomp v0.10.29 (softer character lighting)
+         if (ch == 2 && g_starts[2] <= 2) std::fprintf(stderr, "[dma] gif tag id %u qwc %u addr 0x%08X data 0x%08X\n", id, qwc, addr_full, data);
+         static const bool trace_tags = std::getenv("PS2_TRACE_DMA1") != nullptr;
+         if (trace_tags && ch == 1) std::fprintf(stderr, "[dma] ch1 tag at 0x%08X id %u qwc %u irq %d addr 0x%08X next 0x%08X\n", tag_at, id, qwc, irq ? 1 : 0, addr_full, c.tadr);
 diff --git a/runtime/src/ee_live.cpp b/runtime/src/ee_live.cpp
 index 3559ae6..ca0ab4a 100644
 --- a/runtime/src/ee_live.cpp
@@ -16872,7 +16900,7 @@ index 1ef2827..d7a67ad 100644
      std::lock_guard<std::mutex> hold(quick::g_notice_lock);
      if (!quick::g_notice_fresh) return false;
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index 5fa45f0..14bbf54 100644
+index 5fa45f0..6d6790e 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -32,6 +32,7 @@
@@ -17042,7 +17070,7 @@ index 5fa45f0..14bbf54 100644
  }
  
  std::atomic<double> g_vu_idle_ms{0.0};
-@@ -1550,6 +1655,2709 @@ void set_pad_connected(int pad, bool connected) {
+@@ -1550,6 +1655,2722 @@ void set_pad_connected(int pad, bool connected) {
      if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
      g_pad_in[pad].connected = connected;
  }
@@ -19315,6 +19343,19 @@ index 5fa45f0..14bbf54 100644
 +}
 +}  // namespace
 +}  // namespace (the public part of the soft regions, ps2/system.hpp)
++// rawdanger-recomp (v0.10.29, docs/MODELS.md "Lighting"): whether the data VIF1 is sent now is a character's piece, for the softer
++// character lighting's rigid pieces. dmac.cpp tells each tag of VIF1's chain: a call whose target follows a piece header (0x30 bytes:
++// 0x58, 0, 4, ...) and starts with a ret tag is a character's piece (a model file or a soft region's copy of one); the ret tag there
++// carries its batches (UNPACKs and MSCNTs), so VU1's kicks while it is sent are that piece's. Any other tag ends it. (Model files'
++// sizes are not known: between them lies map data, which a range would take for a character's.)
++bool g_vif1_from_char = false, g_call_is_piece = false;
++void note_vif1_tag(std::uint32_t id, bool call_to_piece) {
++    if (id == 5) g_call_is_piece = call_to_piece, g_vif1_from_char = false;
++    else if (id == 6) g_vif1_from_char = g_call_is_piece, g_call_is_piece = false;
++    else g_vif1_from_char = false;
++}
++bool vif1_from_character() { return g_vif1_from_char; }
++
 +// dmac.cpp: a DMA call on VIF1's channel into a model file with copies: the copy of the character whose bones made the palette
 +// before it (tag_at: the call's tag), or the file itself
 +std::uint32_t soft_call(std::uint32_t target, std::uint32_t tag_at) {
@@ -19752,7 +19793,7 @@ index 5fa45f0..14bbf54 100644
  // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
  void latch_pads_now() { latch_pads(); }
  std::uint16_t pad_rumble(int pad) { return iop::sio2::rumble(pad); }
-@@ -1676,6 +4484,7 @@ void enter_thread(Thread thread) {
+@@ -1676,6 +4497,7 @@ void enter_thread(Thread thread) {
  #elif defined(__APPLE__)
      pthread_setname_np(info.system);  // macOS names only the calling thread
  #endif
@@ -19844,10 +19885,10 @@ index e14a4e5..392b804 100644
          break;
      }
 diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
-index 91ea270..ec23a56 100644
+index 91ea270..460745d 100644
 --- a/runtime/src/vu_micro.cpp
 +++ b/runtime/src/vu_micro.cpp
-@@ -532,6 +532,86 @@ void note_runaway(std::uint32_t first) {
+@@ -532,6 +532,118 @@ void note_runaway(std::uint32_t first) {
      vif::describe_vu1();
  }
  
@@ -19860,11 +19901,13 @@ index 91ea270..ec23a56 100644
 +// in the palette's space; 76-79 their colours and the ambient; 60 the material; 61 the emissive). The game's colour is worked out again
 +// from them and, only when it is what the program wrote (every vertex of the batch, to one step), each vertex is lit again with a
 +// wrapped falloff, max(0, (d + 0.5) / 1.5) ^ 2: the same where the light is full, a gentler turn into the shade, and over all the
-+// directions a surface can face, as much light as max(0, d) gives (so the character is no lighter than his rigid pieces, the head). Rigid batches (the
++// directions a surface can face, as much light as max(0, d) gives. A character's rigid pieces (the head, hair: the rigid program, 3
++// quadwords a vertex, the lights at 72-75 in the object's space) are lit again too when their data came from a character's model file. Rigid batches (the
 +// world, and some of a character's pieces) are left as they are: lit again on their own, a wall shows a seam beside its unlit parts.
 +namespace charlight {
 +std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_CHAR_LIGHT"); return v && *v ? std::clamp(std::atoi(v), 0, 1) : 0; }()};
 +std::atomic<std::uint64_t> g_lit{0}, g_other{0};
++std::atomic<std::uint64_t> g_lit_rigid{0};
 +[[gnu::noinline]] void apply(Unit &u, std::uint32_t first) {
 +    const std::uint32_t Q = u.data_qwords;
 +    const auto ints = [&](std::uint32_t q) { return reinterpret_cast<std::int32_t *>(u.data + (q & (Q - 1)) * 16); };
@@ -19874,47 +19917,77 @@ index 91ea270..ec23a56 100644
 +    const std::uint32_t n = static_cast<std::uint32_t>(tag) & 0x7FFFu, nreg = static_cast<std::uint32_t>(tag >> 60) & 0xFu;
 +    std::uint32_t regs;
 +    std::memcpy(&regs, u.data + (first & (Q - 1)) * 16 + 8, 4);
-+    // a packet of ST, RGBAQ, XYZF2 a vertex, as many as its input's tag says, at most what 192 quadwords of input hold at 5 a vertex
-+    if (!n || n > 38 || nreg != 3 || (regs & 0xFFFu) != 0x412u) return;
++    // a packet of ST, RGBAQ, XYZF2 a vertex, as many as its input's tag says, at most what 192 quadwords of input hold
++    if (!n || n > 62 || nreg != 3 || (regs & 0xFFFu) != 0x412u) return;
 +    const std::uint32_t base = first - 192;
 +    if ((static_cast<std::uint32_t>(ints(base)[0]) & 0x7FFFu) != n) return;
-+    const int count = ints(3)[0];
-+    if (count < 1 || count > 8) return;
-+    const float *L0 = floats(68), *L1 = floats(69), *L2 = floats(70);
 +    const float *C0 = floats(76), *C1 = floats(77), *C2 = floats(78), *C3 = floats(79), *mat = floats(60), *emi = floats(61);
-+    for (const float *v : {L0, L1, L2, C0, C1, C2, C3, mat, emi})
++    for (const float *v : {C0, C1, C2, C3, mat, emi})
 +        for (int a = 0; a < 4; ++a)
 +            if (!std::isfinite(v[a]) || std::fabs(v[a]) > 4096.0f) return;
-+    for (int k = 0; k < count; ++k)
-+        for (int c = 0; c < 3; ++c)
-+            for (int a = 0; a < 3; ++a)
-+                if (!std::isfinite(floats(4 + 4 * k + c)[a])) return;
 +    struct Vertex { float d[3], m[3]; };
-+    Vertex vx[38];
-+    for (std::uint32_t i = 0; i < n; ++i) {
-+        const std::uint32_t r = base + 2 + 5 * i;
-+        const std::int32_t *nv = ints(r + 1), *st = ints(r + 2), *w0 = ints(r + 3), *w1 = ints(r + 4);
-+        const float nm[3] = {nv[0] / 32768.0f, nv[1] / 32768.0f, nv[2] / 32768.0f}, k = st[3] / 4096.0f;
-+        float ns[3] = {0, 0, 0};   // the skinned normal, as the program blends it (not made unit)
-+        for (int b = 0; b < count; ++b) {
-+            const float w = (b < 4 ? w0[b] : w1[b - 4]) / 4096.0f;
-+            if (w == 0.0f) continue;
-+            const float *c0 = floats(4 + 4 * b), *c1 = floats(5 + 4 * b), *c2 = floats(6 + 4 * b);
-+            for (int a = 0; a < 3; ++a) ns[a] += w * (c0[a] * nm[0] + c1[a] * nm[1] + c2[a] * nm[2]);
-+        }
-+        Vertex &v = vx[i];
-+        for (int l = 0; l < 3; ++l) v.d[l] = L0[l] * ns[0] + L1[l] * ns[1] + L2[l] * ns[2];
-+        for (int a = 0; a < 3; ++a) v.m[a] = mat[a] * k;
-+        // the game's colour, to check that this is such a batch
-+        const std::int32_t *out = ints(first + 2 + 3 * i);
-+        for (int a = 0; a < 3; ++a) {
-+            const float c = C0[a] * std::max(0.0f, v.d[0]) + C1[a] * std::max(0.0f, v.d[1]) + C2[a] * std::max(0.0f, v.d[2]) + C3[a];
-+            const int game = static_cast<int>(std::min(255.0f, c * v.m[a] + emi[a]));
-+            if (std::abs(game - out[a]) > 1) {
-+                g_other.fetch_add(1, std::memory_order_relaxed);
-+                return;
++    Vertex vx[62];
++    // the game's colour for the light amounts in vx: what the program wrote, every vertex to one step?
++    const auto matches = [&]() {
++        for (std::uint32_t i = 0; i < n; ++i) {
++            const std::int32_t *out = ints(first + 2 + 3 * i);
++            for (int a = 0; a < 3; ++a) {
++                const float c = C0[a] * std::max(0.0f, vx[i].d[0]) + C1[a] * std::max(0.0f, vx[i].d[1]) + C2[a] * std::max(0.0f, vx[i].d[2]) + C3[a];
++                if (std::abs(static_cast<int>(std::min(255.0f, c * vx[i].m[a] + emi[a])) - out[a]) > 1) return false;
 +            }
 +        }
++        return true;
++    };
++    bool ok = false, rigid = false;
++    // skinned: 5 quadwords a vertex (place, normal, texture coordinates and intensity, 8 weights), the lights at 68-70 in the palette's space
++    const int count = ints(3)[0];
++    if (n <= 38 && count >= 1 && count <= 8) {
++        const float *L0 = floats(68), *L1 = floats(69), *L2 = floats(70);
++        bool finite = true;
++        for (const float *v : {L0, L1, L2})
++            for (int a = 0; a < 3; ++a) finite = finite && std::isfinite(v[a]);
++        for (int k = 0; k < count && finite; ++k)
++            for (int c = 0; c < 3; ++c)
++                for (int a = 0; a < 3; ++a) finite = finite && std::isfinite(floats(4 + 4 * k + c)[a]);
++        if (finite) {
++            for (std::uint32_t i = 0; i < n; ++i) {
++                const std::uint32_t r = base + 2 + 5 * i;
++                const std::int32_t *nv = ints(r + 1), *st = ints(r + 2), *w0 = ints(r + 3), *w1 = ints(r + 4);
++                const float nm[3] = {nv[0] / 32768.0f, nv[1] / 32768.0f, nv[2] / 32768.0f}, k = st[3] / 4096.0f;
++                float ns[3] = {0, 0, 0};   // the skinned normal, as the program blends it (not made unit)
++                for (int b = 0; b < count; ++b) {
++                    const float w = (b < 4 ? w0[b] : w1[b - 4]) / 4096.0f;
++                    if (w == 0.0f) continue;
++                    const float *c0 = floats(4 + 4 * b), *c1 = floats(5 + 4 * b), *c2 = floats(6 + 4 * b);
++                    for (int a = 0; a < 3; ++a) ns[a] += w * (c0[a] * nm[0] + c1[a] * nm[1] + c2[a] * nm[2]);
++                }
++                for (int l = 0; l < 3; ++l) vx[i].d[l] = L0[l] * ns[0] + L1[l] * ns[1] + L2[l] * ns[2];
++                for (int a = 0; a < 3; ++a) vx[i].m[a] = mat[a] * k;
++            }
++            ok = matches();
++        }
++    }
++    // rigid: 3 quadwords a vertex (place, normal, texture coordinates and intensity), the lights at 72-75 in the object's own space. The
++    // world is lit so too, and a wall lit again beside its unlit parts shows a seam: only when the batch came from a character's model
++    // file (dmac.cpp marks the data VIF1 is sent: heads, hair, what hangs on one bone)
++    if (!ok && ps2::vif1_from_character()) {
++        const float *L0 = floats(72), *L1 = floats(73), *L2 = floats(74), *L3 = floats(75);
++        bool finite = true;
++        for (const float *v : {L0, L1, L2, L3})
++            for (int a = 0; a < 4; ++a) finite = finite && std::isfinite(v[a]);
++        if (finite) {
++            for (std::uint32_t i = 0; i < n; ++i) {
++                const std::int32_t *nv = ints(base + 2 + 3 * i + 1), *st = ints(base + 2 + 3 * i + 2);
++                const float nm[3] = {nv[0] / 32768.0f, nv[1] / 32768.0f, nv[2] / 32768.0f}, k = st[3] / 4096.0f;
++                for (int l = 0; l < 3; ++l) vx[i].d[l] = L0[l] * nm[0] + L1[l] * nm[1] + L2[l] * nm[2] + L3[l];
++                for (int a = 0; a < 3; ++a) vx[i].m[a] = mat[a] * k;
++            }
++            ok = rigid = matches();
++        }
++    }
++    if (!ok) {
++        g_other.fetch_add(1, std::memory_order_relaxed);
++        return;
 +    }
 +    // lit again: the same lights, colours and material, the falloff wrapped
 +    const auto wrap = [](float d) { const float x = std::max(0.0f, (d + 0.5f) / 1.5f); return x * x; };
@@ -19927,14 +20000,14 @@ index 91ea270..ec23a56 100644
 +            out[a] = std::clamp(static_cast<int>(c * v.m[a] + emi[a]), 0, 255);
 +        }
 +    }
-+    g_lit.fetch_add(1, std::memory_order_relaxed);
++    (rigid ? g_lit_rigid : g_lit).fetch_add(1, std::memory_order_relaxed);
 +}
 +}  // namespace charlight
 +
  // A packet that runs past the end of the data memory goes on at its start; the queue wants it in one piece.
  __attribute__((noinline)) void xgkick_wrapped(Unit &u, std::uint32_t first, std::uint32_t count) {
      std::uint8_t buffer[16 * 1024 + 16];
-@@ -545,6 +625,7 @@ __attribute__((noinline)) void xgkick_wrapped(Unit &u, std::uint32_t first, std:
+@@ -545,6 +657,7 @@ __attribute__((noinline)) void xgkick_wrapped(Unit &u, std::uint32_t first, std:
  // which gif::transfer copies before it returns, so nothing is copied twice and no 16 KiB buffer is set up for each kick.
  void xgkick(Unit &u, std::uint32_t address) {
      if (g_reference_dry) return;
@@ -19942,7 +20015,7 @@ index 91ea270..ec23a56 100644
      const std::uint32_t qwords = u.data_qwords, first = address & (qwords - 1);
      std::uint32_t q = first, count = 0;
      bool done = false, cut = false;
-@@ -1299,6 +1380,33 @@ void time_note(std::uint64_t key, std::uint64_t ticks) {
+@@ -1299,6 +1412,33 @@ void time_note(std::uint64_t key, std::uint64_t ticks) {
  void run_entry(int unit, std::uint32_t pc) {
      if (unit == 1) g_trace_vu1_pc = pc;
      if (unit == 1) { static const bool log_runs = std::getenv("PS2_TRACE_VU1RUN") != nullptr; if (log_runs) std::fprintf(stderr, "[vu1-run] pc %X\n", pc); }
@@ -19976,7 +20049,7 @@ index 91ea270..ec23a56 100644
      // Compiled programs are the default; retain an interpreter override for
      // differential checks and diagnosing newly recorded programs.
      static const bool interpret_only = std::getenv("PS2_VU_INTERPRET") != nullptr;
-@@ -1812,3 +1920,12 @@ void known_flush_miss(u32x4 x) {
+@@ -1812,3 +1952,14 @@ void known_flush_miss(u32x4 x) {
  }
  }
  #endif
@@ -19986,8 +20059,10 @@ index 91ea270..ec23a56 100644
 +void set_char_light(int mode) { ps2::vu::charlight::g_mode.store(std::clamp(mode, 0, 1), std::memory_order_relaxed); }
 +int char_light() { return ps2::vu::charlight::g_mode.load(std::memory_order_relaxed); }
 +void char_light_counts(unsigned long long &lit, unsigned long long &other) {
-+    lit = ps2::vu::charlight::g_lit.load(std::memory_order_relaxed), other = ps2::vu::charlight::g_other.load(std::memory_order_relaxed);
++    lit = ps2::vu::charlight::g_lit.load(std::memory_order_relaxed) + ps2::vu::charlight::g_lit_rigid.load(std::memory_order_relaxed);
++    other = ps2::vu::charlight::g_other.load(std::memory_order_relaxed);
 +}
++void char_light_rigid(unsigned long long &rigid) { rigid = ps2::vu::charlight::g_lit_rigid.load(std::memory_order_relaxed); }
 +}  // namespace ps2
 diff --git a/scripts/fetch_dxc.sh b/scripts/fetch_dxc.sh
 index 5516819..202a0e6 100755

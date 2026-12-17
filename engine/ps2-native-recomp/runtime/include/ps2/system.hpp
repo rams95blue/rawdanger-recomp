@@ -201,6 +201,10 @@ std::string soft_mark_nearest();  // the nearest character's model given a bust 
 std::uint32_t soft_call(std::uint32_t target, std::uint32_t tag_at);   // dmac.cpp: a call on VIF1's chain, sent to a copy or not
 const std::uint8_t *soft_window(std::uint32_t address);                // dmac.cpp: a copy's bytes (0x0A000000..)
 bool soft_window_on();
+// rawdanger-recomp (v0.10.29): dmac.cpp tells each tag of VIF1's chain (its id; for a call, whether it goes to a character's piece);
+// vif1_from_character: the data sent now is a character's piece, for the softer character lighting's rigid pieces (vu_micro.cpp)
+void note_vif1_tag(std::uint32_t id, bool call_to_piece);
+bool vif1_from_character();
 void set_anim_gain(float gain);   // debug: the layers bigger (1 as made)
 float anim_gain();
 float head_test();

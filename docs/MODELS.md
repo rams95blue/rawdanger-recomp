@@ -102,6 +102,18 @@ the shade, and over all directions the same amount of light (measured on the her
 stays matched). Rigid batches are left as they are: the world is lit by the rigid program too, and a wall lit again on its own
 showed a seam beside its other parts. The game's memory and programs are not changed.
 
+**A character's rigid pieces too** (v0.10.29, later): heads, hair and what hangs on one bone are drawn by the rigid program, as the
+world's lit props are. They are told apart by where their data comes from: in VIF1's chain a character's piece is reached by a DMA
+**call** whose target follows a piece header (`0x58, 0, 4`) and starts with the **ret** tag that carries its batches (dmac.cpp,
+`note_vif1_tag`); the kicks while that ret tag's data is sent are the piece's (`ps2::vif1_from_character`). Measured in the relief
+center: 13 % of the characters' lit batches are rigid ones, every one of them matched the game's colours; doors, the window frame
+and the wall panels are not touched. (Model files' sizes are not known: the map's data lies between them, so an address range would
+take the world's props for a character's: tried, and the door was lit again.)
+
+**The world's light** is left as the game made it: most of a room (walls, floors) has its light painted into its vertex colours,
+with no light to soften; the few props lit like the characters (doors, frames, some panels) would show a seam against the painted
+parts beside them.
+
 A per-pixel light would need the normals carried to the GS rasterizer: a bigger change.
 
 ## What is shared

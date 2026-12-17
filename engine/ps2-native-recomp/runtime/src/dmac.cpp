@@ -484,7 +484,7 @@ void run_chain(int ch) {
             std::memcpy(g_spr + (c.sadr & (kScratchpadSize - 1)), tagp, 16);
             c.sadr = (c.sadr + 16) & (kScratchpadSize - 1);
         }
-        bool end = false;
+        bool end = false, piece_call = false;
         const std::uint32_t tag_at = c.tadr;
         std::uint32_t data = c.tadr + 16;
         switch (id) {
@@ -499,6 +499,12 @@ void run_chain(int ch) {
             c.tadr = addr_full;
             // rawdanger-recomp v0.10.26: a call into a model file is sent to the character's moved copy (soft regions)
             if (ch == 1 && !mfifo && soft_window_on()) c.tadr = soft_call(addr_full, tag_at);
+            if (ch == 1) {   // rawdanger-recomp v0.10.29: a call to a character's piece? (its header before it, a ret tag at it)
+                std::uint32_t head[3], first_tag[2];
+                std::memcpy(head, source(c.tadr - 0x30u), 12);
+                std::memcpy(first_tag, source(c.tadr), 8);
+                piece_call = head[0] == 0x58u && head[1] == 0u && head[2] == 4u && ((first_tag[0] >> 28) & 7u) == 6u;
+            }
             break;
         }
         case 6: {
@@ -521,6 +527,7 @@ void run_chain(int ch) {
             c.tadr = ring(c.tadr);
         }
         c.madr = data;
+        if (ch == 1) note_vif1_tag(id, piece_call);   // rawdanger-recomp v0.10.29 (softer character lighting)
         if (ch == 2 && g_starts[2] <= 2) std::fprintf(stderr, "[dma] gif tag id %u qwc %u addr 0x%08X data 0x%08X\n", id, qwc, addr_full, data);
         static const bool trace_tags = std::getenv("PS2_TRACE_DMA1") != nullptr;
         if (trace_tags && ch == 1) std::fprintf(stderr, "[dma] ch1 tag at 0x%08X id %u qwc %u irq %d addr 0x%08X next 0x%08X\n", tag_at, id, qwc, irq ? 1 : 0, addr_full, c.tadr);
