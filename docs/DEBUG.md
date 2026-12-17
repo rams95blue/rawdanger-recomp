@@ -151,6 +151,9 @@ docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and 
 - Also from the merge: the Display page's F11 label was on Widescreen (the pages' labels are now checked against their rows when
   building), the overscan crop is kept in keys.ini (`overscan = off, 3, 5, 7, 10`), and the overclock's budget is capped again.
 
+- **Settings > Debug > Character light** (keys.ini `character_light`, also Settings > Options): the skinned characters lit again with
+  the game's own lights and a gentler falloff into the shade; the row counts the batches lit and those checked and left (their colours
+  were not the game's formula's: not lit again). How: docs/MODELS.md, "Lighting".
 - **Settings > Debug > Dynamic HUD** (keys.ini `hud`, also Settings > Options "HUD shows"): the game's HUD fades while the hero
   stands still, dry and warm; the row shows how visible it is now. How it finds the HUD: docs/UI.md, "The HUD".
 - **`PS2_KEEP_UPLOADS=BLOCK,BLOCK`** (hex): the uploads into those blocks are kept as they pass, for the window (`ps2::kept_upload`):

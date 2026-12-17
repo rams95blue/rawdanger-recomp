@@ -304,7 +304,8 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.29: the merge's GPU changes, each turned off while playing (docs/DEBUG.md): rows -45 to -48
                       kGpuSwitchRow0 = static_cast<std::size_t>(-45),
                       // v0.10.29: the dynamic HUD (rows -45 to -48 are the GPU switches)
-                      kHudRow = static_cast<std::size_t>(-49);
+                      kHudRow = static_cast<std::size_t>(-49),
+                      kCharLightRow = static_cast<std::size_t>(-50);   // v0.10.29: softer character lighting
 // (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
 constexpr const char *kGpuSwitchText[4] = {"GPU (merge): uploads in 8 x 8 squares (off: one thread a pixel, as before)",
                                            "GPU (merge): snapshot cut to the pages read (off: the one range, as before)",
@@ -541,6 +542,7 @@ void keep_scene_request();
 void set_notice(const std::string &text);
 void set_live_map(int what, int d);
 void set_hud_show(bool moving);
+void set_char_light(bool soft);
 #ifdef PS2_GPU
 void set_texture_packs_saved(bool on);
 #endif
@@ -1683,7 +1685,8 @@ void load_keys() {
     ps2::set_ambient_occlusion(g_keys.ambient_occlusion);
     g_master_volume = std::clamp(g_keys.master_volume, 0, 100);
     lens_rain::set_level(g_keys.lens_rain);
-    g_overscan = std::clamp(g_keys.overscan, 0, kOverscanCount - 1);   // v0.10.29: kept in keys.ini (the merge left it for one run)
+    g_overscan = std::clamp(g_keys.overscan, 0, kOverscanCount - 1);
+    ps2::set_char_light(g_keys.char_light);   // v0.10.29   // v0.10.29: kept in keys.ini (the merge left it for one run)
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
     apply_video_options();
@@ -2580,6 +2583,13 @@ void menu_paint(bool show_again) {
                     debug_row(kLiveMapZoomRow, "Live map: scale (1 is the map screen's own, 2 three quarters, 3 half)", "< " + std::to_string(g_keys.live_map_zoom) + " >");
                     debug_row(kLiveMapCornerRow, "Live map: corner", std::string("< ") + keymap::live_map_corner_word(g_keys.live_map_corner) + " >");
                     debug_row(kLiveMapOpacityRow, "Live map: opacity", "< " + std::to_string(g_keys.live_map_opacity) + " % >");
+                    {
+                        unsigned long long lit = 0, other = 0;
+                        ps2::char_light_counts(lit, other);
+                        debug_row(kCharLightRow, "Character light: the skinned characters lit again, gentler into the shade (" + std::to_string(lit) +
+                                                     " batches lit, " + std::to_string(other) + " checked and left)",
+                                  g_keys.char_light ? "<  soft  >" : "<  game  >");
+                    }
                     if (ps2::hud_fade_known())
                         debug_row(kHudRow, "Dynamic HUD: the game's HUD fades while the hero stands still, dry and warm (now " +
                                                std::to_string(static_cast<int>(dynhud::g_fade * 100.0f + 0.5f)) + " %)",
@@ -3524,6 +3534,9 @@ void native_option_rows() {
         if (blur_section() >= 0)
             spin("PS2 filter", "The game's own picture filter", [] { return std::string(post_filter_on() ? "ON" : "OFF"); }, command(Command::game_blur));
         // v0.10.28: the live map
+        // v0.10.29: softer character lighting
+        spin("Character light", "The game's lights, turning gently into the shade", [] { return std::string(g_keys.char_light ? "SOFT" : "GAME"); },
+             [](int) { set_char_light(!g_keys.char_light); });
         // v0.10.29: the dynamic HUD
         if (ps2::hud_fade_known())
             spin("HUD shows", "While moving (or wet, or cold), or always", [] { return std::string(g_keys.hud_show ? "MOVING" : "ALWAYS"); },
@@ -3574,6 +3587,15 @@ void native_option_rows() {
         };
         rows.push_back(std::move(r));
     }
+}
+
+// rawdanger-recomp v0.10.29: softer character lighting, kept in keys.ini
+void set_char_light(bool soft) {
+    g_keys.char_light = soft ? 1 : 0;
+    ps2::set_char_light(g_keys.char_light);
+    rewrite_keys_file([](const std::string &t) { return keymap::with_char_light(t, g_keys.char_light); }, "character light");
+    g_recomp_note = soft ? "Character light: soft (the game's lights, turning gently into the shade)" : "Character light: as the game lights them";
+    set_notice(g_recomp_note);
 }
 
 // rawdanger-recomp v0.10.29: the dynamic HUD on (moving) or off (always), kept in keys.ini
@@ -4020,6 +4042,10 @@ void menu_command(quickmenu::Command c, int step) {
                                                  "Short one."};
             ps2::show_game_message(kTests[n++ % 3], -1);
             g_recomp_note = "Queued: it shows while playing, once the game's window is free (close the menu)";
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kCharLightRow) {
+            set_char_light(!g_keys.char_light);
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kHudRow) {

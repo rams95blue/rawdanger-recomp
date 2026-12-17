@@ -69,6 +69,7 @@ struct Config {
     // live_map_zoom = 1 to 3 (1 the map screen's own scale, 2 three quarters, 3 half), live_map_corner = top right / top left / bottom right / bottom left, live_map_opacity = 40 to 100)
     int live_map = 2, live_map_zoom = 1, live_map_corner = 0, live_map_opacity = 100;
     int live_map_turn = 1;   // keys.ini live_map_turn = player (the drawing turns, where he faces is up) / north
+    int char_light = 1;      // v0.10.29: keys.ini character_light = soft (the game's lights, a wrapped falloff) / game
     int hud_show = 1;        // v0.10.29: keys.ini hud = moving (the game's HUD fades while the hero stands still and nothing needs it) / always
     int live_map_show = 1;   // keys.ini live_map_show = moving (shown while he moves, turns or reaches a floor, then fades) / always
     int key_prompts = 1;       // rawdanger-recomp: the game's texts show the keys instead of the PlayStation symbols (0: the symbols)
@@ -122,7 +123,8 @@ std::string with_integer_scale(const std::string &file_text, int on);
 std::string with_menu_skin(const std::string &file_text, int skin);
 std::string with_reverb(const std::string &file_text, int on);
 std::string with_extra_voices(const std::string &file_text, int on);
-std::string with_hud(const std::string &file_text, int moving);   // v0.10.29: the 'hud' line (moving / always)   // v0.10.29 (ai_voices before)
+std::string with_hud(const std::string &file_text, int moving);
+std::string with_char_light(const std::string &file_text, int soft);   // v0.10.29: the 'character_light' line (soft / game)   // v0.10.29: the 'hud' line (moving / always)   // v0.10.29 (ai_voices before)
 std::string with_overscan(const std::string &file_text, int preset);  // the 'overscan' line (off, 3, 5, 7, 10)
 std::string with_record_ask(const std::string &file_text, int on);
 std::string with_record_pictures(const std::string &file_text, int on);

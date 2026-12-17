@@ -86,10 +86,23 @@ Found with `PS2_DUMP_VU1_ENTRY` and a GS log of which VU1 program sent each stri
   So the light is per room (the matrices come with the batch), Lambert, with no specular; between vertices it is only
   interpolated (Gouraud), which is what flattens the low-polygon faces.
 
-What a better vertex lighting could be, from here: the same kick-time access as above (the input and the packet are both in VU1's
-memory when XGKICK runs, in `vu::xgkick`) lets the engine light each vertex again with the game's own lights and colours, but a
-softer model (a wrapped Lambert, `((n.L + w) / (1 + w))^2`, so the light does not stop dead at the faces turned away; the
-normals renormalized after skinning). A per-pixel light would need the normals carried to the GS rasterizer: a bigger change.
+- **The skinned characters' lit program** (e.g. 0xFE8, run on from 0x1010; the hero's body, arms and legs): 5 quadwords a vertex
+  in (place, normal / 32768 with the place's scale in w, texture coordinates with the vertex's intensity in w / 4096, 8 weights),
+  the normal skinned through the bone palette (data 4..., its size at 3.x) as 0x568 does, then lit with the lights at **68-70**
+  (the same lights, in the palette's space; the rigid program's 72-75 are them turned into each object's own), the colour matrix
+  76-79, the material 60 (times the vertex's intensity) and the emissive 61. Texture coordinates go through a matrix at 64-67.
+  Out: ST, RGBAQ, XYZF2 a vertex.
+
+**Softer character lighting** (v0.10.29, keys.ini `character_light = soft | game`, Settings > Options "Character light",
+Settings > Debug with its counts; `PS2_CHAR_LIGHT=0|1` without a window): as a skinned lit batch is kicked (`vu::xgkick`), its
+input and the room's light are still in VU1's memory, so the engine works the game's colour out again for every vertex and, only
+when that is what the program wrote (to one step, the whole batch), lights the batch again with the same lights, colours and
+material but a wrapped falloff, `max(0, (d + 0.5) / 1.5)^2` in place of `max(0, d)`: the same in full light, a gentler turn into
+the shade, and over all directions the same amount of light (measured on the hero: +0.3 of 255 on average, so his rigid head
+stays matched). Rigid batches are left as they are: the world is lit by the rigid program too, and a wall lit again on its own
+showed a seam beside its other parts. The game's memory and programs are not changed.
+
+A per-pixel light would need the normals carried to the GS rasterizer: a bigger change.
 
 ## What is shared
 

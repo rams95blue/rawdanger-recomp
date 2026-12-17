@@ -36,6 +36,12 @@ void present_skip_counts(unsigned long long &shown, unsigned long long &skipped)
 // rawdanger-recomp (v0.10.29): the dynamic HUD: how visible the game's HUD is (0 hidden .. 1 as the game draws it); known: PS2_HUD_TEX says
 // which textures it is
 void set_hud_fade(float visible);
+// rawdanger-recomp (v0.10.29): softer character lighting: the game's per-vertex light with a wrapped falloff (vu_micro.cpp, charlight),
+// only on batches whose colours it can work out to what the game wrote. 0 as the game, 1 soft; counts: batches lit again, checked
+// and left as they were
+void set_char_light(int mode);
+int char_light();
+void char_light_counts(unsigned long long &lit, unsigned long long &other);
 // rawdanger-recomp (v0.10.29): an upload the game made into block `bp` with buffer width `bw` (one PS2_KEEP_UPLOADS names), as passed:
 // raster order, an index (4 or 8 bits) or a colour (32) per pixel, on a canvas the buffer's width; serial changes with each upload into it
 bool kept_upload(std::uint32_t bp, std::uint32_t bw, std::uint32_t &psm, std::uint32_t &width, std::uint32_t &height, std::vector<std::uint32_t> &px,

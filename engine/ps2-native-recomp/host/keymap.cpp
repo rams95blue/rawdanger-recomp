@@ -315,6 +315,7 @@ std::string with_live_map(const std::string &file_text, const Config &c) {
     t = with_line(t, "livemapshow", std::string("live_map_show = ") + (c.live_map_show ? "moving" : "always"));
     return with_line(t, "livemapopacity", "live_map_opacity = " + std::to_string(c.live_map_opacity));
 }
+std::string with_char_light(const std::string &file_text, int soft) { return with_line(file_text, "characterlight", std::string("character_light = ") + (soft ? "soft" : "game")); }
 std::string with_hud(const std::string &file_text, int moving) { return with_line(file_text, "hud", std::string("hud = ") + (moving ? "moving" : "always")); }
 std::string with_overscan(const std::string &file_text, int preset) {
     static const char *const w[] = {"off", "3", "5", "7", "10"};
@@ -794,6 +795,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             continue;
         }
         if (name == "keysversion") continue;   // v0.10.28 (with_new_defaults)
+        if (name == "characterlight") {   // v0.10.29: softer character lighting
+            const std::string v = squash(value);
+            if (v == "soft" || v == "on") config.char_light = 1;
+            else if (v == "game" || v == "off") config.char_light = 0;
+            else bad("character_light is soft or game, ignored");
+            continue;
+        }
         if (name == "hud") {   // v0.10.29: the dynamic HUD
             const std::string v = squash(value);
             if (v == "moving" || v == "dynamic") config.hud_show = 1;
