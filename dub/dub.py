@@ -793,7 +793,7 @@ REPO = "rams95blue/rawdanger-recomp"
 
 def cmd_wizard(a):
     """Step by step: listen to each silent line's takes and keep one (dub/final), build dub/dub_pack.zip, open GitHub on the
-    release "dub-pack" (made as a pre-release, so the game's own release stays the latest) and the zip's folder, to attach it.
+    repository's dub/pack folder (the zip copied there, GitHub's upload page) and the zip's folder.
     Keys: 1-4 listen to a take, J the Japanese original, Enter keep the take last heard, R remake the line's takes, S skip,
     B back, Q stop and go to the pack.
     Each line shows who says it and how much each take sounds like them (take1 the closest)."""
@@ -938,28 +938,20 @@ def cmd_wizard(a):
     cmd_pack(a)
     zip_path = os.path.join(HERE, "dub_pack.zip")
     line()
-    line(" Publish it on GitHub, where the launcher's Extra voices button looks for it:")
-    line("   the release with the tag  dub-pack , the file named  dub_pack.zip , as a pre-release")
-    line("   (so the game's own release stays the latest). The page opens in your browser and the zip's folder")
-    line("   next to it: drag dub_pack.zip into the page's attachments box, then Publish (or Update) release.")
-    line(" Open them now? (Y / N)")
+    # v0.10.29: the pack lives in the repository, dub/pack/dub_pack.zip on main (the launcher fetches it from there when it builds
+    # the Enhanced Edition; the release "dub-pack" is only a second place)
+    in_repo = os.path.join(HERE, "pack", "dub_pack.zip")
+    os.makedirs(os.path.dirname(in_repo), exist_ok=True)
+    shutil.copyfile(zip_path, in_repo)
+    line(f" Copied to {in_repo}.")
+    line(" Publish it: commit and push dub/pack/dub_pack.zip to main (git), or upload it on GitHub's page for that folder.")
+    line(" Open GitHub's upload page and the zip's folder now? (Y / N)")
     if key() != "y":
         return
-    exists = False
-    try:
-        with urllib.request.urlopen(urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/tags/dub-pack",
-                                                           headers={"User-Agent": "rawdanger-recomp dub wizard"}), timeout=10) as r:
-            exists = r.status == 200
-    except Exception:
-        exists = False
-    if exists:
-        line(" The release dub-pack is there: its edit page opens (delete the old dub_pack.zip there, attach the new one).")
-        webbrowser.open(f"https://github.com/{REPO}/releases/edit/dub-pack")
-    else:
-        webbrowser.open(f"https://github.com/{REPO}/releases/new?tag=dub-pack&title=Voice%20pack%20(AI%20dub)&prerelease=1")
+    webbrowser.open(f"https://github.com/{REPO}/upload/main/dub/pack")
     if os.name == "nt":
-        subprocess.Popen(["explorer", "/select,", zip_path])
-    line(" Done here. After publishing, the launcher's Extra voices button downloads it.")
+        subprocess.Popen(["explorer", "/select,", in_repo])
+    line(" Done here. Once it is on main, the launcher fetches it by itself when it builds the Enhanced Edition.")
 
 
 def cmd_status(a):

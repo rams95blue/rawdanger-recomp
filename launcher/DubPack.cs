@@ -17,7 +17,11 @@ namespace RawDangerLauncher
 {
     public static class DubPack
     {
-        public const string Url = "https://github.com/rams95blue/rawdanger-recomp/releases/download/dub-pack/dub_pack.zip";
+        // v0.10.29: the pack lives in the repository (dub\pack\dub_pack.zip on main), the release "dub-pack" as a second place
+        public static readonly string[] Urls = {
+            "https://raw.githubusercontent.com/rams95blue/rawdanger-recomp/main/dub/pack/dub_pack.zip",
+            "https://github.com/rams95blue/rawdanger-recomp/releases/download/dub-pack/dub_pack.zip" };
+        public static string Url = Urls[0];   // the one that answered
         public static string Folder { get { return Path.Combine(Settings.ExeDir, "dub"); } }
         public static string TextFolder { get { return Path.Combine(Folder, "final_text"); } }
 
@@ -43,31 +47,44 @@ namespace RawDangerLauncher
         // unpacked from the same file (its ETag / size and date, in dub\pack_source.txt) is not fetched again.
         public static void Quiet(IWin32Window owner)
         {
-            string stamp;
-            try
+            string stamp = null;
+            foreach (string u in Urls)
             {
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;   // TLS 1.2
-                HttpWebRequest q = (HttpWebRequest)WebRequest.Create(Url);
-                q.Method = "HEAD";
-                q.Timeout = 10000;
-                q.AllowAutoRedirect = true;
-                q.UserAgent = "RawDangerPC/" + Program.Version + " (extra voices)";
-                using (HttpWebResponse r = (HttpWebResponse)q.GetResponse())
-                {
-                    if (r.StatusCode != HttpStatusCode.OK) { Program.Trace("extra voices: " + (int)r.StatusCode + ", skipped"); return; }
-                    string etag = r.Headers["ETag"];
-                    stamp = !string.IsNullOrEmpty(etag) ? etag : r.ContentLength + " " + r.LastModified.ToUniversalTime().ToString("s");
-                }
+                stamp = Ask(u);
+                if (stamp != null) { Url = u; break; }
             }
-            catch (Exception e) { Program.Trace("extra voices: none on GitHub or no network (" + e.Message + "), skipped"); return; }
+            if (stamp == null) return;
             string mark = Path.Combine(Folder, "pack_source.txt");
             try { if (Installed() != "" && File.Exists(mark) && File.ReadAllText(mark).Trim() == stamp) { Program.Trace("extra voices: up to date"); return; } }
             catch (Exception) { }
             if (Download(owner, true))
             {
                 try { File.WriteAllText(mark, stamp); } catch (Exception) { }
-                Program.Trace("extra voices: unpacked (" + Installed() + ")");
+                Program.Trace("extra voices: unpacked from " + Url + " (" + Installed() + ")");
             }
+        }
+
+        // the pack's stamp at one place (its ETag, or size and date), null when it is not there or cannot be reached
+        static string Ask(string url)
+        {
+            string stamp;
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;   // TLS 1.2
+                HttpWebRequest q = (HttpWebRequest)WebRequest.Create(url);
+                q.Method = "HEAD";
+                q.Timeout = 10000;
+                q.AllowAutoRedirect = true;
+                q.UserAgent = "RawDangerPC/" + Program.Version + " (extra voices)";
+                using (HttpWebResponse r = (HttpWebResponse)q.GetResponse())
+                {
+                    if (r.StatusCode != HttpStatusCode.OK) { Program.Trace("extra voices: " + url + ": " + (int)r.StatusCode); return null; }
+                    string etag = r.Headers["ETag"];
+                    stamp = !string.IsNullOrEmpty(etag) ? etag : r.ContentLength + " " + r.LastModified.ToUniversalTime().ToString("s");
+                }
+            }
+            catch (Exception e) { Program.Trace("extra voices: " + url + ": none there or no network (" + e.Message + ")"); return null; }
+            return stamp;
         }
 
         // quiet: no message at the end (the build's own fetch); true when the pack was unpacked
@@ -143,6 +160,12 @@ namespace RawDangerLauncher
         static string Unpack(string zip)
         {
             int files = 0;
+            // v0.10.29: what the last pack put in (dub\pack_files.txt): a line the new pack no longer has (a take taken out) goes, so
+            // the game is silent there again; files that did not come from a pack (the kit's own picks) are never touched
+            string listPath = Path.Combine(Folder, "pack_files.txt");
+            var before = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try { if (File.Exists(listPath)) foreach (string l in File.ReadAllLines(listPath)) if (l.Trim() != "") before.Add(l.Trim()); } catch (Exception) { }
+            var now = new System.Collections.Generic.List<string>();
             using (ZipArchive z = ZipFile.OpenRead(zip))
             {
                 foreach (ZipArchiveEntry e in z.Entries)
@@ -153,9 +176,15 @@ namespace RawDangerLauncher
                     string to = Path.Combine(Folder, rel);
                     Directory.CreateDirectory(Path.GetDirectoryName(to));
                     e.ExtractToFile(to, true);
+                    now.Add(rel);
+                    before.Remove(rel);
                     files++;
                 }
             }
+            foreach (string gone in before)
+                try { string f = Path.Combine(Folder, gone); if (!gone.Contains("..") && File.Exists(f)) { File.Delete(f); Program.Trace("extra voices: no longer in the pack: " + gone); } }
+                catch (Exception) { }
+            try { File.WriteAllLines(listPath, now.ToArray()); } catch (Exception) { }
             return Lang.L("Extra voices are in dub\\ (" + files + " files: " + Installed() + ").\n\nThe lines that had no voice are spoken from the next start of the game. "
                           + "The silent English lines go into the Enhanced Edition when it is built again (Rebuild).",
                           "追加ボイスを dub\\ に入れました（" + files + " ファイル: " + Installed() + "）。\n\n音声のなかった台詞は次回のゲーム起動から再生されます。"

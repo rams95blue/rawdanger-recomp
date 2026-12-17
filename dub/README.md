@@ -5,7 +5,8 @@ recording: a nurse, a guest, the restroom gag, and most often someone calling th
 found them (docs/VOICE_SWAP.md). This folder clones the English voice of each line's character from the game's own
 recordings and builds the result into the Enhanced Edition, in place of the silence.
 
-Everything runs on your computer, from your own discs; nothing of the discs or of the voices is in this project.
+Everything runs on your computer, from your own discs; nothing of the discs is in this project. The finished pack (the
+made lines only, `dub\pack\dub_pack.zip`) is, so players get it without running the kit.
 
 ## What you need
 
@@ -93,8 +94,8 @@ NPCs' talk. `UNVOICED_LINES.bat` (`dub.py text`) makes them in English and Japan
   pace kept; a take that runs on is made again. `dub\final_text\en|ja\KEY.wav`, `done.csv` lists what was kept.
 - It asks how many takes a line gets: **1** is the fastest (about half the time), 2 keeps the better of two, 3 the best of
   three. It resumes: stop it any time, run it again. `UNVOICED_LINES.bat --lang en` (or `ja`) for one language, `--only M1_01_00` for one map.
-- At the end, `dub\dub_pack.zip`: `final\` (the picked silent lines) and `final_text\`. Put it on the project's GitHub release
-  **dub-pack** as `dub_pack.zip`; the launcher downloads it into `dub\` by itself when it builds the Enhanced Edition.
+- At the end, `dub\dub_pack.zip`: `final\` (the picked silent lines) and `final_text\`. Put it in the repository as
+  `dub\pack\dub_pack.zip` (on main); the launcher downloads it into `dub\` by itself when it builds the Enhanced Edition.
 
 In the game the engine plays `final_text` when a line with no voice opens its box (the English or Japanese file, as the voices
 are set). Settings > Debug: the dub of unvoiced lines on / off, and each line's key in the log.
@@ -108,16 +109,18 @@ are set). Settings > Debug: the dub of unvoiced lines on / off, and each line's 
    again from the speaker's spoken lines, each take checked against their voice), **S** skips (offered again at the end),
    **B** goes back, **Q** stops picking.
 2. It asks whether the unvoiced lines go in too (not ready yet: No by default), then builds `dub\dub_pack.zip`.
-3. It opens GitHub on the release **dub-pack** (a new one, made as a pre-release so the game's own release stays the latest,
-   or the existing one's edit page) and the zip's folder: drag `dub_pack.zip` into the attachments, then Publish / Update.
+3. It copies the zip to `dub\pack\dub_pack.zip` and opens GitHub's upload page for that folder and the zip's folder: commit
+   and push it to main (or drag it into the page and commit there).
 
-The launcher downloads it (by itself, when it builds the Enhanced Edition; there is no button) from
-`https://github.com/rams95blue/rawdanger-recomp/releases/download/dub-pack/dub_pack.zip` into `dub\`. The zip holds
+The launcher downloads it (by itself, when it builds the Enhanced Edition; there is no button) from the repository,
+`https://raw.githubusercontent.com/rams95blue/rawdanger-recomp/main/dub/pack/dub_pack.zip` (the release **dub-pack**'s
+`dub_pack.zip` is a second place), into `dub\`. A line a newer pack no longer has is taken out again (`dub\pack_files.txt`
+lists what the last pack put in; the kit's own picks are never touched). The zip holds
 `final\NAME.wav` (the silent lines, NAME the game's voice file; `NAME.jp.wav` a Japanese one), `final_text\en|ja\KEY.wav` (the
 unvoiced lines, keys in `dub\data\text_lines.csv`) and `dub_pack.json`; any 16-bit PCM WAV works.
 
 Players do not have to press anything: when the launcher builds the Enhanced Edition it asks GitHub for that zip and, if it
-is there and not already unpacked (same file), puts it in `dub\` before the build. When the release has no zip, or there is no
+is there and not already unpacked (same file), puts it in `dub\` before the build. When neither place has the zip, or there is no
 network, the build goes on without a word. In the game, **Settings > Sound > Extra voices** turns them on or off:
 the voiceless lines at once, the silent English lines at the next Enhanced build (they are written into the disc).
 launcher.ini `ExtraVoices=0` (`VoicePack=0` before v0.10.29) stops the automatic fetch.
