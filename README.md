@@ -165,7 +165,7 @@ tools...** lists them with their links and where they are found (docs/BUILD_TOOL
 - Undub discs (Japanese voices modded into the US disc) are not compatible: the launcher marks them and says why.
 
 Docs: `docs\ROADMAP.md` (what is done and what is next, and the known bugs), `docs\DEBUG.md` (the debug tab, F9 recordings,
-environment switches), `docs\FRAMERATE.md`, `docs\CAMERA.md`, `docs\GRAPHICS.md`, `docs\DEMOS.md`, `docs\VOICE_SWAP.md`,
+environment switches), `docs\FRAMERATE.md`, `docs\CAMERA.md`, `docs\GRAPHICS.md`, `docs\DEMOS.md`, `docs\BETA_FINDINGS.md`, `docs\VOICE_SWAP.md`,
 `docs\NATIVE_RECOMP.md`.
 
 ## Tools (rd.py)
@@ -180,6 +180,7 @@ Run from the project folder (`rd.bat` or `python rd.py <command>`):
 | `rd.py framerate` / `rd.py eu` | the 30 / 60 steps tables made from the European program (docs/FRAMERATE.md) |
 | `rd.py ra-port` / `rd.py ra-logic` | the achievements set moved to the US program / written out in words |
 | `rd.py demos` | the two Japanese demo discs compared with retail |
+| `rd.py cutfind <what>` | find cut content: `strings`, `refs`, `calls`, `words` in a program; `ovdiff` of two overlays; `rootdiff`, `pkgdiff`, `extract`, `tim2` on discs (docs/BETA_FINDINGS.md) |
 | `rd.py engine-check` | what changed upstream in ps2-native-recomp, sorted by what helps Raw Danger |
 
 The rest of `rd.py` (setup, extract, compare, analyze, ghidra, config, recomp, build, run, voicepack, overlays) is the older

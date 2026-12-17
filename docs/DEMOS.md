@@ -38,7 +38,7 @@ are 12): Type-B lists 2128 files, Type-A fewer.
   marks "Downtown Station" beside the taxi repair shop, with nothing under it. Type-B has two more pages for it,
   `ATL_03_03_00_B1.DAT` (a long concourse, stairs down from both sides of the street, rooms along it) and `_B2.DAT` (two
   escalator runs and a platform end): the station's underground the release cut (TCRF's blocked area). Pictures:
-  `rd.py demos` reads them; the pages are one 4-bit TIM2 each (line art, black on clear). The map data for those floors is on no
+  `rd.py cutfind extract` takes them off the demo disc and `rd.py cutfind tim2` turns them into PNGs (docs/BETA_FINDINGS.md); the pages are one 4-bit TIM2 each (line art, black on clear). The map data for those floors is on no
   disc, so only the pages are left of it.
 - Still to look at: the clothing parts retail lacks under any name.
 
