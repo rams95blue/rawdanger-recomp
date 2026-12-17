@@ -315,6 +315,11 @@ std::string with_live_map(const std::string &file_text, const Config &c) {
     t = with_line(t, "livemapshow", std::string("live_map_show = ") + (c.live_map_show ? "moving" : "always"));
     return with_line(t, "livemapopacity", "live_map_opacity = " + std::to_string(c.live_map_opacity));
 }
+std::string with_tile_thread(const std::string &file_text, int mode) {
+    return with_line(file_text, "tilethread", std::string("tile_thread = ") + (mode == 1 ? "on" : mode == 2 ? "off" : "auto"));
+}
+const char *rim_light_word(int mode) { return mode == 2 ? "strong" : mode == 1 ? "soft" : "off"; }
+std::string with_rim_light(const std::string &file_text, int mode) { return with_line(file_text, "rimlight", std::string("rim_light = ") + rim_light_word(mode)); }
 std::string with_char_light(const std::string &file_text, int soft) { return with_line(file_text, "characterlight", std::string("character_light = ") + (soft ? "soft" : "game")); }
 std::string with_hud(const std::string &file_text, int moving) { return with_line(file_text, "hud", std::string("hud = ") + (moving ? "moving" : "always")); }
 std::string with_overscan(const std::string &file_text, int preset) {
@@ -795,6 +800,22 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             continue;
         }
         if (name == "keysversion") continue;   // v0.10.28 (with_new_defaults)
+        if (name == "tilethread") {   // v0.10.29: the tile helper thread
+            const std::string v = squash(value);
+            if (v == "auto") config.tile_thread = 0;
+            else if (v == "on" || v == "1") config.tile_thread = 1;
+            else if (v == "off" || v == "0") config.tile_thread = 2;
+            else bad("tile_thread is auto, on or off, ignored");
+            continue;
+        }
+        if (name == "rimlight") {   // v0.10.29: the characters' rim light
+            const std::string v = squash(value);
+            if (v == "off" || v == "0") config.rim_light = 0;
+            else if (v == "soft" || v == "on" || v == "1") config.rim_light = 1;
+            else if (v == "strong" || v == "2") config.rim_light = 2;
+            else bad("rim_light is off, soft or strong, ignored");
+            continue;
+        }
         if (name == "characterlight") {   // v0.10.29: softer character lighting
             const std::string v = squash(value);
             if (v == "soft" || v == "on") config.char_light = 1;

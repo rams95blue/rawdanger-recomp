@@ -154,6 +154,17 @@ docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and 
 - **Settings > Debug > Character light** (keys.ini `character_light`, also Settings > Options): the characters (skinned batches, and
   their rigid pieces: heads, hair) lit again with the game's own lights and a gentler falloff into the shade; the row counts the batches lit and those checked and left (their colours
   were not the game's formula's: not lit again). How: docs/MODELS.md, "Lighting".
+- **Settings > Debug > Rim light** (keys.ini `rim_light = off | soft | strong`, also Settings > Options; `PS2_RIM_LIGHT` without a
+  window): the characters' edges lit from behind and the side; the row counts the batches that got it. How: docs/MODELS.md,
+  "Rim light".
+- **Settings > Debug > GPU: build the tile lists on a helper thread** (keys.ini `tile_thread = auto | on | off`, from the next
+  start; `PS2_TILE_THREAD` in switches.txt counts first): the compute painter's lists of which shapes touch which screen tile
+  are built on their own thread. Auto is on with Linux and off with Windows (not measured there: try on and compare the Stats).
+  The row says what this run started with.
+- **`PS2_PROFILE=FILE PS2_PROFILE_FROM=FRAME`** samples the emulation thread (PS2_PROFILE_ALL=1: every thread). To see which of the
+  game's functions the samples in `gen::unit_XXXX` are, compile that unit again with `-g` (same flags as build.ninja's line) and
+  run `addr2line -a -i` on the offsets into it: the last `unit_XXXX.cpp` line of each answer lies after a label `L_<address>`, the
+  game's code address (docs/GRAPHICS.md, "Performance").
 - **Settings > Debug > Dynamic HUD** (keys.ini `hud`, also Settings > Options "HUD shows"): the game's HUD fades while the hero
   stands still, dry and warm; the row shows how visible it is now. How it finds the HUD: docs/UI.md, "The HUD".
 - **`PS2_KEEP_UPLOADS=BLOCK,BLOCK`** (hex): the uploads into those blocks are kept as they pass, for the window (`ps2::kept_upload`):

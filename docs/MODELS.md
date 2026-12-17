@@ -114,6 +114,20 @@ take the world's props for a character's: tried, and the door was lit again.)
 with no light to soften; the few props lit like the characters (doors, frames, some panels) would show a seam against the painted
 parts beside them.
 
+**Rim light** (v0.10.29, later; keys.ini `rim_light = off | soft | strong`, soft by default; Settings > Options "Rim light",
+Settings > Debug with its count; `PS2_RIM_LIGHT=0|1|2` without a window): the characters' edges lit by the room from behind and
+the side, as modern games separate a figure from the background. Done in the same pass as the softer light, on the batches that
+matched the game's colours, so it reaches the characters only. What it needs is the view's direction in the lights' space, and
+both programs carry it: the matrix that takes a vertex to the screen keeps the depth (clip w) in its w column, a unit vector
+along the camera's view. The skinned program holds the camera's at **52-55** (in the palette's space, as its lights at 68-70);
+the rigid program holds the object's own at **48-51** (the camera's again at 52-55, the object's matrix at 44-47 and the view at
+56-59). Checked per batch: the vector is a unit one, and for a rigid piece the angles between it and the object's lights (72-74)
+are the angles between the camera's and the room's lights (68-70), true only when both are one view turned into the object's
+space. Each vertex gets `(1 - n.v)^3` (n its normal, v towards the camera) times the ambient plus every light that comes from
+behind or the side (`max(0, (L.F + 0.5) / 1.5)^2`, F the view's direction), times the material and the vertex's intensity, at
+0.4 (soft) or 0.75 (strong). Measured in the relief center at 2x: the pixels changed lie inside the hero (none in the room),
+up to 94 of 765 (soft) at his outline; the head's and hair's edges too.
+
 A per-pixel light would need the normals carried to the GS rasterizer: a bigger change.
 
 ## What is shared

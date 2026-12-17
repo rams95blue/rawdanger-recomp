@@ -548,6 +548,9 @@ namespace charlight {
 std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_CHAR_LIGHT"); return v && *v ? std::clamp(std::atoi(v), 0, 1) : 0; }()};
 std::atomic<std::uint64_t> g_lit{0}, g_other{0};
 std::atomic<std::uint64_t> g_lit_rigid{0};
+// Rim light (v0.10.29): 0 off, 1 soft, 2 strong (PS2_RIM_LIGHT, keys.ini rim_light). Needs a batch the checks above matched.
+std::atomic<int> g_rim{[] { const char *v = std::getenv("PS2_RIM_LIGHT"); return v && *v ? std::clamp(std::atoi(v), 0, 2) : 0; }()};
+std::atomic<std::uint64_t> g_rimmed{0};
 [[gnu::noinline]] void apply(Unit &u, std::uint32_t first) {
     const std::uint32_t Q = u.data_qwords;
     const auto ints = [&](std::uint32_t q) { return reinterpret_cast<std::int32_t *>(u.data + (q & (Q - 1)) * 16); };
@@ -565,7 +568,7 @@ std::atomic<std::uint64_t> g_lit_rigid{0};
     for (const float *v : {C0, C1, C2, C3, mat, emi})
         for (int a = 0; a < 4; ++a)
             if (!std::isfinite(v[a]) || std::fabs(v[a]) > 4096.0f) return;
-    struct Vertex { float d[3], m[3]; };
+    struct Vertex { float d[3], m[3], n[3]; };   // n: the normal in the lights' space (for the rim light)
     Vertex vx[62];
     // the game's colour for the light amounts in vx: what the program wrote, every vertex to one step?
     const auto matches = [&]() {
@@ -602,7 +605,7 @@ std::atomic<std::uint64_t> g_lit_rigid{0};
                     for (int a = 0; a < 3; ++a) ns[a] += w * (c0[a] * nm[0] + c1[a] * nm[1] + c2[a] * nm[2]);
                 }
                 for (int l = 0; l < 3; ++l) vx[i].d[l] = L0[l] * ns[0] + L1[l] * ns[1] + L2[l] * ns[2];
-                for (int a = 0; a < 3; ++a) vx[i].m[a] = mat[a] * k;
+                for (int a = 0; a < 3; ++a) vx[i].m[a] = mat[a] * k, vx[i].n[a] = ns[a];
             }
             ok = matches();
         }
@@ -620,7 +623,7 @@ std::atomic<std::uint64_t> g_lit_rigid{0};
                 const std::int32_t *nv = ints(base + 2 + 3 * i + 1), *st = ints(base + 2 + 3 * i + 2);
                 const float nm[3] = {nv[0] / 32768.0f, nv[1] / 32768.0f, nv[2] / 32768.0f}, k = st[3] / 4096.0f;
                 for (int l = 0; l < 3; ++l) vx[i].d[l] = L0[l] * nm[0] + L1[l] * nm[1] + L2[l] * nm[2] + L3[l];
-                for (int a = 0; a < 3; ++a) vx[i].m[a] = mat[a] * k;
+                for (int a = 0; a < 3; ++a) vx[i].m[a] = mat[a] * k, vx[i].n[a] = nm[a];
             }
             ok = rigid = matches();
         }
@@ -629,18 +632,65 @@ std::atomic<std::uint64_t> g_lit_rigid{0};
         g_other.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    // lit again: the same lights, colours and material, the falloff wrapped
-    const auto wrap = [](float d) { const float x = std::max(0.0f, (d + 0.5f) / 1.5f); return x * x; };
+    // the rim light (v0.10.29): the view's direction in the lights' space is the projection's depth row (the w column of the matrix that
+    // takes the vertices to the screen: 52-54 for the skinned program, in the palette's space; 48-50 for the rigid one, in the object's).
+    // Checked: a unit vector, and for a rigid piece the lights' angles to it the same as the room's lights (68-70) to the camera's (52-54),
+    // which holds only when both are the same view turned into the object's space. The rim: (1 - n.v)^3 at the faces turned edge-on to the
+    // camera, lit by the ambient and the lights from behind or the side (wrapped, as the soft light), times the material.
+    const int rim_mode = g_rim.load(std::memory_order_relaxed);
+    float F[3] = {0, 0, 0}, rim_col[3] = {0, 0, 0};
+    bool rim = false;
+    if (rim_mode) {
+        const std::uint32_t row = rigid ? 48u : 52u;
+        for (int a = 0; a < 3; ++a) F[a] = floats(row + a)[3];
+        const float len = std::sqrt(F[0] * F[0] + F[1] * F[1] + F[2] * F[2]);
+        rim = std::isfinite(len) && len > 0.95f && len < 1.05f;
+        const float *L0 = floats(rigid ? 72 : 68), *L1 = floats(rigid ? 73 : 69), *L2 = floats(rigid ? 74 : 70);
+        float back[3];
+        for (int l = 0; l < 3 && rim; ++l) back[l] = (L0[l] * F[0] + L1[l] * F[1] + L2[l] * F[2]) / len;
+        if (rim && rigid) {   // the same angles in the room's space?
+            const float *W0 = floats(68), *W1 = floats(69), *W2 = floats(70);
+            const float G[3] = {floats(52)[3], floats(53)[3], floats(54)[3]};
+            for (int l = 0; l < 3 && rim; ++l) {
+                const float wl = std::sqrt(W0[l] * W0[l] + W1[l] * W1[l] + W2[l] * W2[l]), gl = std::sqrt(G[0] * G[0] + G[1] * G[1] + G[2] * G[2]);
+                if (!(wl > 0.5f && gl > 0.5f)) { rim = false; break; }
+                const float w = (W0[l] * G[0] + W1[l] * G[1] + W2[l] * G[2]) / gl;
+                rim = std::fabs(w - back[l]) < 0.03f;
+            }
+        }
+        if (rim) {
+            const float strength = rim_mode == 2 ? 0.75f : 0.4f;
+            const auto lift = [](float b) { const float x = std::max(0.0f, (b + 0.5f) / 1.5f); return x * x; };
+            for (int a = 0; a < 3; ++a) rim_col[a] = strength * (C3[a] + C0[a] * lift(back[0]) + C1[a] * lift(back[1]) + C2[a] * lift(back[2]));
+            for (int a = 0; a < 3; ++a) F[a] /= len;
+        }
+    }
+    // lit again: the same lights, colours and material, the falloff wrapped (or the game's, with only the rim light on)
+    const bool soft = g_mode.load(std::memory_order_relaxed) != 0;
+    const auto wrap = [soft](float d) {
+        if (!soft) return std::max(0.0f, d);
+        const float x = std::max(0.0f, (d + 0.5f) / 1.5f);
+        return x * x;
+    };
     for (std::uint32_t i = 0; i < n; ++i) {
         const Vertex &v = vx[i];
         const float f[3] = {wrap(v.d[0]), wrap(v.d[1]), wrap(v.d[2])};
+        float r = 0.0f;
+        if (rim) {
+            const float nl = std::sqrt(v.n[0] * v.n[0] + v.n[1] * v.n[1] + v.n[2] * v.n[2]);
+            if (nl > 1e-4f) {
+                const float facing = std::clamp(-(v.n[0] * F[0] + v.n[1] * F[1] + v.n[2] * F[2]) / nl, 0.0f, 1.0f);
+                r = (1.0f - facing) * (1.0f - facing) * (1.0f - facing);
+            }
+        }
         std::int32_t *out = ints(first + 2 + 3 * i);
         for (int a = 0; a < 3; ++a) {
-            const float c = C0[a] * f[0] + C1[a] * f[1] + C2[a] * f[2] + C3[a];
+            const float c = C0[a] * f[0] + C1[a] * f[1] + C2[a] * f[2] + C3[a] + r * rim_col[a];
             out[a] = std::clamp(static_cast<int>(c * v.m[a] + emi[a]), 0, 255);
         }
     }
     (rigid ? g_lit_rigid : g_lit).fetch_add(1, std::memory_order_relaxed);
+    if (rim) g_rimmed.fetch_add(1, std::memory_order_relaxed);
 }
 }  // namespace charlight
 
@@ -657,7 +707,7 @@ __attribute__((noinline)) void xgkick_wrapped(Unit &u, std::uint32_t first, std:
 // which gif::transfer copies before it returns, so nothing is copied twice and no 16 KiB buffer is set up for each kick.
 void xgkick(Unit &u, std::uint32_t address) {
     if (g_reference_dry) return;
-    if (charlight::g_mode.load(std::memory_order_relaxed)) [[unlikely]] charlight::apply(u, address & (u.data_qwords - 1));   // rawdanger-recomp v0.10.29
+    if (charlight::g_mode.load(std::memory_order_relaxed) | charlight::g_rim.load(std::memory_order_relaxed)) [[unlikely]] charlight::apply(u, address & (u.data_qwords - 1));   // rawdanger-recomp v0.10.29
     const std::uint32_t qwords = u.data_qwords, first = address & (qwords - 1);
     std::uint32_t q = first, count = 0;
     bool done = false, cut = false;
@@ -1962,4 +2012,7 @@ void char_light_counts(unsigned long long &lit, unsigned long long &other) {
     other = ps2::vu::charlight::g_other.load(std::memory_order_relaxed);
 }
 void char_light_rigid(unsigned long long &rigid) { rigid = ps2::vu::charlight::g_lit_rigid.load(std::memory_order_relaxed); }
+void set_rim_light(int mode) { ps2::vu::charlight::g_rim.store(std::clamp(mode, 0, 2), std::memory_order_relaxed); }
+int rim_light() { return ps2::vu::charlight::g_rim.load(std::memory_order_relaxed); }
+unsigned long long rim_light_count() { return ps2::vu::charlight::g_rimmed.load(std::memory_order_relaxed); }
 }  // namespace ps2

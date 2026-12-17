@@ -113,6 +113,7 @@ when it rains (the game's weather/indoor flag is not found yet), more drops when
 | TAA | Same problem (no motion vectors); not planned. |
 | Ambient occlusion (SSAO / GTAO) | **Research.** It needs the scene's depth: the engine keeps the GS depth buffer at 1x, but the game also draws 2D (text, HUD) and its own post filter over the 3D, and the depth format changes between scenes, so AO would darken the HUD unless the 3D part is known. Step 1: read Raw Danger's depth buffer after the 3D and before the HUD (a GS register change marks it). |
 | Higher-resolution textures | With upstream's `PS2_TEX_OVERRIDES` (in the engine update list): PNG replacements, after the engine update. |
+| Rim light | **In (v0.10.29)**, characters only: their edges lit by the room from behind and the side, per vertex in the same pass as the softer character light, with the view's direction read from the game's own matrices (docs/MODELS.md, "Rim light"). Settings > Options *Rim light*: off / soft (default) / strong. |
 | Japanese textures | **In (v0.6.7), Enhanced Edition.** Both versions of the 151 textures the US release redrew are on its disc; F1 -> Game options -> *Japanese faces and hair* (79: the characters as the Japanese release draws them) and *Japanese signs and packets* (72: the writing in the world). |
 
 ## Ambient occlusion (v0.8.2)
@@ -177,3 +178,22 @@ occlusion alone, to tune or report it; the depth as grey by distance (log scale,
 what the AO and the wet look see; or the wet look's capsules in blue. Stats on screen puts FPS, CPU / GPU, memory and the scene
 at the left of the picture.
 
+
+## Performance (v0.10.29): where the time goes
+
+Measured in the relief center (the user's save, 300 steps at 2x, Vulkan, PS2_PROFILE on the emulation thread, Linux):
+
+- **With a window** (as played): 70 % of the emulation thread is the game's own code (`gen::unit_*`), the rest spread thin: the
+  render ring's post and publish about 5 %, VIF and DMA about 3 %, the IOP 2 %, the live-translation tick 1.5 %, the replay digest
+  1.2 %. The compute painter's tile lists are not on this thread: the window thread hands them to the "ps2 tiles" helper.
+- **Without a window** (the test runs): the tile lists are built on the emulation thread (Builder::add and finish, 7.8 %), as no
+  render ring exists; that is the test setup's cost, not the game's.
+- **The game's code**: its hot parts are small vector-maths helpers run on VU0 macro instructions, each 1 to 2 %: an unnamed
+  helper at 0x311AB0 (with 0x311A20 and 0x310A20, the vector length), `matrix_multiply` 0x3109A0, `matrix_inverse` 0x2D87F0
+  (with 0x2D85D0), and code at 0x325934, 0x324000 and 0x323A40 (beside `model_bind_setup`). The instructions are already done four
+  lanes at once with the PS2's exact float rules (vu.hpp), so what is left is the game's own amount of work.
+- **Tried and kept out**: the divide on a float in place of a double (bit-exact on 80 million pairs, but 7.8 ns against 3.4 ns).
+
+So the emulation thread has no large engine cost left to take away; the next steps would be native versions of the hot helpers
+(bit-exact to the PS2's rounding, checked against the recompiled ones) or the tile helper on Windows. That one is in Settings >
+Debug (`tile_thread`, from the next start) to be measured on a Windows PC before it is turned on by default there.

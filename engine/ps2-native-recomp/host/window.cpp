@@ -305,7 +305,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kGpuSwitchRow0 = static_cast<std::size_t>(-45),
                       // v0.10.29: the dynamic HUD (rows -45 to -48 are the GPU switches)
                       kHudRow = static_cast<std::size_t>(-49),
-                      kCharLightRow = static_cast<std::size_t>(-50);   // v0.10.29: softer character lighting
+                      kCharLightRow = static_cast<std::size_t>(-50),   // v0.10.29: softer character lighting
+                      kRimLightRow = static_cast<std::size_t>(-51),    // v0.10.29: the characters' rim light
+                      kTileThreadRow = static_cast<std::size_t>(-52);  // v0.10.29: the tile helper thread (from the next start)
 // (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
 constexpr const char *kGpuSwitchText[4] = {"GPU (merge): uploads in 8 x 8 squares (off: one thread a pixel, as before)",
                                            "GPU (merge): snapshot cut to the pages read (off: the one range, as before)",
@@ -543,6 +545,8 @@ void set_notice(const std::string &text);
 void set_live_map(int what, int d);
 void set_hud_show(bool moving);
 void set_char_light(bool soft);
+void set_rim_light(int mode);
+const char *g_tile_thread_started = nullptr;   // v0.10.29: what the tile helper was started with (keys.ini tile_thread or PS2_TILE_THREAD)
 #ifdef PS2_GPU
 void set_texture_packs_saved(bool on);
 #endif
@@ -1686,6 +1690,15 @@ void load_keys() {
     g_master_volume = std::clamp(g_keys.master_volume, 0, 100);
     lens_rain::set_level(g_keys.lens_rain);
     g_overscan = std::clamp(g_keys.overscan, 0, kOverscanCount - 1);
+    ps2::set_rim_light(g_keys.rim_light);     // v0.10.29
+    // v0.10.29: the tile helper thread, read once at the first drawing (after this); the environment (switches.txt) counts first
+    if (!g_tile_thread_started) {
+        if (const std::string set = ps2::os::env("PS2_TILE_THREAD"); !set.empty()) g_tile_thread_started = set == "0" ? "off (PS2_TILE_THREAD)" : "on (PS2_TILE_THREAD)";
+        else if (g_keys.tile_thread) {
+            ps2::os::set_env("PS2_TILE_THREAD", g_keys.tile_thread == 1 ? "1" : "0");
+            g_tile_thread_started = g_keys.tile_thread == 1 ? "on" : "off";
+        } else g_tile_thread_started = "auto";
+    }
     ps2::set_char_light(g_keys.char_light);   // v0.10.29   // v0.10.29: kept in keys.ini (the merge left it for one run)
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
@@ -2589,6 +2602,12 @@ void menu_paint(bool show_again) {
                         debug_row(kCharLightRow, "Character light: the skinned characters lit again, gentler into the shade (" + std::to_string(lit) +
                                                      " batches lit, " + std::to_string(other) + " checked and left)",
                                   g_keys.char_light ? "<  soft  >" : "<  game  >");
+                        debug_row(kRimLightRow, "Rim light: the characters' edges lit by the room from behind and the side (" + std::to_string(ps2::rim_light_count()) +
+                                                    " batches)",
+                                  std::string("<  ") + (g_keys.rim_light == 2 ? "strong" : g_keys.rim_light == 1 ? "soft" : "off") + "  >");
+                        debug_row(kTileThreadRow, std::string("GPU: build the tile lists on a helper thread, from the next start (auto: on with Linux, off with Windows; now ") +
+                                                      (g_tile_thread_started ? g_tile_thread_started : "auto") + ")",
+                                  std::string("<  ") + (g_keys.tile_thread == 1 ? "on" : g_keys.tile_thread == 2 ? "off" : "auto") + "  >");
                     }
                     if (ps2::hud_fade_known())
                         debug_row(kHudRow, "Dynamic HUD: the game's HUD fades while the hero stands still, dry and warm (now " +
@@ -3537,6 +3556,9 @@ void native_option_rows() {
         // v0.10.29: softer character lighting
         spin("Character light", "The game's lights, turning gently into the shade", [] { return std::string(g_keys.char_light ? "SOFT" : "GAME"); },
              [](int) { set_char_light(!g_keys.char_light); });
+        // v0.10.29: the rim light
+        spin("Rim light", "The characters' edges lit from behind and the side", [] { return std::string(g_keys.rim_light == 2 ? "STRONG" : g_keys.rim_light == 1 ? "SOFT" : "OFF"); },
+             [](int d) { set_rim_light((g_keys.rim_light + (d < 0 ? 2 : 1)) % 3); });
         // v0.10.29: the dynamic HUD
         if (ps2::hud_fade_known())
             spin("HUD shows", "While moving (or wet, or cold), or always", [] { return std::string(g_keys.hud_show ? "MOVING" : "ALWAYS"); },
@@ -3590,6 +3612,11 @@ void native_option_rows() {
 }
 
 // rawdanger-recomp v0.10.29: softer character lighting, kept in keys.ini
+void set_rim_light(int mode) {
+    g_keys.rim_light = std::clamp(mode, 0, 2);
+    ps2::set_rim_light(g_keys.rim_light);
+    rewrite_keys_file([](const std::string &t) { return keymap::with_rim_light(t, g_keys.rim_light); }, "rim light");
+}
 void set_char_light(bool soft) {
     g_keys.char_light = soft ? 1 : 0;
     ps2::set_char_light(g_keys.char_light);
@@ -4046,6 +4073,16 @@ void menu_command(quickmenu::Command c, int step) {
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kCharLightRow) {
             set_char_light(!g_keys.char_light);
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kTileThreadRow) {
+            g_keys.tile_thread = (g_keys.tile_thread + 1) % 3;
+            rewrite_keys_file([](const std::string &t) { return keymap::with_tile_thread(t, g_keys.tile_thread); }, "tile thread");
+            g_recomp_note = "The tile helper thread changes from the next start";
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kRimLightRow) {
+            set_rim_light((g_keys.rim_light + 1) % 3);
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kHudRow) {

@@ -233,6 +233,8 @@
   keys.ini `hud`, `extra_voices` (was `ai_voices`); live map disc reads hardened; stray merged comments removed.
   Then: vu_micro.cpp `charlight` (softer character lighting at XGKICK, `ps2::set_char_light`), keys.ini `character_light`; dmac.cpp
   `note_vif1_tag` (calls to a character's piece) and system.cpp `vif1_from_character`, for its rigid pieces.
+  Then: `charlight` also gives a rim light (`ps2::set_rim_light`, `rim_light_count`; keys.ini `rim_light`, PS2_RIM_LIGHT), and
+  keys.ini `tile_thread` sets PS2_TILE_THREAD at the first load of keys.ini (window.cpp, a Debug row).
 - **0069-rd-names-text-voice** (rawdanger-recomp v0.10.27): **system.cpp**: soft regions read the game's names table
   (PS2_SOFT_NAMES): a minor never gets a bust, an adult woman by the game's label or name always; the subtitle hook (host call
   204) gives each unvoiced line's key (CRC-32 of its text, its speaker or the player's character) to set_text_voice.
