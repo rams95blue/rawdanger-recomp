@@ -399,6 +399,9 @@ def cmd_generate(a):
         limit = jp_seconds * 1.5 + 1.0 if jp_seconds > 0 else 1.5 + 0.45 * len(text.split())
         limit = min(max(limit, 1.5), 25.0)
         made = []
+        # (the line it is working on first: the retries below are this line's, the summary after them)
+        print(f"{name}: {speaker_name}: making {takes} takes of \"{text}\" (each must reach a voice match of {target[1]:.2f})" if target
+              else f"{name}: {speaker_name}: making {takes} takes of \"{text}\"", flush=True)
         for k in range(1, takes + 1):
             best = None
             for attempt in range(tries + 1):
@@ -413,7 +416,12 @@ def cmd_generate(a):
                     best = (m, y, sr)
                 if m is None or m >= target[1]:
                     break
-                print(f"  take {k}: does not sound like {speaker_name} (voice {m:.2f}, needs {target[1]:.2f}): again", flush=True)
+                if len(y) / sr < 1.5:
+                    # a cry or a name ("What...!", "Joshua!"): too short for a voice print to say who it is (the same person's
+                    # short lines score 0.1-0.4 against their middle too), so retrying only costs time: kept, listen to it
+                    break
+                print(f"  take {k}: not close enough to {speaker_name} yet (voice {m:.2f}, needs {target[1]:.2f}): again" +
+                      (" (the closest of the tries is kept)" if attempt == tries else ""), flush=True)
             if best is None:
                 continue
             m, y, sr = best
@@ -430,7 +438,7 @@ def cmd_generate(a):
             f.write(f"speaker: {speaker_name}" + (f" ({speaker_id})" if speaker_id else "") + "\n"
                     f"said: {text}\nvoice match: {matches}" + (f" (the speaker's own lines: {target[1] + 0.25:.2f})" if target else "") + "\n"
                     f"references: {', '.join(picks)}\nJapanese: {t['japanese']}\n")
-        print(f"{name}: {speaker_name}: {len(made)} takes of \"{text}\" (voice match {matches}) -> {folder}", flush=True)
+        print(f"  done: {len(made)} takes, best first (voice match {matches}) -> {folder}", flush=True)
     print("Listen, then: python dub/dub.py pick NAME N  (or copy the take to dub/final/NAME.wav yourself)")
 
 

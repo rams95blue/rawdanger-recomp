@@ -7,6 +7,8 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $venv = Join-Path $here ".venv"
 $py = Join-Path $venv "Scripts\python.exe"
 $env:HF_HOME = Join-Path $here "models"
+# uv keeps its download cache on C:; dub\ is often on another drive, where it cannot hardlink and warns each time: copy quietly
+$env:UV_LINK_MODE = "copy"
 
 function Step($text) { Write-Host ""; Write-Host "== $text" -ForegroundColor Cyan }
 

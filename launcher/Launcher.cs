@@ -55,6 +55,7 @@ namespace RawDangerLauncher
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Settings settings = Settings.Load();
+                Unblock.Start(Settings.ExeDir);   // the zip's "downloaded from the internet" mark, taken off the programs it unpacked
                 Lang.Choose(settings);
                 Trace("engine: " + settings.PnrDir + " | discs: " + settings.GameFolders + " | patches: " + settings.PatchDir);
                 if (args.Length >= 2 && args[0] == "--look")   // the look= line of a cast picture, for characters.txt
@@ -869,6 +870,38 @@ namespace RawDangerLauncher
         }
     }
 
+    // Windows marks every file unpacked from a downloaded zip as coming from the internet (an NTFS stream, ":Zone.Identifier"), and
+    // asks "the publisher could not be verified" before each program, script and tool in the folder starts. Taking the mark off the
+    // folder's programs once, on the first start, keeps the game, the build tools and the dub scripts from asking again. The
+    // launcher's own prompt cannot be avoided this way (it shows before the launcher runs): Properties > Unblock on the zip before
+    // unpacking, or "Run" once.
+    static class Unblock
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool DeleteFileW(string path);
+        static readonly string[] Kinds = { "*.exe", "*.dll", "*.bat", "*.cmd", "*.ps1", "*.py", "*.pyd", "*.js", "*.vbs" };
+        public static void Start(string dir)
+        {
+            var t = new System.Threading.Thread(delegate()
+            {
+                int n = 0;
+                try
+                {
+                    foreach (string kind in Kinds)
+                        foreach (string f in System.IO.Directory.EnumerateFiles(dir, kind, System.IO.SearchOption.AllDirectories))
+                        {
+                            if (f.IndexOf("\\.venv\\", StringComparison.OrdinalIgnoreCase) >= 0) continue;   // dub's Python: made here, never marked
+                            if (DeleteFileW(f + ":Zone.Identifier")) n++;
+                        }
+                }
+                catch (Exception e) { Program.Trace("unblock: " + e.Message); }
+                if (n > 0) Program.Trace("unblock: the internet mark taken off " + n + " files");
+            });
+            t.IsBackground = true;
+            t.Priority = System.Threading.ThreadPriority.BelowNormal;
+            t.Start();
+        }
+    }
+
     // F1 -> Language in the game (engine patch 0013): the text language of Raw Danger is the program itself (the Japanese text and
     // font are only in the JP program and on the JP disc), so switching language means the other build: the US build or the
     // Enhanced Edition <-> the JP build (ZZT2-JP). The game gets PS2_LANGUAGE (its language), PS2_LANGUAGE_OTHER and
@@ -876,6 +909,7 @@ namespace RawDangerLauncher
     // other build's memory card (tools\rd_card.py mirror: same save format in both programs, folders BASLUS-21501* <->
     // BISLPS-25606*, the old card kept as .bak) and the other build starts, at the title, ready to load.
     // v0.10.14: one launcher window and one game at a time
+
     static class SingleRun
     {
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
