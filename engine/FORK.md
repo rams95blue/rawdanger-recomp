@@ -239,6 +239,10 @@
   v0.10.29, later: gs.cpp's fog table (`ps2::set_fog`, PS2_FOG, keys.ini `fog`); window.cpp's debug models and debug text switches
   (PS2_DEBUG_MODELS, PS2_DEBUG_TEXT); system.cpp's PS2_POKE_AT. Then: gs.cpp `hudaspect` (the HUD keeps its 4:3 shape in
   widescreen; `hudfade::is_hud` shared; `ps2::set_hud_aspect`, PS2_HUD_ASPECT, keys.ini `hud_shape`, an Options and a Debug row).
+  Then (the December 17 recordings): system.cpp `layer_call` writes the pause rows before the box runs; gs.cpp counts the HUD's
+  draws (`ps2::hud_draws_take`); spu2.cpp cubic interpolation (`ps2::set_sound_quality`, PS2_SPU2_CUBIC); window.cpp: HUD modes and
+  stay, live map area fallback, stay / scenes / driving options, map with notes (`merge_picture`), noclip Ctrl+N / speeds / R2 /
+  key names; keymap.cpp the new keys and the `hud_shape` writer fixed.
   the piece mark travels with VIF1's data (vif.cpp: the ring's kVif1 arg1, `vu_piece` at MSCAL, `ps2::vu1_running_piece`; cop.cpp
   clears it for programs VU0 starts).
 - **0069-rd-names-text-voice** (rawdanger-recomp v0.10.27): **system.cpp**: soft regions read the game's names table

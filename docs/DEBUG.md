@@ -342,7 +342,9 @@ goes where the left stick says along the camera (forward is from the camera to h
 times as fast, through walls and floors. His place is written every pass and the game gets a still left stick (and no L1, R1,
 L2) so it does not walk him; he is kept healthy and warm meanwhile. Switch it off where he should stand: the game takes over
 from that place (in the air, he falls). `PS2_NOCLIP="40,48F4E0+160,5FD690"` (a character's place, the active camera block's word
-and its place, the world-to-screen matrix; set by the launcher), `PS2_NOCLIP_TEST="X,Y,RISE"` turns it on from the start with
+and its place, the world-to-screen matrix; set by the launcher). v0.10.29: **Ctrl+N** switches it on and off while playing,
+**PageUp / PageDown** change its speed (1, 2.5, 5, 8, 12, 20 m/s; 5 to start), **R2** held a third of the speed, and its box
+lists the keyboard's keys beside the pad's (keys.ini). `PS2_NOCLIP_TEST="X,Y,RISE"` turns it on from the start with
 that input and logs the place every second (tests).
 
 The other developers' lines the engine already does: *Heal, warm and dry* and *Keep healthy and warm* (DEATH / DAMAGE off),

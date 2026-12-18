@@ -25,6 +25,12 @@ Addresses are for the US release (SLUS-21501). gp = 0x493E70. They are also in `
   wetness) or his body temperature (+0x370) is below its most (+0x374), and for four seconds after; then it fades out over
   about a second, and stays out while a message window is up (0x629740 + 0x18). The log says each change (`[hud] shown: ...`,
   `[hud] fades: ...`).
+  v0.10.29: four ways (keys.ini `hud = always | moving | needed | off`, Settings > Options "HUD shows"): `needed` shows it only
+  while it tells something (wet, cold, or hurt: health +0x368 below 100), `off` hides it. How long it stays once it is no longer
+  needed: keys.ini `hud_after` (seconds, Settings > Options "HUD stays": 2, 4, 8, 15). The engine also counts the HUD pieces the
+  game draws (gs.cpp `hudfade::g_drawn`, `ps2::hud_draws_take`): while playing, none for a third of a second means the game has
+  put its HUD away, a scene plays (window.cpp `dynhud::scene_playing`); driving is the camera's mode 17 (`*(0x48F4E0) + 0x3EC`).
+  Settings > Debug's Dynamic HUD row shows both.
 - **HUD shape** (keys.ini `hud_shape = 4:3 | stretched`, Settings > Options "HUD shape", Settings > Debug; on by default): the
   HUD is drawn for a 4:3 screen, so in widescreen it came out a third wider (the clothes' state an oval, the compass flat). The
   engine narrows each of its pieces (the same draws as above) to 3/4 towards the screen edge it sits at, so it keeps its shape and
@@ -193,6 +199,18 @@ M*_*.BIN and AREA*.BIN are loaded by the level code.
   or a mark appears, then fades after four seconds (keys.ini `live_map_show = moving`; `always` keeps it), and hides under a
   message window. The floor's name is written in the game's own font (v0.10.29, "The game's font" below). Known gap: it is drawn by the
   window over the game's picture, not in the game's own pass.
+  v0.10.29:
+  - **A floor not uncovered yet** has a blank page (its marks unset; "Downtown Station B2", `AREA01\ATL_01_02_00_B2.DAT`, was an
+    empty sheet): the game's map screen then shows the area's own page, and so does the live map now. The atlas's entries are 32
+    bytes in a row (+0 the record, +4 the file, +8 the name, +0x18 the group, +0x1C the floor); the area's entry is the one of the
+    same group whose file is the floor's without its floor (`..._B2.DAT` -> `ATL_01_02_00.DAT`).
+  - **How long it stays** (keys.ini `live_map_after`, seconds; Settings > Options "Live map stays"), **in scenes** (keys.ini
+    `live_map_cutscenes = on | off`, "Live map in scenes": a scene is when the game has put its HUD away) and **while driving**
+    (`live_map_car`, "Live map driving"). North up ("Live map turns: NORTH") is the fixed orientation; size, scale, corner and
+    opacity as before.
+  - **A note no longer hides it**: the recording's "REC m:ss" and the other notes are drawn with it (the overlay is one picture:
+    the two are put together, window.cpp `merge_picture`).
+- **Cutscene bars** (keys.ini `black_bars`, Settings > Graphics "Cutscene bars"): 0 (left out) by default since v0.10.29.
 
 ## Map screen: what opens it
 

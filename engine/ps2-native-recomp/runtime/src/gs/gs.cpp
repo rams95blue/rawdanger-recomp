@@ -998,6 +998,7 @@ void read_env() {
     }
 }
 bool known() { read_env(); return g_hi > g_lo; }
+std::atomic<std::uint32_t> g_drawn{0};   // v0.10.29: HUD primitives the game drew since the host last asked
 bool active() { return known() && g_alpha.load(std::memory_order_relaxed) < 128; }
 // The primitive is a piece of the HUD (a bottom corner of the 640-wide picture, drawn from the HUD's textures): its left and right edge
 // in pixels, and the X offset of its context
@@ -2041,6 +2042,12 @@ void interp_step(const float *data, int n) {
             else if (bar == 1) s.queue[0].a = s.queue[1].a = static_cast<std::uint8_t>(0x80 * opacity / 100);
             else if (bar == 2 && opacity < 50) draw = false;
         }
+    }
+    if (draw && hudfade::known()) [[unlikely]] {
+        // v0.10.29: the game drew a piece of its HUD (counted for the host: no HUD for a while while playing = a scene is playing)
+        int hx0, hx1, hofx;
+        std::uint64_t hattr;
+        if (hudfade::is_hud(s, needed, hx0, hx1, hofx, hattr)) hudfade::g_drawn.fetch_add(1, std::memory_order_relaxed);
     }
     if (draw && hudfade::active()) [[unlikely]] draw = hudfade::step(s, needed);
     std::uint32_t hud_x[3];
@@ -3666,6 +3673,7 @@ bool kept_upload(std::uint32_t bp, std::uint32_t bw, std::uint32_t &psm, std::ui
 void set_hud_fade(float visible) { ps2::gs::hudfade::g_alpha.store(static_cast<int>(std::clamp(visible, 0.0f, 1.0f) * 128.0f + 0.5f), std::memory_order_relaxed); }
 bool hud_fade_known() { return ps2::gs::hudfade::known(); }
 // v0.10.29: the HUD keeps its 4:3 shape when the picture is shown 16:9
+std::uint32_t hud_draws_take() { return ps2::gs::hudfade::g_drawn.exchange(0, std::memory_order_relaxed); }
 void set_hud_aspect(bool on) { ps2::gs::hudaspect::g_on.store(on ? 1 : 0, std::memory_order_relaxed); }
 #ifdef PS2_GPU
 void set_fps_limit(int fps) { ps2::gs::gpu::set_fps_limit(fps); }

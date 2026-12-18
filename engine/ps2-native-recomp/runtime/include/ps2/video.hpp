@@ -17,6 +17,7 @@ std::uint32_t video_options();
 void set_lens_drops(const float *drops, unsigned count, float mist, float clock);
 // rawdanger-recomp: the sound chip's reverb (the game's echo of rooms and tunnels), on unless the player switches it off
 void set_reverb(bool on);
+void set_sound_quality(int cubic);   // v0.10.29: 1 cubic interpolation of the voices (clearer), 0 linear (as before)
 // rawdanger-recomp: the inner resolution while the game runs (1 to 8 times the console's), at the next picture; no restart
 void set_internal_scale(unsigned scale);
 unsigned internal_scale();
@@ -57,6 +58,7 @@ bool kept_upload(std::uint32_t bp, std::uint32_t bw, std::uint32_t &psm, std::ui
                  std::uint64_t *serial = nullptr);
 bool hud_fade_known();
 void set_hud_aspect(bool on);          // v0.10.29: the HUD keeps its 4:3 shape in widescreen (PS2_HUD_ASPECT=0 starts it off)
+std::uint32_t hud_draws_take();        // v0.10.29: pieces of the game's HUD drawn since the last call (none while a scene plays)
 bool gpu_switch(int which);
 bool gpu_switch_applies(int which);
 void set_gpu_switch(int which, bool on);

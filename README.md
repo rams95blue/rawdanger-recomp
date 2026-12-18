@@ -48,26 +48,23 @@ You need: Windows 10 or 11 (64-bit), a GPU with Vulkan or DirectX 12, and your o
 
 ## Screenshots
 
-In the game (the Enhanced Edition at 3x and 5x inner resolution, 16:9, from an F9 recording):
+In the game (the Enhanced Edition, 16:9, at 60 steps a second):
 
 <p align="center">
-  <img src="docs/screenshots/gameplay-banquet-tree.jpg" width="49%" alt="The banquet hall's Christmas tree">
-  <img src="docs/screenshots/gameplay-banquet-hall.jpg" width="49%" alt="The banquet hall">
+  <img src="docs/screenshots/gameplay-convention-center.jpg" width="49%" alt="The convention center's banquet hall, with the live map">
+  <img src="docs/screenshots/gameplay-downtown-street.jpg" width="49%" alt="Downtown at night, after the first quake">
 </p>
 <p align="center">
-  <img src="docs/screenshots/gameplay-mayor.jpg" width="49%" alt="The mayor's speech">
-  <img src="docs/screenshots/gameplay-guests.jpg" width="49%" alt="Guests at the reception, with subtitles">
+  <img src="docs/screenshots/gameplay-norcal-factory.jpg" width="49%" alt="Isaac's taxi at the NorCal Factory, Day 1">
+  <img src="docs/screenshots/gameplay-station-plaza.jpg" width="49%" alt="The plaza by Downtown Station in the rain">
 </p>
 <p align="center">
-  <img src="docs/screenshots/gameplay-lobby.jpg" width="49%" alt="The relief center's lobby from above">
+  <img src="docs/screenshots/gameplay-convenience-store.jpg" width="49%" alt="A convenience store, with the live map and the HUD">
   <img src="docs/screenshots/gameplay-relief-center.jpg" width="49%" alt="A dialogue at the relief center">
 </p>
 <p align="center">
   <img src="docs/screenshots/gameplay-offices.jpg" width="49%" alt="The offices' hallway">
   <img src="docs/screenshots/gameplay-filter.jpg" width="49%" alt="The game's own post-processing filter on, at 5x">
-</p>
-<p align="center">
-  <img src="docs/screenshots/gameplay-hud.jpg" width="49%" alt="Playing, with the HUD">
 </p>
 
 The launcher (RawDangerPC.exe):

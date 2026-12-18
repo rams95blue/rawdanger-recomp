@@ -221,6 +221,7 @@ std::string short_input_name(int input) {
     }
     return out;
 }
+std::string with_sound_quality(const std::string &file_text, int high) { return with_line(file_text, "soundquality", std::string("sound_quality = ") + (high ? "high" : "original")); }
 std::string with_reverb(const std::string &file_text, int on) { return with_line(file_text, "reverb", std::string("reverb = ") + (on ? "on" : "off")); }
 // rawdanger-recomp v0.10.28: a keys.ini written before Roll lost its keys still says "roll = Left Ctrl, Mouse X1": that exact line
 // (either order) becomes "roll = none" once, so Left Ctrl stops tipping the camera; a roll line the player changed is kept
@@ -313,6 +314,9 @@ std::string with_live_map(const std::string &file_text, const Config &c) {
     t = with_line(t, "livemapcorner", std::string("live_map_corner = ") + live_map_corner_word(c.live_map_corner));
     t = with_line(t, "livemapturn", std::string("live_map_turn = ") + (c.live_map_turn ? "player" : "north"));
     t = with_line(t, "livemapshow", std::string("live_map_show = ") + (c.live_map_show ? "moving" : "always"));
+    t = with_line(t, "livemapafter", "live_map_after = " + std::to_string(c.live_map_after));
+    t = with_line(t, "livemapcutscenes", std::string("live_map_cutscenes = ") + (c.live_map_events ? "on" : "off"));
+    t = with_line(t, "livemapcar", std::string("live_map_car = ") + (c.live_map_car ? "on" : "off"));
     return with_line(t, "livemapopacity", "live_map_opacity = " + std::to_string(c.live_map_opacity));
 }
 std::string with_tile_thread(const std::string &file_text, int mode) {
@@ -325,8 +329,15 @@ std::string with_wet_sheen(const std::string &file_text, int on) { return with_l
 const char *rim_light_word(int mode) { return mode == 2 ? "strong" : mode == 1 ? "soft" : "off"; }
 std::string with_rim_light(const std::string &file_text, int mode) { return with_line(file_text, "rimlight", std::string("rim_light = ") + rim_light_word(mode)); }
 std::string with_char_light(const std::string &file_text, int soft) { return with_line(file_text, "characterlight", std::string("character_light = ") + (soft ? "soft" : "game")); }
-std::string with_hud_shape(const std::string &file_text, int kept) { return with_line(file_text, "hud_shape", std::string("hud_shape = ") + (kept ? "4:3" : "stretched")); }
-std::string with_hud(const std::string &file_text, int moving) { return with_line(file_text, "hud", std::string("hud = ") + (moving ? "moving" : "always")); }
+std::string with_hud_shape(const std::string &file_text, int kept) { return with_line(file_text, "hudshape", std::string("hud_shape = ") + (kept ? "4:3" : "stretched")); }
+const char *hud_word(int mode) {
+    static const char *const w[] = {"always", "moving", "needed", "off"};
+    return w[mode < 0 || mode > 3 ? 1 : mode];
+}
+std::string with_hud(const std::string &file_text, const Config &c) {
+    const std::string t = with_line(file_text, "hud", std::string("hud = ") + hud_word(c.hud_show));
+    return with_line(t, "hudafter", "hud_after = " + std::to_string(c.hud_after));
+}
 std::string with_overscan(const std::string &file_text, int preset) {
     static const char *const w[] = {"off", "3", "5", "7", "10"};
     return with_line(file_text, "overscan", std::string("overscan = ") + w[preset >= 0 && preset <= 4 ? preset : 0]);
@@ -725,6 +736,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("extra_voices is on or off, ignored");
             continue;
         }
+        if (name == "soundquality") {   // v0.10.29
+            const std::string v = squash(value);
+            if (v == "high" || v == "cubic" || v == "on") config.sound_quality = 1;
+            else if (v == "original" || v == "linear" || v == "off") config.sound_quality = 0;
+            else bad("sound_quality is high or original, ignored");
+            continue;
+        }
         if (name == "reverb") {
             const std::string v = squash(value);
             if (v == "on" || v == "1") config.reverb = 1;
@@ -854,7 +872,22 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             const std::string v = squash(value);
             if (v == "moving" || v == "dynamic") config.hud_show = 1;
             else if (v == "always") config.hud_show = 0;
-            else bad("hud is moving or always, ignored");
+            else if (v == "needed" || v == "events") config.hud_show = 2;
+            else if (v == "off" || v == "never" || v == "hidden") config.hud_show = 3;
+            else bad("hud is always, moving, needed or off, ignored");
+            continue;
+        }
+        if (name == "hudafter" || name == "livemapafter") {   // v0.10.29: how long the HUD / live map stays, in seconds
+            const int n = std::atoi(squash(value).c_str());
+            if (n < 1 || n > 60) { bad(std::string(name == "hudafter" ? "hud_after" : "live_map_after") + " is 1 to 60 seconds, ignored"); continue; }
+            (name == "hudafter" ? config.hud_after : config.live_map_after) = n;
+            continue;
+        }
+        if (name == "livemapcutscenes" || name == "livemapcar") {   // v0.10.29
+            const std::string v = squash(value);
+            const int n = (v == "on" || v == "1" || v == "yes") ? 1 : (v == "off" || v == "0" || v == "no") ? 0 : -1;
+            if (n < 0) { bad(std::string(name == "livemapcar" ? "live_map_car" : "live_map_cutscenes") + " is on or off, ignored"); continue; }
+            (name == "livemapcar" ? config.live_map_car : config.live_map_events) = n;
             continue;
         }
         if (name == "livemapshow") {   // v0.10.28

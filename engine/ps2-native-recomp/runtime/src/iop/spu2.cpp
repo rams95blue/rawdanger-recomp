@@ -67,6 +67,7 @@ struct Voice {
     Phase phase = kOff;
     Envelope env;
     std::int16_t buffer[56] = {};
+    std::int16_t before = 0;   // v0.10.29: the sample before buffer[0] (the previous block's last), for the cubic interpolation
     std::int32_t s1 = 0, s2 = 0;
     std::uint32_t position = 0;
 };
@@ -101,7 +102,10 @@ bool *block_end(const Voice &v) {
 std::uint16_t g_spdif_out = 0, g_spdif_mode = 0, g_spdif_media = 0;
 std::function<void(const std::int16_t *, std::size_t)> g_sink;
 std::uint64_t g_next_tick = 0;
-bool g_reverb_off = false;  // PS2_SPU2_REVERB=0 leaves the reverb out (to compare with the sound from before it existed)
+bool g_reverb_off = false;
+// v0.10.29: how a voice reads between its samples (keys.ini sound_quality): 0 linear, as before; 1 cubic (Catmull-Rom over four
+// samples: less of the metallic aliasing of pitched-up sounds, clearer highs). PS2_SPU2_CUBIC=1 / 0 starts it on / off.
+std::atomic<int> g_interp{1};  // PS2_SPU2_REVERB=0 leaves the reverb out (to compare with the sound from before it existed)
 std::atomic<bool> g_reverb_user_off{false};  // rawdanger-recomp: the player switched the reverb off (F1 -> Settings -> Sound)
 bool g_tick_pending = false;
 std::uint64_t g_first_tick = 0, g_last_tick = 0;
@@ -286,6 +290,7 @@ void key_on(Voice &v) {
     v.position = 0;
     v.phase = kAttack;
     v.env = Envelope{};
+    v.before = 0;
     decode_block(v, v.buffer);
     decode_block(v, v.buffer + 28);
     check_irq(v.block[0], 8);
@@ -409,6 +414,7 @@ void run_noise(Core &k, std::int16_t *out) {
 template <bool kSweep>
 void render_voice_batch(Voice &v, std::uint32_t bit, const Routing &route, std::int32_t (*dry)[2], std::int32_t (*wet)[2], std::int16_t *raw, const std::int16_t *noise) {
     const std::uint32_t step = std::min<std::uint32_t>(v.pitch, 0x3FFFu);
+    const bool cubic = g_interp.load(std::memory_order_relaxed) != 0;
     const std::int32_t fixed_l = static_cast<std::int16_t>(v.voll << 1), fixed_r = static_cast<std::int16_t>(v.volr << 1);
     const bool to_dry_l = route.dry[0] & bit, to_dry_r = route.dry[1] & bit, to_wet_l = route.wet[0] & bit, to_wet_r = route.wet[1] & bit;
     std::int32_t made[kBatch];  // !kSweep: the voice's sample after its envelope, for the samples 0 .. count-1
@@ -423,12 +429,22 @@ void render_voice_batch(Voice &v, std::uint32_t bit, const Routing &route, std::
         const bool stopped = phase == kOff;
         if (stopped && step == 0) break;
         const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
-        const std::int32_t sample = stopped ? 0 : noise ? noise[n] :
-            (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
+        std::int32_t sample;
+        if (stopped) sample = 0;
+        else if (noise) sample = noise[n];
+        else if (cubic) {
+            // Catmull-Rom through the sample before, this one and the two after (the buffer holds the next block: index + 2 <= 29)
+            const std::int32_t p0 = index ? v.buffer[index - 1] : v.before, p1 = v.buffer[index], p2 = v.buffer[index + 1], p3 = v.buffer[index + 2];
+            const std::int64_t t = frac;   // /4096
+            const std::int64_t a = -p0 + 3 * p1 - 3 * p2 + p3, b = 2 * p0 - 5 * p1 + 4 * p2 - p3, c = -p0 + p2;
+            const std::int64_t v3 = ((((a * t) >> 12) + b) * t >> 12) + c;   // (a t^2 + b t + c) * t / 2 + p1
+            sample = static_cast<std::int32_t>(std::clamp<std::int64_t>(p1 + ((v3 * t) >> 13), -32768, 32767));
+        } else
+            sample = (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
         position += stopped ? step * (kBatch - n) : step;  // a stopped voice moves over the rest of the batch at once
         while ((position >> 12) >= 28) [[unlikely]] {
             position -= 28u << 12;
-            if (!stopped) std::memmove(v.buffer, v.buffer + 28, 28 * sizeof(std::int16_t));
+            if (!stopped) v.before = v.buffer[27], std::memmove(v.buffer, v.buffer + 28, 28 * sizeof(std::int16_t));
             if (block_end(v)[0]) {
                 v.end = true;
                 if (!stopped && !((g_ram[v.block[0] & kRamMask] >> 8) & 2u)) {
@@ -1039,6 +1055,7 @@ void reset() {
     g_spdif_out = g_spdif_mode = g_spdif_media = 0;
     g_next_tick = 0;
     g_reverb_off = os::env("PS2_SPU2_REVERB") == "0";
+    if (const std::string c = os::env("PS2_SPU2_CUBIC"); !c.empty()) g_interp = c == "0" ? 0 : 1;
     g_tick_pending = false;
     g_first_tick = g_last_tick = 0;
     clear_summary();
@@ -1354,5 +1371,6 @@ std::string summary() {
 // rawdanger-recomp: the reverb switch of the quick menu (ps2/video.hpp)
 namespace ps2 {
 void set_reverb(bool on) { ps2::iop::spu2::g_reverb_user_off = !on; }
+void set_sound_quality(int cubic) { ps2::iop::spu2::g_interp.store(cubic ? 1 : 0, std::memory_order_relaxed); }   // v0.10.29
 bool reverb() { return !ps2::iop::spu2::g_reverb_user_off.load(); }
 }

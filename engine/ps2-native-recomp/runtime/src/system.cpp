@@ -2027,6 +2027,10 @@ void draw_lines(Cpu &c) {
 }
 void layer_call(Cpu &c) {
     const std::uint32_t back = c.r[31].w[0];
+    // v0.10.29: the pause box's PC rows written here too, before the box runs: they were written only from the follow camera's step
+    // (host call of [Orbit camera]), which does not run in every place (a new game's first scenes, fixed cameras): there the box had
+    // the patched list unwritten, no PC rows, and EXIT (checked on the last row) did nothing
+    pause_rows::write();
     call(c, g_layer.original, 1);
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     g_used = 0;

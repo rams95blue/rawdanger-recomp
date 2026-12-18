@@ -60,6 +60,7 @@ struct Config {
     int menu_skin = -1;        // rawdanger-recomp: the F1 menu's look: 0 hazard (yellow on black), 1 Japanese (blue on white, the
                                // launcher's Japanese skin); -1 = from the game's language (PS2_LANGUAGE / PS2_MENU_SKIN)
     int reverb = 1;            // rawdanger-recomp: the sound chip's reverb (0 off)
+    int sound_quality = 1;     // v0.10.29: keys.ini sound_quality = high (cubic: the voices read between their samples on a curve) / original (linear)
     int ai_voices = 1;         // rawdanger-recomp v0.10.28: Extra voices on (keys.ini extra_voices, ai_voices before v0.10.29; the launcher reads it at a build)
     int overscan = 0;          // rawdanger-recomp v0.10.29: upstream's overscan crop (keys.ini overscan: off, 3, 5, 7 or 10 per cent)
     int record_ask = 1;        // rawdanger-recomp v0.10.28: F9 asks what is tested before it records (keys.ini record_note)
@@ -75,10 +76,15 @@ struct Config {
     int rim_light = 1;       // v0.10.29: keys.ini rim_light = off / soft / strong (the characters' edges lit from behind and the side)
     int char_light = 1;      // v0.10.29: keys.ini character_light = soft (the game's lights, a wrapped falloff) / game
     int hud_shape = 1;       // v0.10.29: keys.ini hud_shape = 4:3 (the HUD keeps its shape in widescreen) / stretched
-    int hud_show = 1;        // v0.10.29: keys.ini hud = moving (the game's HUD fades while the hero stands still and nothing needs it) / always
+    int hud_show = 1;        // v0.10.29: keys.ini hud = always / moving (fades while the hero stands still and nothing needs it) / needed (only while
+                             // wet, cold or hurt) / off (0 / 1 / 2 / 3)
+    int hud_after = 4;       // v0.10.29: keys.ini hud_after = seconds the HUD stays after he stops (moving) or it is no longer needed: 2 / 4 / 8 / 15
+    int live_map_after = 4;  // v0.10.29: keys.ini live_map_after = seconds the live map stays after he stops (live_map_show = moving)
+    int live_map_events = 1; // v0.10.29: keys.ini live_map_cutscenes = on / off: the live map also while the game plays a scene (its HUD out)
+    int live_map_car = 1;    // v0.10.29: keys.ini live_map_car = on / off: the live map also while driving
     int live_map_show = 1;   // keys.ini live_map_show = moving (shown while he moves, turns or reaches a floor, then fades) / always
     int key_prompts = 1;       // rawdanger-recomp: the game's texts show the keys instead of the PlayStation symbols (0: the symbols)
-    int black_bars = 100;      // rawdanger-recomp: the cutscenes' black bars, opacity in % (0: left out, the picture fills the screen)
+    int black_bars = 0;        // rawdanger-recomp: the cutscenes' black bars, opacity in % (0: left out, the picture fills the screen; v0.10.29: 0 by default)
     int sharpen = 0;           // rawdanger-recomp: contrast-adaptive sharpening of the picture: 0 off (the picture is crisp by itself since the copy fix), 1 low, 2 medium, 3 high
     int mouse_look = 1;        // rawdanger-recomp: the mouse turns the camera while playing (PS2_MOUSE_LOOK_* from the launcher); 0 off
     int free_camera = 0;       // rawdanger-recomp: the follow camera also where the game has a fixed one (PS2_FREE_CAMERA); off by default
@@ -127,8 +133,10 @@ std::string with_master_volume(const std::string &file_text, int percent);
 std::string with_integer_scale(const std::string &file_text, int on);
 std::string with_menu_skin(const std::string &file_text, int skin);
 std::string with_reverb(const std::string &file_text, int on);
+std::string with_sound_quality(const std::string &file_text, int high);   // v0.10.29
 std::string with_extra_voices(const std::string &file_text, int on);
-std::string with_hud(const std::string &file_text, int moving);
+std::string with_hud(const std::string &file_text, const Config &config);   // the hud and hud_after lines
+const char *hud_word(int mode);   // "always", "moving", "needed", "off"
 std::string with_hud_shape(const std::string &file_text, int kept);   // v0.10.29: the 'hud_shape' line (4:3 / stretched)
 std::string with_rim_light(const std::string &file_text, int mode);
 std::string with_wet_sheen(const std::string &file_text, int on);
