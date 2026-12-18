@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/rams95blue/rawdanger-recomp/releases"><img alt="release" src="https://img.shields.io/github/v/release/rams95blue/rawdanger-recomp?style=flat-square&color=ffcc00&labelColor=141210&label=release"></a>
-  <img alt="version" src="https://img.shields.io/badge/build-v0.10.17-ffcc00?style=flat-square&labelColor=141210">
+  <img alt="version" src="https://img.shields.io/badge/build-v0.10.29-ffcc00?style=flat-square&labelColor=141210">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-ffcc00?style=flat-square&labelColor=141210">
   <img alt="engine" src="https://img.shields.io/badge/engine-ps2--native--recomp%20fork-ffcc00?style=flat-square&labelColor=141210">
   <img alt="game data" src="https://img.shields.io/badge/game%20data-not%20included-d6281c?style=flat-square&labelColor=141210">
@@ -60,11 +60,6 @@ In the game (the Enhanced Edition, 16:9, at 60 steps a second):
 </p>
 <p align="center">
   <img src="docs/screenshots/gameplay-convenience-store.jpg" width="49%" alt="A convenience store, with the live map and the HUD">
-  <img src="docs/screenshots/gameplay-relief-center.jpg" width="49%" alt="A dialogue at the relief center">
-</p>
-<p align="center">
-  <img src="docs/screenshots/gameplay-offices.jpg" width="49%" alt="The offices' hallway">
-  <img src="docs/screenshots/gameplay-filter.jpg" width="49%" alt="The game's own post-processing filter on, at 5x">
 </p>
 
 The launcher (RawDangerPC.exe):
