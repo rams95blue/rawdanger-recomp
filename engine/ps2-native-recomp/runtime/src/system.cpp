@@ -49,6 +49,7 @@
 #include <mutex>
 #include <stdexcept>
 #ifndef __EMSCRIPTEN__
+#include <array>
 #include <condition_variable>
 #include <ctime>
 #include <deque>
@@ -321,6 +322,36 @@ void apply_patches(bool boot) {
             at = std::strchr(at, ';');
             if (at) ++at;
         }
+    }
+    // rawdanger-recomp v0.10.30: the menus' 3D views in 16:9 (the US program's overlays; the launcher gives the Japanese program its
+    // own list). The widescreen patch narrows the game camera through the aspect the camera keeps (0x48BFA8, 0.75), but two menus give the projection (0x2D7D20) an aspect of 1.0 as an immediate in their own code:
+    // the character select (TITLE overlay: four views, lui v0,0x3F80 then mtc1 v0,f13) and the compass menu (CMPSMENU: lui v1,0x3F80),
+    // so their models were drawn 4:3 and stretched by the 16:9 picture. These words become 0x3F40 (0.75) while the picture is 16:9 and
+    // go back in 4:3; each is written only while it holds the other value, so another overlay loaded in that place is never touched (a
+    // changed code word is translated again: ee_live's check words). The 1.0 also reaches the near distance (mov.s f17/f18,f13): 0.75 there
+    // changes only the depth scale of that view. PS2_WIDE_WORDS="ADDR:FOUR_THREE:WIDE,..." (hex) replaces the list; "none" turns it off.
+    if (!boot) {
+        static const std::vector<std::array<std::uint32_t, 3>> words = [] {
+            std::vector<std::array<std::uint32_t, 3>> list = {
+                {0x74E27Cu, 0x3C023F80u, 0x3C023F40u}, {0x74E2E8u, 0x3C023F80u, 0x3C023F40u}, {0x74E34Cu, 0x3C023F80u, 0x3C023F40u},
+                {0x74E3B0u, 0x3C023F80u, 0x3C023F40u},   // TITLE.BIN at 0x745D00: the character select
+                {0x739DB0u, 0x3C033F80u, 0x3C033F40u},   // CMPSMENU.BIN at 0x738600: the compass menu
+            };
+            if (const char *v = std::getenv("PS2_WIDE_WORDS"); v && *v) {
+                list.clear();
+                for (const char *at = v; at && *at;) {
+                    unsigned long a = 0, narrow = 0, wide = 0;
+                    if (std::sscanf(at, "%lx:%lx:%lx", &a, &narrow, &wide) == 3 && a >= 0x100000u && a < 0x2000000u)
+                        list.push_back({static_cast<std::uint32_t>(a) & ~3u, static_cast<std::uint32_t>(narrow), static_cast<std::uint32_t>(wide)});
+                    at = std::strchr(at, ',');
+                    if (at) ++at;
+                }   // "none" (or anything without a word) leaves the list empty
+            }
+            return list;
+        }();
+        const bool wide = g_options.widescreen;
+        for (const auto &w : words)
+            if (ld32(w[0]) == (wide ? w[1] : w[2])) st32(w[0], wide ? w[2] : w[1]);
     }
     for (const Patch &p : g_options.patches) {
         if (boot ? p.place == 1 : p.place == 0) continue;
@@ -778,8 +809,23 @@ bool save_state(const std::string &path) {
 
 bool load_state(const std::uint8_t *data, std::size_t size) {
     try {
-        state::Reader r(data, size);
-        machine_state(r);
+        try {
+            state::Reader r(data, size);
+            machine_state(r);
+        } catch (const std::exception &e) {
+            // rawdanger-recomp: a state saved by v0.10.29 has the sound chip's voices 4 bytes longer each (a field taken back out of
+            // them since, so as not to change every state again): what follows them is read out of step; read it again that way
+            iop::spu2::load_v1029_layout(true);
+            try {
+                state::Reader r(data, size);
+                machine_state(r);
+            } catch (...) {
+                iop::spu2::load_v1029_layout(false);
+                throw std::runtime_error(e.what());   // the first reading's reason
+            }
+            iop::spu2::load_v1029_layout(false);
+            std::fprintf(stderr, "[state] read as a v0.10.29 state\n");
+        }
         program_after_load();
         // The state's memory may come from a build with other patches (a cave's data words, a table): put the patches that hold
         // every frame back now, before the first frame runs, not at its end.

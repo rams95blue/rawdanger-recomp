@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <climits>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -22,6 +23,9 @@ public:
     void set_version(std::uint32_t v) { version_ = v; }
     std::uint32_t version() const { return version_; }
     virtual void bytes(void *data, std::size_t size) = 0;
+    // the bytes a load has left (a save: no limit). A count read from a state is never more than that: one read out of step (a
+    // state from a build with another layout) throws instead of making a container of billions of items
+    virtual std::size_t remaining() const { return SIZE_MAX; }
 
     template <typename T>
     void pod(T &v) {
@@ -47,6 +51,7 @@ public:
     std::uint32_t count(std::size_t n) {
         std::uint32_t v = static_cast<std::uint32_t>(n);
         pod(v);
+        if (loading() && v > remaining()) throw std::runtime_error("state file has a count past its end (another layout)");
         return v;
     }
 
@@ -169,6 +174,7 @@ public:
         std::memcpy(data, at_, size);
         at_ += size;
     }
+    std::size_t remaining() const override { return static_cast<std::size_t>(end_ - at_); }
 
 private:
     const std::uint8_t *at_;

@@ -18,6 +18,7 @@ folder). The older rows below still name the page they were on when they were ad
 | Master volume | 0-100 %, 10 % steps. |
 | Sound quality (v0.10.29) | **High** (default): the sound chip reads its voices between their samples on a curve (cubic, Catmull-Rom over four samples): clearer, less metallic on pitched-up sounds. **Original**: the PS2's straight line. keys.ini `sound_quality = high | original`, `PS2_SPU2_CUBIC=0 / 1`. |
 | Cutscene bars | Their opacity, **0** (left out, the default since v0.10.29) to 100 % (as the game draws them). keys.ini `black_bars`. |
+| Widescreen menus | The character select's and the compass menu's 3D models keep their shape in 16:9 (their own aspect word follows the widescreen switch; docs/ROADMAP.md, "Menu 3D models in widescreen"). |
 | HUD and live map (Options) | docs/UI.md: the HUD's shape in widescreen, when it shows and how long it stays; the live map's size, scale, corner, turning, when it shows. |
 
 ## Anti-aliasing at a high internal resolution

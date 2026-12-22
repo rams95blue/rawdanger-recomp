@@ -67,7 +67,6 @@ struct Voice {
     Phase phase = kOff;
     Envelope env;
     std::int16_t buffer[56] = {};
-    std::int16_t before = 0;   // v0.10.29: the sample before buffer[0] (the previous block's last), for the cubic interpolation
     std::int32_t s1 = 0, s2 = 0;
     std::uint32_t position = 0;
 };
@@ -98,6 +97,27 @@ bool g_block_end[2][24][2];
 bool *block_end(const Voice &v) {
     const int c = &v >= g_cores[1].voices ? 1 : 0;
     return g_block_end[c][&v - g_cores[c].voices];
+}
+// v0.10.29: the sample before buffer[0] of each voice (the previous block's last), for the cubic interpolation. Kept beside the voices,
+// not in them: Voice is saved whole (state(), s.pod of the voices), and a field in it changed the size every saved state has.
+std::int16_t g_before[2][24] = {};
+// The voices as v0.10.29 saved them, with that sample inside (a load of such a state is tried again with this set: system.cpp)
+struct VoiceV1029 {
+    std::uint16_t voll = 0, volr = 0, pitch = 0, adsr1 = 0, adsr2 = 0;
+    Envelope vol[2];
+    std::uint32_t ssa = 0, lsax = 0, next = 0, block[2] = {};
+    bool lsax_written = false, key_on = false, end = false;
+    Phase phase = kOff;
+    Envelope env;
+    std::int16_t buffer[56] = {};
+    std::int16_t before = 0;
+    std::int32_t s1 = 0, s2 = 0;
+    std::uint32_t position = 0;
+};
+bool g_load_v1029 = false;
+std::int16_t &before_of(const Voice &v) {
+    const int c = &v >= g_cores[1].voices ? 1 : 0;
+    return g_before[c][&v - g_cores[c].voices];
 }
 std::uint16_t g_spdif_out = 0, g_spdif_mode = 0, g_spdif_media = 0;
 std::function<void(const std::int16_t *, std::size_t)> g_sink;
@@ -290,7 +310,7 @@ void key_on(Voice &v) {
     v.position = 0;
     v.phase = kAttack;
     v.env = Envelope{};
-    v.before = 0;
+    before_of(v) = 0;
     decode_block(v, v.buffer);
     decode_block(v, v.buffer + 28);
     check_irq(v.block[0], 8);
@@ -434,7 +454,7 @@ void render_voice_batch(Voice &v, std::uint32_t bit, const Routing &route, std::
         else if (noise) sample = noise[n];
         else if (cubic) {
             // Catmull-Rom through the sample before, this one and the two after (the buffer holds the next block: index + 2 <= 29)
-            const std::int32_t p0 = index ? v.buffer[index - 1] : v.before, p1 = v.buffer[index], p2 = v.buffer[index + 1], p3 = v.buffer[index + 2];
+            const std::int32_t p0 = index ? v.buffer[index - 1] : before_of(v), p1 = v.buffer[index], p2 = v.buffer[index + 1], p3 = v.buffer[index + 2];
             const std::int64_t t = frac;   // /4096
             const std::int64_t a = -p0 + 3 * p1 - 3 * p2 + p3, b = 2 * p0 - 5 * p1 + 4 * p2 - p3, c = -p0 + p2;
             const std::int64_t v3 = ((((a * t) >> 12) + b) * t >> 12) + c;   // (a t^2 + b t + c) * t / 2 + p1
@@ -444,7 +464,7 @@ void render_voice_batch(Voice &v, std::uint32_t bit, const Routing &route, std::
         position += stopped ? step * (kBatch - n) : step;  // a stopped voice moves over the rest of the batch at once
         while ((position >> 12) >= 28) [[unlikely]] {
             position -= 28u << 12;
-            if (!stopped) v.before = v.buffer[27], std::memmove(v.buffer, v.buffer + 28, 28 * sizeof(std::int16_t));
+            if (!stopped) before_of(v) = v.buffer[27], std::memmove(v.buffer, v.buffer + 28, 28 * sizeof(std::int16_t));
             if (block_end(v)[0]) {
                 v.end = true;
                 if (!stopped && !((g_ram[v.block[0] & kRamMask] >> 8) & 2u)) {
@@ -1196,11 +1216,29 @@ void dump_audio(const char *) {
 
 namespace ps2::iop::spu2 {
 
+void load_v1029_layout(bool on) { g_load_v1029 = on; }
+
 void state(ps2::state::Stream &s) {
     s.tag("spu2");
     s.vec(g_ram);
     for (Core &k : g_cores) {
-        s.pod(k.voices);
+        if (s.loading() && g_load_v1029) {
+            VoiceV1029 old[24];
+            s.pod(old);
+            for (int i = 0; i < 24; ++i) {
+                Voice &v = k.voices[i];
+                const VoiceV1029 &o = old[i];
+                v.voll = o.voll, v.volr = o.volr, v.pitch = o.pitch, v.adsr1 = o.adsr1, v.adsr2 = o.adsr2;
+                v.vol[0] = o.vol[0], v.vol[1] = o.vol[1];
+                v.ssa = o.ssa, v.lsax = o.lsax, v.next = o.next, v.block[0] = o.block[0], v.block[1] = o.block[1];
+                v.lsax_written = o.lsax_written, v.key_on = o.key_on, v.end = o.end, v.phase = o.phase, v.env = o.env;
+                std::memcpy(v.buffer, o.buffer, sizeof v.buffer);
+                before_of(v) = o.before;
+                v.s1 = o.s1, v.s2 = o.s2, v.position = o.position;
+            }
+        } else {
+            s.pod(k.voices);
+        }
         if (s.loading())
             for (const Voice &v : k.voices)
                 for (int i = 0; i < 2; ++i) block_end(v)[i] = (g_ram[v.block[i] & kRamMask] >> 8) & 1u;

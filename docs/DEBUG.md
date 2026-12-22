@@ -21,6 +21,10 @@ Raw Danger's program still carries the menus its developers used. Two of them ar
   running over the game).
 - **What it does not do**: it does not set the story's flags. A map loaded ahead of the story can have closed doors,
   missing people or events that wait for things not done yet. Quick save (F5) first; quick load (F8) brings you back.
+  Quick saves stay loadable from one build to the next (the state's layout only grows with a version number). The one exception,
+  v0.10.29's sound chip voices (a field added inside them made every older quick save fail with "state section mismatch at
+  iopio"), was taken back: the field lives beside the voices, older quick saves load again, and the ones v0.10.29 made load too
+  (a failed load is read a second time with that layout: "[state] read as a v0.10.29 state" in the log).
 
 How it is opened: the game switches scenes through a "next scene" word (0x48F48C, read each frame by the scene switch at
 0x16ED80; 0x48F488 is the scene it runs, 0x48F484 the previous one). The engine writes 41 there and keeps writing it for
@@ -169,6 +173,7 @@ docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and 
   world in any scene; off puts the game's word back. How: docs/ROADMAP.md, "Debug collision/trigger view".
 - **`PS2_POKE_AT="FRAME:ADDRESS=VALUE;..."`** (v0.10.29, tests): one write of a word at a frame (hex address and value). A patch of
   place 1 writes every frame, which a scene request cannot take (it starts the scene again every frame).
+- **`PS2_WIDE_WORDS="ADDR:FOUR_THREE:WIDE,..."`** (v0.10.30, tests; the launcher sets it for the Japanese build): code or data words that take the WIDE value while the picture is 16:9 and FOUR_THREE in 4:3, written only while they hold the other one (an overlay that is not loaded is never touched). Replaces the built-in list (the character select's and the compass menu's aspect, docs/ROADMAP.md "Menu 3D models in widescreen"); `none` empties it. With `PS2_INTERP_RANGE=LO,HI` a word of the main program can be tried too (the translated program does not see a written word).
 - **Settings > Debug > Wet sheen** (keys.ini `wet_sheen = on | off`, also Settings > Picture; `PS2_WET_SHEEN` without a window):
   the player's clothes glisten as they get wet; the row counts his batches given it. Shows only with the wet look on and the
   clothes wet: the wet look's forced wetness (Debug) or `PS2_WET_FORCE=1` to try it dry. How: docs/MODELS.md, "Wet sheen".

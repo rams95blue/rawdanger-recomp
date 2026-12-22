@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.29";
+        public const string Version = "0.10.30";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 
@@ -713,6 +713,9 @@ namespace RawDangerLauncher
                     // scene request at gp - 0x49E4 as on the US program (0x16EAE4), 0x48E00C; the debug menu is drawn in the PC font
                     psi.EnvironmentVariables["PS2_DEBUG_SCENES"] = "0x48E00C;0;41;21";   // v0.8.9: the map select only (as above)
                     psi.EnvironmentVariables["PS2_DEBUG_MODELS"] = "3A5DA4,2,3";   // v0.10.29: the debug models (the same mask table at 0x3A5DA0)
+                    // v0.10.30: the character select's and the compass menu's aspect word in 16:9 (docs/ROADMAP.md, "Menu 3D models in
+                    // widescreen"): the same code as the US overlays, TITLE at 0x743B80 and CMPSMENU at 0x735F80 here
+                    psi.EnvironmentVariables["PS2_WIDE_WORDS"] = "74C06C:3C023F80:3C023F40,74C0D8:3C023F80:3C023F40,74C13C:3C023F80:3C023F40,74C1A0:3C023F80:3C023F40,737730:3C033F80:3C033F40";
                 }
             }
             catch (Exception) { }   // the F1 menu's Recomp options page
