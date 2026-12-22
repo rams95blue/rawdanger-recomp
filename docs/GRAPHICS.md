@@ -1,6 +1,7 @@
 # Picture settings and modern graphics: what is in, what is next, what cannot be done
 
-In the game: F1 -> **Graphics and sound** (saved in `keys.ini` next to the memory card).
+In the game: F1 -> **Settings** (tabs: Display, Picture, Sound, Controls, Options, Game, Debug; saved in `keys.ini` in the game's
+folder). The older rows below still name the page they were on when they were added.
 
 | Setting | What it does |
 |---|---|
@@ -15,6 +16,9 @@ In the game: F1 -> **Graphics and sound** (saved in `keys.ini` next to the memor
 | Whole-number scaling | The picture is enlarged by a whole number only (1x, 2x, 3x of the console's rows), so every row has the same height; black borders take the rest of the window. |
 | Rain on the lens | **On** (default) / off: as hard as the map's rain (light, steady, heavy: the game's weather word, eased in and out), with random gusts and lulls; drops land on the camera while playing (not in menus or films: the launcher passes Raw Danger's scene word, `PS2_LENS_WHEN=0x48F488=21`), cling, run down and fade; each one shows the picture behind it flipped and drawn in, like a water bead. Our own effect, written for this project (see below). |
 | Master volume | 0-100 %, 10 % steps. |
+| Sound quality (v0.10.29) | **High** (default): the sound chip reads its voices between their samples on a curve (cubic, Catmull-Rom over four samples): clearer, less metallic on pitched-up sounds. **Original**: the PS2's straight line. keys.ini `sound_quality = high | original`, `PS2_SPU2_CUBIC=0 / 1`. |
+| Cutscene bars | Their opacity, **0** (left out, the default since v0.10.29) to 100 % (as the game draws them). keys.ini `black_bars`. |
+| HUD and live map (Options) | docs/UI.md: the HUD's shape in widescreen, when it shows and how long it stays; the live map's size, scale, corner, turning, when it shows. |
 
 ## Anti-aliasing at a high internal resolution
 

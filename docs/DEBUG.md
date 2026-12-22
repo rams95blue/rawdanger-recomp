@@ -193,10 +193,11 @@ docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and 
   (beside the game)`). Before, the game and its sound stood still for the whole compile (2.5 s on Direct3D 12).
 - The live map reads the disc's pictures more carefully (a picture's bytes must hold its size; offsets added in 64 bits) and leaves
   out a sprite whose numbers from the game's memory are not finite.
-- **"Voice pack" is now "Extra voices"** everywhere it is shown: the launcher's header button and its messages, Settings > Sound,
+- **"Voice pack" is now "Extra voices"** everywhere it is shown (later in v0.10.29 the launcher's header button went: building the
+  Enhanced Edition fetches them by itself, from the repository's `dub\pack\dub_pack.zip`): the launcher's messages, Settings > Sound,
   the dub kit (dub\README.md, PACK_WIZARD). keys.ini `extra_voices = on | off` (an old `ai_voices` line is read, and becomes
   `extra_voices` at the next change); launcher.ini `ExtraVoices` (an old `VoicePack` is read). The GitHub release keeps its
-  name (`dub-pack`, `dub_pack.zip`). The Japanese voice swap (`rd.py voicepack`) is another thing and keeps its name.
+  name (`dub-pack`, `dub_pack.zip`; the second place the launcher looks). The Japanese voice swap (`rd.py voicepack`) is another thing and keeps its name.
 
 ## v0.10.28 (in progress): the engine on upstream's latest, profiling one thread, AI voices switch
 

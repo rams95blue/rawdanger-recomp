@@ -57,7 +57,7 @@ states are functions in a table at +0x140; the flow ends by going to scene 4 (0x
 - The messages (MCMENU.BIN overlay, loaded at 0x738600, file offset - 0x40 + 0x738600): a table of 32-byte records chosen by
   0x73A950 from (command, result, ...); "Starting the game without using System data" is 0x73E7F0, its record near 0x73C714.
 
-## Plan
+## Plan (as it was before v0.7.8; the saves as folders above replaced it)
 
 1. The card flow at boot answers itself: system data is loaded when there is some, without the notice; with none the game
    goes on at once (no button).

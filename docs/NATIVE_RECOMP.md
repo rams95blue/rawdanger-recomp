@@ -1,5 +1,8 @@
 # Moving Raw Danger! to ps2-native-recomp
 
+> **History:** the journal of the move to ps2-native-recomp (November 2026). Its status lines and test steps are as they were
+> then; for the current state see README.md, docs/ROADMAP.md and engine/FORK.md.
+
 Status: **playable** (2026-11-12, Léo: app build with Widescreen 16:9 + Fast loading fix, opening, intro text, the hotel party gameplay at ~60 fps). Open: overlay cache limit reached (`overlays\` 8 per window / 32 total), so later areas pause briefly the first time they are translated; rebuilding bakes the recorded code in. JP disc and the demo not built yet.
 
 History: **opening plays** after the fix below. First native build (2026-11-12): boots with sound and the FMV decoder working,

@@ -1,5 +1,7 @@
 # Roadmap
 
+> **History (superseded):** the roadmap of the older ps2recomp pipeline. The current one is docs/ROADMAP.md.
+
 > **2026-11-12:** evaluating a move to ps2-native-recomp (exoteric33), which already has audio, FMV, a GPU renderer, 2x resolution, quick saves and key remapping. See docs/NATIVE_RECOMP.md.
 
 ps2recomp is experimental. Its own README says VU/GS performance is very poor

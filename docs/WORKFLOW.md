@@ -1,5 +1,8 @@
 # Workflow — from disc to running recomp
 
+> **History (superseded):** the workflow of the older ps2recomp pipeline (docs/PS2RECOMP_PIPELINE.md). The game is now built by
+> RawDangerPC.exe on the native engine (README, launcher/README.md); this page is kept for its research.
+
 Each step says **what** to run and **why** it matters, so the
 reverse-engineering side stays understandable.
 

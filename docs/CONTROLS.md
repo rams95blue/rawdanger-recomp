@@ -19,6 +19,8 @@ Options, controller type A). Change any of them in the game's **Options > Contro
 | Select | Tab, Backspace | Select |
 | Square / R2 / L3 | F / R / X | |
 | Quick menu, save / load state, fast forward, record, key list | F1, F5 / F8, F6, F9, F10 | |
+| Picture look, game switches, achievements, map select, full screen | F2, F3, F4, F7, F11 | |
+| Noclip on / off, its speed (debug, docs/DEBUG.md) | Ctrl+N, Page Up / Page Down | |
 
 The controller keeps the PS2's layout (A is Cross, B Circle, the right stick pressed in opens the map).
 

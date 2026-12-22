@@ -80,7 +80,8 @@ A neutral call ("Hey...!") fits everyone; a name in `dub.ini` fits one hero.
 ## The lines with no voice (UNVOICED_LINES.bat): NOT READY YET
 
 **Work in progress.** The pieces below are written but not finished: the takes are not checked by ear yet, the engine's
-playback of these lines has not been heard in the game, and Extra voices are not published yet. Use it to try it, not to rely on it.
+playback of these lines has not been heard in the game, and the published pack holds none of them (only the 30 silent lines).
+Use it to try it, not to rely on it.
 
 About 1,840 of the game's texts are said by someone but have no recording at all: the heroes' thoughts on what they examine,
 NPCs' talk. `UNVOICED_LINES.bat` (`dub.py text`) makes them in English and Japanese:

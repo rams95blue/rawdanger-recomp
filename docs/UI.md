@@ -19,7 +19,7 @@ Addresses are for the US release (SLUS-21501). gp = 0x493E70. They are also in `
     (8-bit) and untextured ones (the red needle), with depth.
 - Everything the HUD reads lies at blocks 0x3700 to 0x37FF; the font sheet (0x3592) and the message windows elsewhere. So a
   draw into the 640-wide picture, textured from that range and lying in a bottom corner, is the HUD.
-- **Dynamic HUD** (keys.ini `hud = moving | always`, Settings > Options "HUD shows", Settings > Debug): the engine scales the
+- **Dynamic HUD** (keys.ini `hud = always | moving | needed | off`, Settings > Options "HUD shows", Settings > Debug): the engine scales the
   alpha of those draws (gs.cpp `hudfade`, `PS2_HUD_TEX=3700-3800`, set by the launcher); the window decides how visible
   (window.cpp `dynhud`): shown while the hero moves (more than 2 units) or turns, while his clothes are wet (the worn clothes'
   wetness) or his body temperature (+0x370) is below its most (+0x374), and for four seconds after; then it fades out over

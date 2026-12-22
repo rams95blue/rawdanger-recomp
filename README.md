@@ -31,18 +31,21 @@
 |---|---|
 | **Enhanced Edition** | Built from your five discs: the US game with the European release's corrections (the "Survived" stamp, a missing newspaper document, dialogue typos) and the Japanese voices, faces, signs, logo and opening film, each switchable while you play, and **Japanese subtitles** for the voiced lines (F1 -> Settings -> Sound -> Subtitles, in the Japanese disc's own font). Runs at **60 FPS at the game's own speed** (its world, animations and camera step 60 times a second; 30 and the PS2's 20 under Advanced in the launcher), and **frame generation** draws pictures in between for 120 FPS and up. Its title reads ENHANCED EDITION with the build number. |
 | **Any resolution, any screen** | Internal resolution 1x to 8x, widescreen, full screen, Vulkan or Direct3D 12, FSR 1, anti-aliasing (SMAA, FXAA or supersampling), sharpening, field of view 80 to 150 %. |
-| **The PS2 look, kept or cleaned** | The game's own glow, tint and haze in one cheap GPU pass; ambient occlusion; a hero who looks wet when soaked; rain on the lens that follows the weather; cutscene bars from 100 % to none. |
+| **The PS2 look, kept or cleaned** | The game's own glow, tint and haze in one cheap GPU pass; ambient occlusion; softer character lighting with a rim light; a hero who looks wet when soaked, his clothes glistening; distance fog as made, light or off; rain on the lens that follows the weather; cutscene bars from none (the default) to 100 %. |
+| **Live map and a calmer HUD** | The game's own map drawn in a corner while you play (size, scale, corner, north up or turning, when it shows); the HUD keeps its 4:3 shape in widescreen and can fade while you stand still, show only when it tells you something, or hide. |
+| **Voices** | The Japanese voices as a switch, Japanese subtitles, and **Extra voices** for the 30 lines the English release left silent (AI clones of each character's English actor); sound chip voices read with cubic interpolation. |
 | **A modern camera** | Mouse look in the follow and first-person views, an orbit camera that circles the hero, free tilt, a hero who turns the head where you look and breathes, shivers and leans, and an option to keep your camera where the game has a fixed one. |
 | **Achievements, offline** | RetroAchievements' set of 83, checked on your PC: no account, no connection, badges and progress in the game. |
 | **Saves as folders** | Every save is a plain folder next to the launcher: copy it, back it up, share it. |
 | **PC controls** | Rebindable keys with key caps, the PC keys shown in the game's own texts, F-key shortcuts, fast forward. |
 | **Every patch is a switch** | Widescreen, intro logos, filters, regional textures: in the launcher and live in the game (F3). |
+| **Cut content** | The developers' debug models (collision, water, triggers) and debug text, two cut opening films as options, and everything cut that cannot come back written down with how to find it (docs/BETA_FINDINGS.md). |
 
 ## Quick start
 
 1. **Download** the latest release and unzip it anywhere.
 2. **Run `RawDangerPC.exe`**, point it at your disc images and press **Build**: LEGACY converts one disc as it is; MODERN builds the Enhanced Edition once it has found all five (US, European, Japanese and the two Japanese demos). The first build fetches the nine free build tools from their official pages (about 330 MB) and takes a few minutes.
-3. **Play.** F1 opens the PC menu in the game, F3 the game's switches, F10 shows your keys, F9 records a problem (the game's pictures and numbers, for a report).
+3. **Play.** F1 opens the PC menu in the game, F3 the game's switches, M the map, F10 shows your keys, F9 records a problem (the game's pictures and numbers, for a report). The pause menu (Start / Esc) has SETTINGS, CONTROLS and DEBUG beside CONTINUE and EXIT.
 
 You need: Windows 10 or 11 (64-bit), a GPU with Vulkan or DirectX 12, and your own copies of the discs (Raw Danger! USA SLUS-21501; for the Enhanced Edition also Zettai Zetsumei Toshi 2, SLPS-25606, and its two demos).
 
@@ -123,9 +126,11 @@ tools...** lists them with their links and where they are found (docs/BUILD_TOOL
   smooths every edge, at a cost in GPU time); **sharpen the picture** (off,
   low, medium, high; off by default: the picture is crisp by itself); text and menus; **field of view** (80 % to 150 % of the game's); the **PS2 post-processing filter** (the
   game's own glow, tint and haze; on by default: now one GPU-friendly pass, as cheap as off, and without the blurry picture
-  it used to bring); **cutscene black bars** by opacity, 100 % (as the game draws them) down to 0 (removed: the picture fills the
-  screen); rain on the lens (on by default, as hard as it rains, in gusts, heavier when the camera looks up),
-  which follows the map's weather and stays under the HUD, the texts and the bars), **Sound** (master volume, reverb),
+  it used to bring); **cutscene black bars** by opacity, 0 (removed: the picture fills the screen; the default since v0.10.29) up to 100 % (as
+  the game draws them); rain on the lens (on by default, as hard as it rains, in gusts, heavier when the camera looks up),
+  which follows the map's weather and stays under the HUD, the texts and the bars), **Sound** (master volume, reverb, sound
+  quality, subtitles, Extra voices), **Options** (the HUD: how it shows, how long it stays, its shape; the live map: size,
+  scale, corner, when it shows, north up or turning),
   **Controls** (change keys with key caps, **mouse look** with speed and invert (since v0.7.9 the mouse turns the camera
   itself: as far as it moved, no top speed; build the game again once to get it), the PC keys shown in the game's own texts
   and in its menus' button pictures (v0.9.3) in place of the PlayStation symbols, **Camera up/down** (v0.9.0: ORBIT circles the hero at the same distance, PS2 tilts and
@@ -136,7 +141,7 @@ tools...** lists them with their links and where they are found (docs/BUILD_TOOL
   F1 menu** (Settings -> Display -> *Game runs behind this menu*; off: it waits). See docs/GRAPHICS.md.
 - **Keys**: F1 menu, F2 picture look, F3 game options, F4 achievements, F5 / F8 quick save / load, **F6 held: fast
   forward** (skips through cutscenes, talks and walks at the game's top speed), **F7: the developers' map select** left on
-  the disc (up / down a line, left / right its value, Cross loads the map; docs/DEBUG.md), **F9 starts a recording, F9 again stops it** (the game's pictures, its numbers and your pad, into the reports folder; Shift+F9 the problem report at once; docs/DEBUG.md), **F10 your keys on screen**, F11 full screen. (The developers' other menu, DEBSEL, only led to the map select, so v0.8.9 dropped its Shift+F7; docs/DEBUG.md lists what else the disc still names.) The camera tilts much further up and down
+  the disc (up / down a line, left / right its value, Cross loads the map; docs/DEBUG.md), **F9 starts a recording, F9 again stops it** (the game's pictures, its numbers and your pad, into the reports folder; Shift+F9 the problem report at once; docs/DEBUG.md), **F10 your keys on screen**, F11 full screen, **Ctrl+N** noclip (Page Up / Page Down its speed; docs/DEBUG.md). (The developers' other menu, DEBSEL, only led to the map select, so v0.8.9 dropped its Shift+F7; docs/DEBUG.md lists what else the disc still names.) The camera tilts much further up and down
   than on the PS2 (free tilt since v0.8.6, a switch in F3). The mouse wheel sets
   walk or run for the walk keys (up runs, down walks) when no button is put on the wheel. The memory-card
   check at start is not shown at all (the card is still read).
@@ -145,7 +150,7 @@ tools...** lists them with their links and where they are found (docs/BUILD_TOOL
 - **Saves without the memory card**: your saves are plain folders in `saves` beside RawDangerPC.exe (one per save; copy,
   back up or share them as folders). The game's card image is made from them at each start and written back when the game
   ends; your old card's saves are brought in the first time (docs/SAVES.md). Each run adds a performance line to `logs\<game>_performance.log`.
-- **Engine**: the fork in `engine\ps2-native-recomp` (based on upstream of 2026-11-18, with 56 patches of ours) is kept for Raw Danger on its own (`engine\FORK.md`): the launcher no
+- **Engine**: the fork in `engine\ps2-native-recomp` (upstream `be84718` of 2026-12-13, with all our changes in `patches\native\fork-on-be84718.patch`) is kept for Raw Danger on its own (`engine\FORK.md`): the launcher no
   longer looks for upstream changes at start (`EngineCheck2=1` in launcher.ini turns the check back on; `rd.py engine-check`
   writes the same report by hand).
 - **Builds**: the launcher shows an estimated time before and during a build (your last build of the same game, or a
@@ -157,8 +162,9 @@ tools...** lists them with their links and where they are found (docs/BUILD_TOOL
 - Undub discs (Japanese voices modded into the US disc) are not compatible: the launcher marks them and says why.
 
 Docs: `docs\ROADMAP.md` (what is done and what is next, and the known bugs), `docs\DEBUG.md` (the debug tab, F9 recordings,
-environment switches), `docs\FRAMERATE.md`, `docs\CAMERA.md`, `docs\GRAPHICS.md`, `docs\DEMOS.md`, `docs\BETA_FINDINGS.md`, `docs\VOICE_SWAP.md`,
-`docs\NATIVE_RECOMP.md`.
+environment switches), `docs\UI.md` (the HUD, the live map, the pause menu), `docs\CONTROLS.md`, `docs\FRAMERATE.md`,
+`docs\CAMERA.md`, `docs\GRAPHICS.md`, `docs\MODELS.md`, `docs\TEXTURE_PACKS.md`, `docs\DEMOS.md`, `docs\BETA_FINDINGS.md`,
+`docs\VOICE_SWAP.md`, `dub\README.md` (Extra voices), `docs\NATIVE_RECOMP.md`.
 
 ## Tools (rd.py)
 
@@ -172,6 +178,7 @@ Run from the project folder (`rd.bat` or `python rd.py <command>`):
 | `rd.py framerate` / `rd.py eu` | the 30 / 60 steps tables made from the European program (docs/FRAMERATE.md) |
 | `rd.py ra-port` / `rd.py ra-logic` | the achievements set moved to the US program / written out in words |
 | `rd.py demos` | the two Japanese demo discs compared with retail |
+| `rd.py voiceaudit` | every spoken line of both discs against their voice archives (the silent English lines, the unused recordings) |
 | `rd.py cutfind <what>` | find cut content: `strings`, `refs`, `calls`, `words` in a program; `ovdiff` of two overlays; `rootdiff`, `pkgdiff`, `extract`, `tim2` on discs (docs/BETA_FINDINGS.md) |
 | `rd.py engine-check` | what changed upstream in ps2-native-recomp, sorted by what helps Raw Danger |
 

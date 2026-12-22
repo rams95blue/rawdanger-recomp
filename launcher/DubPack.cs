@@ -1,4 +1,5 @@
-// NOT READY YET (work in progress): Extra voices are not published yet; the build's quiet fetch (Quiet) skips them without a word.
+// Extra voices: the 30 silent English lines are published (dub/pack/dub_pack.zip on main); the unvoiced lines are not ready yet.
+// When neither place has a pack, the build's quiet fetch (Quiet) goes on without a word.
 // No button (v0.10.29): building the Enhanced Edition fetches them by itself; Download stays for a later use.
 // Extra voices, the AI dub's pack (dub\README.md): the lines the kit made (dub\final: the silent English lines; dub\final_text: the
 // unvoiced lines in English and Japanese), downloaded as one zip from the project's GitHub release "dub-pack" (dub_pack.zip,

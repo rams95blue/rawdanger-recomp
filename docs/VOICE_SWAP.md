@@ -1,7 +1,9 @@
 # English / Japanese voice switch
 
-`[audio] voice_language = en | jp` in `rawdanger.ini`, switchable without
-rebuilding and without modifying either disc.
+Now: the Enhanced Edition's disc (`tools/rd_hybrid.py`) holds both voice areas, and **Voices: Japanese** in the game's options
+(F3, recomp.ini `remap_off`) switches between them while you play (docs/ROADMAP.md, "Voice switch (how)"). The sections
+below up to "Things to watch" describe the first way, from the older ps2recomp pipeline (`[audio] voice_language` in
+`rawdanger.ini`, `rd voicepack`), kept for the disc facts.
 
 ## What the discs contain
 

@@ -1,5 +1,8 @@
 # Native renderer: plan (v0.8.5)
 
+> **History:** the plan and first results of v0.8.5. The GPU renderer the game uses today is the engine's (docs/GRAPHICS.md);
+> this page is kept for its findings.
+
 The game's code runs natively, but its pictures are still made by reproducing the PS2's graphics chain one step at a time:
 the game builds packets for the vector unit VU1, a VU1 microprogram transforms and lights the vertices and sends triangles to the
 GS, and the engine reproduces the GS on the GPU (`runtime/src/gs/gpu`). Everything a PC port would do better, water, lights,
