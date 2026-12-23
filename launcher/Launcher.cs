@@ -561,20 +561,26 @@ namespace RawDangerLauncher
                         Program.Trace("japanese pictures: " + output.Trim() + " (exit " + run.ExitCode + ")");
                     }
                 }
-                if (System.IO.File.Exists(fontIndex))
+                // v0.10.30 (issue #7): written with the Options sheet alone too (no key pictures: rd_prompts.py did not run or
+                // failed), and the engine told where it is: the PC rows' words are in that sheet only, without it they were noise
+                if (System.IO.File.Exists(fontIndex) || System.IO.File.Exists(optIndex))
                 {
                     // the Japanese pictures are always listed: the engine uses them only while the in-game switch is on, so the look
                     // changes at once
                     // (the Options sheet with the PC rows' words first: the Japanese list has a line for the same sheet)
-                    string index = (System.IO.File.Exists(optIndex) ? System.IO.File.ReadAllText(optIndex) : "") + System.IO.File.ReadAllText(fontIndex) +
+                    string index = (System.IO.File.Exists(optIndex) ? System.IO.File.ReadAllText(optIndex) : "") + (System.IO.File.Exists(fontIndex) ? System.IO.File.ReadAllText(fontIndex) : "") +
                                    (System.IO.File.Exists(jpIndex) ? System.IO.File.ReadAllText(jpIndex) : "");
                     System.IO.File.WriteAllText(Path.Combine(dir, "textures_index.tsv"), index);
                 }
-                foreach (string line in System.IO.File.ReadAllLines(envFile))
-                {
-                    int eq = line.IndexOf('=');
-                    if (eq > 0) vars.Add(new KeyValuePair<string, string>(line.Substring(0, eq).Trim(), line.Substring(eq + 1).Trim()));
-                }
+                if (System.IO.File.Exists(envFile))
+                    foreach (string line in System.IO.File.ReadAllLines(envFile))
+                    {
+                        int eq = line.IndexOf('=');
+                        if (eq > 0) vars.Add(new KeyValuePair<string, string>(line.Substring(0, eq).Trim(), line.Substring(eq + 1).Trim()));
+                    }
+                else Program.Trace("key pictures: no prompts.env (the PlayStation symbols stay); the texture list is the Options sheet's");
+                if (!vars.Exists(kv => kv.Key == "PS2_TEX_OVERRIDES") && System.IO.File.Exists(Path.Combine(dir, "textures_index.tsv")))
+                    vars.Add(new KeyValuePair<string, string>("PS2_TEX_OVERRIDES", dir));
             }
             catch (Exception e) { Program.Trace("key pictures: not made: " + e.Message); }
             return vars;

@@ -80,6 +80,9 @@ void set_texture_dump(bool on, const std::string &dir = {});
 bool texture_dump();
 void texture_counts(unsigned &packs, unsigned &pictures, unsigned &dumped, unsigned &streamed);
 bool texture_replacing();   // the engine replaces textures at all (else packs and the dump need a start with PS2_TEX_PACKS)
+// v0.10.30: one texture override the host watches (by its key in the overrides' list), and how many drawings have used its picture since
+void watch_texture_override(std::uint64_t key);
+std::uint32_t texture_override_uses();
 // rawdanger-recomp: the opacity of the cutscenes' black bars (full-width untextured black sprites at the top and bottom edge),
 // 0 (left out: the picture fills the screen) to 100 (as the game draws them)
 void set_bar_opacity(unsigned percent);

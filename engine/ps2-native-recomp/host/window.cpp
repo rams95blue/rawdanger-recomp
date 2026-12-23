@@ -3040,6 +3040,7 @@ struct Row {
     bool spinner() const { return static_cast<bool>(text); }
 };
 std::map<std::string, Art> g_art;
+bool g_text_arrows = false;   // v0.10.30: no painted sheet: the spinners' arrows are text too
 std::vector<Row> g_rows;
 std::atomic<int> g_pending[kMaxRows];
 bool g_on = false;
@@ -3066,6 +3067,44 @@ template <int... I> void register_all(std::integer_sequence<int, I...>) {
     (ps2::register_host_call(static_cast<std::uint32_t>(2 * I + 1), &host_set<I>), ...);
 }
 
+// the painted sheet's lines (options_index.tsv, beside options_art.txt) are in the overrides' list the engine reads (PS2_TEX_OVERRIDES:
+// a folder with textures_index.tsv, or the list itself) and their pictures are there
+bool painted_sheet_listed(const char *art_path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::string over;
+    if (const char *v = std::getenv("PS2_TEX_OVERRIDE_DIR"); v && *v && std::strcmp(v, "0") != 0) over = v;
+    else if (const char *w = std::getenv("PS2_TEX_OVERRIDES"); w && *w) over = w;
+    if (over.empty() || over == "0") return false;
+    if (over == "1") return true;   // (the engine looks for its lists itself: nothing to check here)
+    fs::path list = fs::u8path(over);
+    if (fs::is_directory(list, ec)) list /= "textures_index.tsv";
+    const fs::path dir = fs::u8path(art_path).parent_path();
+    const auto read = [](const fs::path &p) {
+        std::string t;
+        if (std::FILE *f = std::fopen(p.string().c_str(), "rb")) {
+            char buf[4096];
+            for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) t.append(buf, n);
+            std::fclose(f);
+        }
+        return t;
+    };
+    const std::string mine = read(dir / "options_index.tsv"), all = read(list);
+    if (mine.empty() || all.empty()) return false;
+    for (std::size_t at = 0; at < mine.size();) {
+        std::size_t end = mine.find('\n', at);
+        if (end == std::string::npos) end = mine.size();
+        std::string line = mine.substr(at, end - at);
+        at = end + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        if (all.find(line) == std::string::npos) return false;   // (the list is written with this file's lines as they are)
+        const std::size_t tab = line.rfind('\t');
+        if (tab == std::string::npos || !fs::is_regular_file(dir / fs::u8path(line.substr(tab + 1)), ec)) return false;
+    }
+    return true;
+}
+
 void load_art() {
     const char *path = std::getenv("PS2_NATIVE_OPTIONS_ART");
     if (!path || !*path) return;
@@ -3086,6 +3125,7 @@ void load_art() {
     std::fclose(f);
 }
 bool has_art(const std::string &name) { return g_art.count(name) != 0; }
+bool words_as_text() { return g_text_arrows; }   // v0.10.30: every word drawn by the window (any word can be shown)
 
 // v0.10.3: looked up each time, not once a run (the title's and the pause menu's Options can load their pictures under other
 // numbers). The spinners' values are no longer drawn from the background picture (the game draws a row's sprites from its word
@@ -3293,7 +3333,17 @@ void layer_texts(int cursor) {
             t.max_w = (row.spinner() ? kSpinX - kArrowDx - 12 : kPairX[0] - 40) - t.x;   // before the arrow or the first word
             g_value_text.push_back(std::move(t));
         }
-        if (row.spinner()) continue;   // (its value is in g_value_text already)
+        if (row.spinner()) {   // (its value is in g_value_text already)
+            if (g_text_arrows) {
+                const std::uint32_t c = s == cursor ? kWhite : kDim;
+                ValueText l, r;
+                l.x = kSpinX - kArrowDx, l.y = y, l.text = "<", l.colour = c;
+                r.x = kSpinX + kArrowDx, r.y = y, r.text = ">", r.colour = c;
+                g_value_text.push_back(std::move(l));
+                g_value_text.push_back(std::move(r));
+            }
+            continue;
+        }
         const int now = row.get ? row.get() : 0;
         for (std::size_t v = 0; v < row.values.size() && v < 2; ++v) {
             const std::string &word = row.values[v];
@@ -3338,6 +3388,23 @@ void setup() {
         std::fprintf(stderr, "[options] PS2_NATIVE_OPTIONS_ART has no letters (an older rd_options.py?): the PC rows are left out\n");
         return;
     }
+    // v0.10.30 (issue #7): the words are in the painted sheet only, a texture override (options_index.tsv beside the art list). When
+    // the engine does not replace that sheet (the overrides' list without its lines: a launcher whose key pictures were not made,
+    // or no texture overrides at all), the game draws the words' corners from its own sheet, whose rows there are empty: the labels
+    // were noise. Then every word is drawn by the window in the game's font, as a row added since the sheet was painted is.
+    if (!painted_sheet_listed(std::getenv("PS2_NATIVE_OPTIONS_ART"))) {
+        std::fprintf(stderr, "[options] the painted Options words are not among the texture overrides: the rows' words are drawn as text\n");
+        g_art.clear();
+        g_text_arrows = true;
+    } else if (const char *art = std::getenv("PS2_NATIVE_OPTIONS_ART")) {
+        // the sheet's key (options_index.tsv's first column): the renderer counts the drawings that get the painted picture
+        const std::filesystem::path list = std::filesystem::u8path(art).parent_path() / "options_index.tsv";
+        if (std::FILE *f = std::fopen(list.string().c_str(), "rb")) {
+            char line[256] = {};
+            if (std::fgets(line, sizeof line, f)) ps2::watch_texture_override(std::strtoull(line, nullptr, 16));
+            std::fclose(f);
+        }
+    }
     for (auto &p : g_pending) p = -1;
     register_all(std::make_integer_sequence<int, kMaxRows>{});
     g_on = true;
@@ -3373,6 +3440,14 @@ void frame() {
 void frame_body() {
     setup();
     if (!g_on || g_rows.empty()) return;
+    // (v0.10.30, issue #7: and the renderer, once up, replaces textures at all: a device that binds too little of one buffer turns the
+    // overrides off, and the painted sheet with them)
+    if (!g_text_arrows && std::strcmp(ps2::graphics_api(), "none") != 0 && !ps2::texture_replacing()) {
+        std::fprintf(stderr, "[options] the renderer replaces no textures: the rows' words are drawn as text\n");
+        g_art.clear();
+        g_text_arrows = true;
+        g_sprite_of.clear();
+    }
     for (std::size_t i = 0; i < g_rows.size(); ++i) {   // the values the game set: applied here, on the window's thread
         const int p = g_pending[i].exchange(-1);
         if (p < 0) continue;
@@ -3387,6 +3462,15 @@ void frame_body() {
     }
     const std::uint32_t work = ps2::ld32(kWorkPtr);
     if (work < 0x100000u || work >= 0x2000000u - 0x1000u) return;
+    // (v0.10.30, issue #7: the list has been up for a second and no drawing got the painted sheet: the game draws its own, where the
+    // words' corners are empty rows, noise on some machines; the words become text)
+    static int s_up = 0;
+    if (g_list_at && !g_text_arrows && ++s_up == 60 && ps2::texture_override_uses() == 0) {
+        std::fprintf(stderr, "[options] the painted Options sheet was not drawn: the rows' words are drawn as text\n");
+        g_art.clear();
+        g_text_arrows = true;
+        g_sprite_of.clear();
+    }
     if (g_list.empty()) make_list();
     const int shown = visible(), total = static_cast<int>(g_list.size());
     if (g_list_at && (ps2::ld32(g_list_at) != kFree || ps2::ld32(g_list_at + 4) != static_cast<std::uint32_t>(shown))) g_list_at = 0;
@@ -3615,7 +3699,7 @@ void native_option_rows() {
             int ww = 0, wh = 0;
             SDL_GetWindowSize(g_window, &ww, &wh);
             const std::string t = std::to_string(ww) + " x " + std::to_string(wh);
-            return nopt::has_art("D:" + t) ? t : std::string("CUSTOM");
+            return nopt::has_art("D:" + t) || nopt::words_as_text() ? t : std::string("CUSTOM");
         }, command(Command::window_size));
     {
         const auto get = [] { return g_window && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) ? 0 : 1; };
@@ -3825,7 +3909,7 @@ void native_option_rows() {
         const recomp::Section &sec = recomp::sections()[i];
         if (!sec.live || sec.aspect169) continue;
         if (static_cast<int>(i) == blur_section()) continue;   // (v0.10.28: the "PS2 filter" row above)
-        std::string label = nopt::has_art("L:" + sec.label) ? sec.label : sec.name;
+        std::string label = nopt::has_art("L:" + sec.label) || nopt::words_as_text() ? sec.label : sec.name;
         std::string help = "Game option (recomp.ini)";
         nopt::Row r;
         r.label = label, r.help = help, r.values = {"ON", "OFF"};

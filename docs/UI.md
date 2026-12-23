@@ -128,6 +128,13 @@ The pnach section `[Pause menu: PC rows]` points variant 2 at a longer list (0xF
 - The overlay is loaded at 0x738600. Its help line text is at 0x73D6D0.
 - Its style table (at 0x740000 - 0x3910) gives each style a font, a position and a size. For example, style 0 is `05 00 78 00 96 01 14 01 14 14 14 14 ff ff ff 0f`: font 5, then position and glyph sizes. Styles 1 and 2 use font 6, style 3 uses font 7.
 - The rows are drawn from one word sheet (a texture). The engine replaces that sheet with a painted one that holds the PC rows' labels (`options_art.txt`, made by `rd.py options`).
+- v0.10.30 (issue #7): when that painted sheet is not what the game draws, the rows' words are drawn as text in the game's font
+  instead (labels, values and the spinners' arrows), as a row added since the sheet was painted always is. Before, the labels came
+  out as noise (their corners point at rows of the sheet that only the painted one fills). Three checks, each with a log line
+  starting `[options]`: the overrides' list the engine reads does not have the sheet's lines (or its picture is missing); the
+  renderer replaces no textures at all; or the list has been on screen for a second and no drawing got the painted picture. The
+  launcher also writes the overrides' list with the sheet alone, and tells the engine where it is, when the key pictures were not
+  made (no `prompts.env`): before, that left the sheet out.
 - Since v0.10.28, a PC row needs no painted art: the window draws its label, its values and its arrows in the game's font. Long labels shrink to fit before the arrow or the first value.
 
 ## Title menu

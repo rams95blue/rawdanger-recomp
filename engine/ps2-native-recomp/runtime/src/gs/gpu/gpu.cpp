@@ -3204,7 +3204,20 @@ void dump_drawn_texture(const std::uint32_t *w, std::uint32_t base_w, std::uint3
 }
 
 // Called during plan_decodes: never calls stat(); reads only in-memory flags updated at upload time and every 120 frames at frame end.
+// rawdanger-recomp v0.10.30 (issue #7): one override the host watches (the Options sheet with the PC rows' words): how many times a
+// drawing got its picture. The host draws those words as text when the screen is up and the picture is never used.
+std::atomic<std::uint64_t> g_watched_key{0};
+std::atomic<std::uint32_t> g_watched_uses{0};
+std::uint64_t g_resolved_key = 0;   // (the entry the last resolve found: render thread only)
+std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h);
 std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
+    g_resolved_key = 0;
+    const std::uint32_t dec = resolve_tex_override_found(w, base_w, base_h);
+    if (dec != 0xFFFFFFFFu && g_resolved_key && g_resolved_key == g_watched_key.load(std::memory_order_relaxed))
+        g_watched_uses.fetch_add(1, std::memory_order_relaxed);
+    return dec;
+}
+std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
     if (!g_tex_overrides_enabled) return 0xFFFFFFFFu;
     const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
     if (tw > 10 || th > 10 || !g_tex_size_in_index[tw][th]) return 0xFFFFFFFFu;
@@ -3215,6 +3228,7 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
     auto it = g_tex_index.find(pal_key);
     if (it == g_tex_index.end() && pal_key != base_key) it = g_tex_index.find(base_key);
     if (it == g_tex_index.end()) return 0xFFFFFFFFu;
+    g_resolved_key = it->first;
     TexIndexEntry &e = it->second;
     if (!e.tracked) {
         e.tracked = true;
@@ -8816,6 +8830,8 @@ void texture_counts(unsigned &packs, unsigned &pictures, unsigned &dumped, unsig
     streamed = ps2::gs::gpu::g_streamed_count.load();
 }
 bool texture_replacing() { return ps2::gs::gpu::g_tex_overrides_enabled; }
+void watch_texture_override(std::uint64_t key) { ps2::gs::gpu::g_watched_key = key, ps2::gs::gpu::g_watched_uses = 0; }
+std::uint32_t texture_override_uses() { return ps2::gs::gpu::g_watched_uses.load(std::memory_order_relaxed); }
 void set_internal_scale(unsigned scale) { ps2::gs::gpu::g_scale_request = std::clamp(scale, 1u, 8u); }
 unsigned internal_scale() { return ps2::gs::gpu::g_scale; }
 unsigned max_internal_scale() { return ps2::gs::gpu::g_max_scale; }
