@@ -1,20 +1,36 @@
 # Our fork of ps2-native-recomp
 
 `engine\ps2-native-recomp` is rawdanger-recomp's fork of [exoteric33/ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp)
-(MIT, see its `LICENSE`), shipped inside the project so `RawDangerPC.exe` needs nothing else.
+(GPL-3.0-or-later since 2026-12-17, see its `LICENSE` and `NOTICE.txt`; MIT before, `LICENSE-MIT.txt`), shipped inside the project so
+`RawDangerPC.exe` needs nothing else. The project as a whole is GPL-3.0-or-later since v0.10.31 (root `LICENSE`, `NOTICE.txt`).
 
-- Upstream base: commit `be847189167a1ea90966fb6f5b53a57278506bec` (2026-12-13), merged in v0.10.28 with 303 upstream changes
-  since `9b0eef16` (2026-11-18): a translator that handles more of the game's code (delay slots patched code jumps back into,
-  VU0 known values), sprites and triplets of packed GS writes handled faster, a skip of pictures the game did not change, tile
-  lists per strip, uploads in 8 x 8 squares, the depth a sprite writes tracked for copies, texture overrides per palette, an
-  overscan crop, a long stop of the drawing thread that keeps the window answering on Windows, memory cards as files, a
-  profiler that counts only the emulation thread, `PS2_EE_SPEED`, `PS2_WAIT_STATS`. (Before: `9b0eef16`, and `0cc2658` of
-  2026-11-11, updated in v0.6.5.) Where both sides changed the same code, ours was kept and upstream's added beside it: our
-  live 1-8x resolution (upstream's 1-4x switch left out), our tabbed menu (with upstream's overscan crop in Display), our
-  present path (frame generation, SMAA, lens rain) with upstream's picture skip when nothing moves over it, our profiler
-  option replaced by upstream's default, `PS2_EE_OVERCLOCK=K` kept as `PS2_EE_SPEED=K*100`. Upstream's problem-report sender
-  (`app\report-send.ps1`) belongs to its own app, which RawDangerPC.exe does not run: nothing is sent from a player's PC.
-- **All our changes on the new base** in one patch: `patches\native\fork-on-be84718.patch` (`git diff be84718` of this folder).
+- Upstream base: commit `9cd5c9878fc1c79177e2779e425a9d84530dad87` (2026-12-23), merged in v0.10.31 with 230 upstream changes since
+  `be847189` (2026-12-13). In: the sound chip reads its voices like PCSX2 (the four-point filter, per-sample key on, pitch bend,
+  six kernel faults), VU1 packets read as the program fills them (XGKICK), compiled VU1 programs a third lighter and programs that
+  differ only in their float constants shared, the VU1's EFU and the EE's MADD/MSUB in the console's own arithmetic, a first-tier
+  translator for code a build lacks while the compiler works, IOP blocks compiled live (PS2_IOP_LIVE=1), the IOP clock inside a time
+  slice, real Standby/Stop/Pause/Break disc commands, the PS2's own mip steps, CLUT reads for PSMCT24, upscaled 2D samples moved to
+  the centre on one axis only, an arena with eviction for replaced textures (and textures named by their own bytes when drawn larger
+  than sent), a hint on the screen when the renderer is too slow, PCSX2-compatible HD texture packs (PS2_TEX_PACK), wgpu's OpenGL
+  backend (PS2_GPU_BACKEND=gl), run-ahead snapshots, a SingStar USB microphone (off). Where both sides changed the same code:
+  - Left out: PCSX2's renderer (`pcsx2-gs`, a second renderer). Raw Danger's picture work is in the classic renderer (the HUD's
+    shape, the live map, the wet look and sheen, the fog setting, the filter pass, frame generation), so `scripts/runtime.sh` builds it
+    only with `PS2_GS_PCSX2=1` and the launcher's build sets `PS2_GS_PCSX2=0`. Its source stays in the tree.
+  - Kept ours: the quick menu (our tabbed Settings, upstream's new Sound and controller pages left out), our controller rebinding
+    (keys.ini `controller`; upstream's `pad_*` lines and input modes are read but not used for the pad), our live 1-8x resolution,
+    the present path (frame generation, SMAA, lens rain) with upstream's blended-fields word (`blend_word`).
+  - Combined: our texture override features (the Japanese look's pictures, the key prompts drawn into the font, our texture packs
+    from `textures\`, the watched Options sheet of issue #7) on upstream's arena: a picture of the other look is decoded again on a
+    switch instead of being kept. A sparse 512 x 512 page is still replaced when an override names it (the Options word sheet).
+  - The hero's light, rim and sheen (charlight) change a VU1 packet once, before the GIF reads its first part.
+  - Sound quality `high` is now a Catmull-Rom curve through the same four samples as the chip's filter (`original` = upstream's
+    PCSX2-exact filter, no longer a straight line).
+  - Toggles in delay slots: upstream's own (`plain`); our jal switched with a nop stays.
+  - Quick-key bits: our record/pictures moved to 128/256 (upstream took 16, 32, 64).
+  - State files: upstream's version 13 reads 4-12; our v0.10.29 voice layout fallback is kept.
+  (Before: `be847189`, merged in v0.10.28 with 303 upstream changes since `9b0eef16` of 2026-11-18; `0cc2658` of 2026-11-11 in v0.6.5.)
+- **All our changes on the new base** in one patch: `patches\native\fork-on-9cd5c98.patch` (`git diff 9cd5c98` of this folder;
+  `fork-on-be84718.patch` is the one before the v0.10.31 merge).
   The numbered patches below (0001-0069) are the history: each applies on `9b0eef16` after the ones before it.
 - Our changes on top, each also kept as a patch in `patches\native\` so they can be re-applied on a newer upstream:
   - `0001-pnr-game-printf-and-sifdma-trace.patch`: syscall 0x7D prints the game's own debug text (used with

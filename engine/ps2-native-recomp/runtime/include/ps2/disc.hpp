@@ -31,6 +31,9 @@ void set_remap(std::uint32_t from, std::uint32_t to, std::uint32_t count, bool o
 constexpr int kRemapSlots = 16;   // v0.10.18: 8 -> 16 (the Enhanced Edition moves six areas)
 void set_remap_slot(int slot, std::uint32_t from, std::uint32_t to, std::uint32_t count, bool on);
 bool ready(std::uint32_t sector, std::uint32_t count);
+// Sectors read since the start: the picture pace reads it once a refresh to see that the game is loading. Not part of a
+// save state.
+std::uint64_t sectors_read();
 std::optional<Entry> find(const std::string &path);  // layer 0's file system first, as cdvdman's sceCdSearchFile
 std::optional<Entry> find(const std::string &path, int layer);  // sceCdLayerSearchFile: layer 1's entry when it has one
 std::uint32_t layer1_start();

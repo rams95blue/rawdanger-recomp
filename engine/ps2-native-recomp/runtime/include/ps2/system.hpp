@@ -46,9 +46,15 @@ struct Options {
     bool widescreen = false;          // the picture is shown 16:9 (recomp options may switch it while the game runs)
     bool console_widescreen = false;  // the console's own setting says 16:9 (--widescreen only): some games then draw for a wide TV
                                       // themselves, which a widescreen patch must not be added to (rawdanger-recomp)
+    // True when the 16:9 picture is part of the build and cannot be switched back to 4:3: --widescreen together with --patches and no
+    // --widescreen-patches (what port.sh and the app pass for a game built with a 16:9 patch section: its code is compiled into the
+    // game and its data words are in the patches file, so the runner has no 4:3 values for them and a 4:3 stretch would squeeze the
+    // picture). set_widescreen() and the keys.ini line then leave widescreen as it is.
+    bool widescreen_built = false;
     unsigned language = 0;  // --language: the console's language the game reads (1 English ... 7 Portuguese); 0 leaves PS2_LANGUAGE in charge
     bool rate_forced = false;
     std::uint64_t max_frames = 0;
+    int run_ahead = 0;  // 0 (off), 1 or 2 predicted frames
     std::string misses_path;
     std::string disc_path;
     bool trace_iop_modules = false;
@@ -60,7 +66,13 @@ struct Options {
     std::vector<Press> presses;
     std::vector<AxisPress> axis_presses;
     std::vector<Patch> patches;
+    // --widescreen-patches <file>: the words a game's widescreen patch changes (same lines as --patches). While widescreen is on they
+    // hold the patch's values, while it is off the values they had at boot (taken just before the first patches are written). Both are
+    // written whenever patches are (every frame, after a state load), whatever the line's place, so a state saved in either mode loads
+    // right in either mode. set_widescreen() switches the picture's 16:9 stretch and these words together, at a frame boundary.
+    std::vector<Patch> wide_patches;
     std::function<void()> on_vblank;
+    std::function<void()> before_latch;  // sample the window immediately before the committed input latch
     // Called about every 20 ms by the game's own thread while it waits for something long (a live translation, ee_live.cpp). Set by a window run
     // that has the game on the window thread (--frames-dir, PS2_ONE_THREAD): that thread must go on taking window messages, or Windows marks the
     // window "not responding" after 5 s and ends the program when the player closes it (no crash line: nothing crashed). Empty when the window has a thread of its own.
@@ -282,6 +294,11 @@ std::vector<std::uint8_t> png_of(const std::uint32_t *rgba, std::uint32_t width,
 bool parse_press(const std::string &spec, Press &press);
 bool parse_axis(const std::string &spec, AxisPress &press);
 bool load_patches(const std::string &path);
+bool load_widescreen_patches(const std::string &path);
+// Widescreen on or off, from any thread: the emulation thread makes the switch at its next frame boundary (Options::wide_patches).
+// widescreen_wanted() is the latest choice, which may not have reached the picture yet.
+void set_widescreen(bool on);
+bool widescreen_wanted();
 double gpu_busy_ms();
 void browser_yield();
 std::uint64_t frames_run();
@@ -309,7 +326,7 @@ bool memory_card_image(std::vector<std::uint8_t> &out, bool wait);
 int save_memory_card_after_crash(const char **where);
 
 // --- Keys of a window run (docs/play-keys.md): F5 quick save, F8 quick load, F9 problem report ---
-enum class QuickKey { save, load, report, record };   // record: rawdanger-recomp v0.10.11, F9 starts and stops a recording
+enum class QuickKey { save, load, report, record, renderer };   // record: rawdanger-recomp v0.10.11, F9 starts and stops a recording; renderer: the game goes on with the other renderer, where the program has two (gs/backend.hpp)
 // Asks for it; any thread may call this. The emulation does the work at the next frame boundary.
 void quick_request(QuickKey key);
 // rawdanger-recomp v0.10.11: seconds since the F9 recording began, or -1 when none is running
@@ -318,7 +335,7 @@ void set_recording_note(const std::string &text);
 void set_record_pictures(bool on);
 bool record_pictures();
 double quick_recording_seconds();
-// What the player should be told. kind: 0 working on it, 1 saved, 2 loaded, 3 report written, 4 trouble. Returns the newest message
+// What the player should be told. kind: 0 working on it, 1 saved, 2 loaded, 3 report written, 4 trouble, 5 another renderer draws. Returns the newest message
 // that was not taken yet.
 struct QuickNotice {
     std::string text;

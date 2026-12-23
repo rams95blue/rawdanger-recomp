@@ -1,0 +1,17 @@
+rawdanger-recomp
+Copyright (c) 2026 the rawdanger-recomp contributors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details. The full text is in
+LICENSE.
+
+Why GPL: the engine in engine/ps2-native-recomp is a fork of exoteric33/ps2-native-recomp, which is GPL-3.0-or-later since
+2026-12-17 (it contains PCSX2's graphics code, pcsx2-gs). Since v0.10.31 this project carries that version, so the whole is under
+the same license. The engine's own notices are in engine/ps2-native-recomp/NOTICE.txt and its LICENSE-MIT.txt (the MIT permission
+of the versions before the change, whose notices have to be kept).
+
+Raw Danger! / Zettai Zetsumei Toshi 2 is Irem's. No part of the game is in this repository: the program is made on your PC from a
+disc you own.

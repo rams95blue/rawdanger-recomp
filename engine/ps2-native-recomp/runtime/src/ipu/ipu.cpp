@@ -638,7 +638,14 @@ bool run_command() {
         const bool ok = atomic([&] {
             skip(cmd & 0x3Fu);
             std::int16_t raw[384];
-            decode_macroblock(raw, (cmd >> 27) & 1u, (cmd >> 25) & 1u, (cmd >> 26) & 1u, (cmd >> 16) & 0x1Fu);
+            const bool intra = (cmd >> 27) & 1u;
+            decode_macroblock(raw, intra, (cmd >> 25) & 1u, (cmd >> 26) & 1u, (cmd >> 16) & 0x1Fu);
+            // An intra macroblock comes out as pixels, saturated to 0..255 (MPEG-2 video, ISO/IEC 13818-2: a reconstructed block is
+            // saturated to 0..255, and an intra block has no prediction to add; IDEC does the same before its colour conversion); only
+            // a non-intra one is a signed difference. Games that pack BDEC's intra output straight to bytes got the IDCT's small
+            // negative ringing as large values (a report for Ace Combat 04's briefing video, its "VERSION" text: -28 packed as 228).
+            if (intra)
+                for (std::int16_t &v : raw) v = static_cast<std::int16_t>(std::clamp<int>(v, 0, 255));
             emit_raw16(raw);
         });
         if (!ok) return false;
@@ -998,7 +1005,12 @@ void state(ps2::state::Stream &s) {
     s.pod(g_th0);
     s.pod(g_th1);
     s.pod(g_dc);
-    if (s.loading()) {
+    if (s.transient()) {
+        s.pod(g_out_held);
+        s.pod(g_commands);
+        s.pod(g_stalls);
+        s.pod(g_out_qwords);
+    } else if (s.loading()) {
         // The machine's events are loaded before this, without the action of the one for a held fromIPU end (hold_output_end): it is
         // pending exactly while an end is held, so it gives the flag back and gets its action.
         const std::uint64_t at = scheduled_at(kOutEvent);

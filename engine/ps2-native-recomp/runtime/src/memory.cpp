@@ -1,22 +1,29 @@
 #include "hw.hpp"
+#include "interp.hpp"
+#include "iop/sif.hpp"
 #include "ipu/ipu.hpp"
+#include "kernel.hpp"
 #include "vu_micro.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <string>
+#include <vector>
 
 namespace ps2 {
 
-alignas(64) std::uint8_t g_ram[kRamSize + 64];
-alignas(64) std::uint8_t g_spr[kScratchpadSize];
-alignas(64) std::uint8_t g_vu0_code[4096];
-alignas(64) std::uint8_t g_vu0_mem[4096];
-alignas(64) std::uint8_t g_vu1_code[16384];
-alignas(64) std::uint8_t g_vu1_mem[16384];
+alignas(4096) std::uint8_t g_ram[kRamSize + 64];
+alignas(4096) std::uint8_t g_spr[kScratchpadSize];
+alignas(4096) std::uint8_t g_vu0_code[4096];
+alignas(4096) std::uint8_t g_vu0_mem[4096];
+alignas(4096) std::uint8_t g_vu1_code[16384];
+alignas(4096) std::uint8_t g_vu1_mem[16384];
 
 namespace {
 
@@ -29,6 +36,12 @@ enum class Region { Ram, Scratchpad, Io, Vu, Rom, None };
 // frame and the cpu state at the time.
 bool g_watch_on = false;
 std::uint32_t g_watch_base = 0, g_watch_end = 0;
+
+// PS2_WATCH_REGS=2 and 3 (loop_hit below): while a watched loop is looked at, loads that are not plain main memory (hardware registers, a
+// mirror of main memory, the scratchpad) are counted per address, so that a turn which polls a register shows it. Emulation thread only.
+static bool g_loop_reads = false;
+static std::map<std::uint32_t, std::uint32_t> g_loop_read_count;
+static void loop_read(std::uint32_t a) { ++g_loop_read_count[a]; }
 
 void init_watch() {
     if (const char *spec = std::getenv("PS2_WATCH")) {
@@ -44,13 +57,280 @@ void init_watch() {
     }
 }
 
+namespace {
+
+constexpr const char *kRegisterNames[32] = {"zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
+                                            "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp", "ra"};
+
+// The return addresses found on the stack, innermost first (a word that points just behind a jal/jalr counts): the guest's call
+// chain. The scan is a guess: a left-over value on the stack can look like a return address.
+std::string return_addresses(std::uint32_t bytes) {
+    std::string out;
+    const std::uint32_t sp = g_cpu.r[29].w[0];
+    for (std::uint32_t off = 0; off < bytes && (sp & (kRamSize - 1)) + off + 4 <= kRamSize; off += 4) {
+        std::uint32_t v, before;
+        std::memcpy(&v, g_ram + ((sp + off) & (kRamSize - 1)), 4);
+        if (v < 0x100000u || v >= 0x800000u || (v & 3u)) continue;
+        std::memcpy(&before, g_ram + (v - 8), 4);
+        const bool jal = (before >> 26) == 3u, jalr = (before >> 26) == 0u && (before & 0x3Fu) == 9u;
+        if (!jal && !jalr) continue;
+        char b[48];
+        std::snprintf(b, sizeof b, " [sp+%X]=%08X%s", off, v, jal ? "" : "(jalr)");
+        out += b;
+    }
+    return out;
+}
+
+// PS2_WATCH_REGS=2: what drives a loop that writes into the watched range again and again (a drawing list that outgrows its buffer).
+// The first write prints all registers, the call chain, the threads and the interrupts. Every later write of the same value from the
+// same place (pc, ra, sp) is the next turn of that loop: registers, main memory outside the range and the scratchpad are compared
+// with the turn before, and what changed is printed. What moves in every turn is the loop's counter or pointer; when nothing but the
+// place written to moves, the loop's end does not depend on memory (it waits for a register, or its test can never become true).
+// The single writes are not printed. Emulation thread only.
+constexpr int kLoopTurns = 8;
+constexpr std::size_t kLoopWords = 24;
+
+struct LoopView {
+    int turns = -1;  // -1: no write yet
+    std::uint32_t pc = 0, ra = 0, sp = 0, value = 0, at = 0;
+    std::uint32_t regs[32] = {};
+    std::uint32_t fpu[33] = {};              // f0-f31 and fcr31 at the last turn
+    std::uint32_t hilo[8] = {};              // hi and lo (128 bits each) at the last turn
+    std::uint8_t vu0[sizeof(Vu0Regs)] = {};  // the vector unit 0 registers at the last turn
+    std::vector<std::uint8_t> memory;   // main memory, then the scratchpad, as they were at the last turn
+    std::vector<std::uint32_t> always;  // addresses that changed in every turn so far
+    std::uint32_t always_regs = ~0u;
+    std::vector<std::string> always_cop;     // floating point, hi/lo and vector unit values that changed in every turn so far
+    std::vector<std::uint32_t> always_reads; // addresses read outside plain main memory in every turn so far
+    bool first_compare = true;
+};
+
+void cop_remember(LoopView &l) {
+    std::memcpy(l.fpu, g_cpu.f, sizeof g_cpu.f);
+    l.fpu[32] = g_cpu.fcr31;
+    std::memcpy(l.hilo, &g_cpu.hi, 16);
+    std::memcpy(l.hilo + 4, &g_cpu.lo, 16);
+    std::memcpy(l.vu0, &g_cpu.vu0, sizeof l.vu0);
+}
+
+// The floating point registers, hi/lo and the vector unit 0 registers that differ from the turn before: the text for the log, the names
+// for "changed in every turn". A loop can count in one of these and leave the integer registers and memory alone.
+std::vector<std::string> cop_changes(const LoopView &l, std::string &text) {
+    std::vector<std::string> names;
+    char b[96], n[24];
+    const auto add = [&](const char *name, std::uint32_t was, std::uint32_t is) {
+        names.emplace_back(name);
+        if (names.size() > kLoopWords) return;
+        std::snprintf(b, sizeof b, " %s %08X->%08X", name, was, is);
+        text += b;
+    };
+    for (int i = 0; i < 32; ++i)
+        if (l.fpu[i] != g_cpu.f[i]) {
+            std::snprintf(n, sizeof n, "f%d", i);
+            add(n, l.fpu[i], g_cpu.f[i]);
+        }
+    if (l.fpu[32] != g_cpu.fcr31) add("fcr31", l.fpu[32], g_cpu.fcr31);
+    std::uint32_t hilo[8];
+    std::memcpy(hilo, &g_cpu.hi, 16);
+    std::memcpy(hilo + 4, &g_cpu.lo, 16);
+    for (int i = 0; i < 8; ++i)
+        if (l.hilo[i] != hilo[i]) {
+            std::snprintf(n, sizeof n, "%s.w%d", i < 4 ? "hi" : "lo", i & 3);
+            add(n, l.hilo[i], hilo[i]);
+        }
+    const std::uint8_t *is = reinterpret_cast<const std::uint8_t *>(&g_cpu.vu0);
+    for (std::size_t k = 0; k + 4 <= sizeof l.vu0; k += 4) {
+        std::uint32_t was, now;
+        std::memcpy(&was, l.vu0 + k, 4);
+        std::memcpy(&now, is + k, 4);
+        if (was == now) continue;
+        if (k < 512) std::snprintf(n, sizeof n, "vf%zu.%c", k / 16, "xyzw"[(k % 16) / 4]);
+        else if (k < 528) std::snprintf(n, sizeof n, "acc.%c", "xyzw"[(k - 512) / 4]);
+        else std::snprintf(n, sizeof n, "vu0+%zX", k);
+        add(n, was, now);
+    }
+    return names;
+}
+
+// The words around an address that moves in every turn: the loop's counter usually sits next to its limit, a write pointer next to the end
+// of its buffer.
+void loop_context(std::uint32_t address) {
+    if (address < 0x40u || address >= kRamSize - 0x40u) return;
+    const std::uint32_t from = (address & ~0xFu) - 0x20u;
+    std::fprintf(stderr, "[loop] words around %08X:\n", address);
+    for (std::uint32_t row = from; row < from + 0x60u; row += 16) {
+        std::fprintf(stderr, "[loop]   %08X:", row);
+        for (std::uint32_t k = 0; k < 16; k += 4) {
+            std::uint32_t v;
+            std::memcpy(&v, g_ram + row + k, 4);
+            std::fprintf(stderr, " %08X", v);
+        }
+        std::fprintf(stderr, "\n");
+    }
+}
+
+// The thread and interrupt reports start every line with "[loop] ", so that grep '^\[loop\]' keeps them.
+std::string loop_lines(const std::string &text) {
+    std::string out;
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t end = text.find('\n', at);
+        const std::size_t stop = end == std::string::npos ? text.size() : end + 1;
+        out += "[loop] " + text.substr(at, stop - at);
+        at = stop;
+    }
+    return out;
+}
+
+std::string loop_place(std::uint32_t address, std::uint32_t sp) {
+    char b[48];
+    if (address >= sp && address - sp < 0x1000u) std::snprintf(b, sizeof b, "%08X [sp+%X]", address, address - sp);
+    else std::snprintf(b, sizeof b, "%08X", address);
+    return b;
+}
+
+void loop_hit(std::uint32_t a, std::uint32_t v) {
+    static LoopView l;
+    if (l.turns >= kLoopTurns) return;
+    const std::uint32_t pc = g_cpu.pc, ra = g_cpu.r[31].w[0], sp = g_cpu.r[29].w[0];
+    const auto remember = [&] {
+        l.at = a;
+        for (int i = 0; i < 32; ++i) l.regs[i] = g_cpu.r[i].w[0];
+        std::memcpy(l.memory.data(), g_ram, kRamSize);
+        std::memcpy(l.memory.data() + kRamSize, g_spr, kScratchpadSize);
+        cop_remember(l);
+    };
+    if (l.turns < 0) {
+        l.turns = 0;
+        l.pc = pc, l.ra = ra, l.sp = sp, l.value = v;
+        std::fprintf(stderr, "[loop] first write, frame %llu: %08X = %08X, pc 0x%08X ra 0x%08X\n[loop]  ", static_cast<unsigned long long>(frame_count()), a, v, pc, ra);
+        for (int i = 1; i < 32; ++i) std::fprintf(stderr, " %s=%08X%s", kRegisterNames[i], g_cpu.r[i].w[0], i % 8 == 7 && i != 31 ? "\n[loop]  " : "");
+        std::fprintf(stderr, "\n[loop] floating point:");
+        for (int i = 0; i < 32; ++i)
+            if (g_cpu.f[i]) std::fprintf(stderr, " f%d=%08X", i, g_cpu.f[i]);
+        std::fprintf(stderr, " fcr31=%08X; hi=%08X lo=%08X; VU0 vi:", g_cpu.fcr31, g_cpu.hi.w[0], g_cpu.lo.w[0]);
+        for (int i = 0; i < 16; ++i) std::fprintf(stderr, " %04X", g_cpu.vu0.vi[i]);
+        std::fprintf(stderr, "\n[loop] return addresses on the stack, innermost first:%s\n", return_addresses(0x2000).c_str());
+        std::fprintf(stderr, "[loop] threads:\n%s%s[loop] interrupts:\n%s", loop_lines(kernel::thread_report()).c_str(),
+                     loop_lines(sif::open_calls_text()).c_str(), loop_lines(kernel::interrupt_report("    ")).c_str());
+        g_loop_read_count.clear();
+        g_loop_reads = true;
+        static const char *const mode = std::getenv("PS2_WATCH_REGS");
+        if (mode && !std::strcmp(mode, "3")) {  // the interpreter prints the branches, loads and system calls of the first two turns
+            g_turn_trace = true;
+            if (!interp_forced_any()) std::fprintf(stderr, "[loop] PS2_WATCH_REGS=3 traces the interpreter: start with PS2_INTERP_RANGE=all, or there is nothing to see\n");
+        }
+        l.memory.resize(kRamSize + kScratchpadSize);
+        remember();
+        return;
+    }
+    if (pc != l.pc || ra != l.ra || sp != l.sp || v != l.value) return;
+    ++l.turns;
+    std::fprintf(stderr, "[loop] turn %d, frame %llu: the same write at %08X (%+d bytes)\n", l.turns, static_cast<unsigned long long>(frame_count()), a,
+                 static_cast<std::int32_t>(a - l.at));
+    std::string text;
+    std::uint32_t moved = 0;
+    char b[80];
+    for (int i = 1; i < 32; ++i) {
+        if (l.regs[i] == g_cpu.r[i].w[0]) continue;
+        moved |= 1u << i;
+        std::snprintf(b, sizeof b, " %s %08X->%08X", kRegisterNames[i], l.regs[i], g_cpu.r[i].w[0]);
+        text += b;
+    }
+    l.always_regs &= moved;
+    std::fprintf(stderr, "[loop]   registers:%s\n", text.empty() ? " none changed" : text.c_str());
+    std::string cop_text;
+    const std::vector<std::string> cop = cop_changes(l, cop_text);
+    std::fprintf(stderr, "[loop]   floating point, hi/lo and vector unit 0:%s\n", cop.empty() ? " none changed" : cop_text.c_str());
+    std::string read_text;
+    std::vector<std::uint32_t> reads;
+    for (const auto &[address, count] : g_loop_read_count) {
+        reads.push_back(address);
+        if (reads.size() > kLoopWords) continue;
+        std::snprintf(b, sizeof b, " %08X x%u", address, count);
+        read_text += b;
+    }
+    g_loop_read_count.clear();
+    std::fprintf(stderr, "[loop]   reads outside plain main memory (hardware, mirrors, scratchpad):%s\n", read_text.empty() ? " none" : read_text.c_str());
+    if (l.first_compare) {
+        l.always_cop = cop;
+        l.always_reads = reads;
+        l.first_compare = false;
+    } else {
+        std::erase_if(l.always_cop, [&](const std::string &x) { return std::find(cop.begin(), cop.end(), x) == cop.end(); });
+        std::erase_if(l.always_reads, [&](std::uint32_t x) { return !std::binary_search(reads.begin(), reads.end(), x); });
+    }
+    std::vector<std::uint32_t> changed;
+    text.clear();
+    const auto compare = [&](const std::uint8_t *now, const std::uint8_t *before, std::uint32_t bytes, std::uint32_t base) {
+        constexpr std::uint32_t kPage = 4096;
+        for (std::uint32_t page = 0; page < bytes; page += kPage) {
+            if (!std::memcmp(now + page, before + page, kPage)) continue;
+            for (std::uint32_t k = page; k < page + kPage; k += 4) {
+                const std::uint32_t address = base + k;
+                if (address >= g_watch_base && address < g_watch_end) continue;
+                std::uint32_t is, was;
+                std::memcpy(&is, now + k, 4);
+                std::memcpy(&was, before + k, 4);
+                if (is == was) continue;
+                changed.push_back(address);
+                if (changed.size() > kLoopWords) continue;
+                std::snprintf(b, sizeof b, " %s %08X->%08X", loop_place(address, sp).c_str(), was, is);
+                text += b;
+            }
+        }
+    };
+    compare(g_ram, l.memory.data(), kRamSize, 0);
+    compare(g_spr, l.memory.data() + kRamSize, kScratchpadSize, kScratchpadBase);
+    std::fprintf(stderr, "[loop]   memory outside the range, %zu words changed%s:%s\n", changed.size(), changed.size() > kLoopWords ? ", the first ones" : "",
+                 text.empty() ? " none" : text.c_str());
+    if (l.turns == 1) l.always = std::move(changed);
+    else std::erase_if(l.always, [&](std::uint32_t x) { return !std::binary_search(changed.begin(), changed.end(), x); });
+    if (l.turns == 2 && g_turn_trace) {
+        g_turn_trace = false;
+        std::fprintf(stderr, "[loop] the trace of the first two turns ends here\n");
+    }
+    if (l.turns < kLoopTurns) {
+        remember();
+        return;
+    }
+    text.clear();
+    for (int i = 1; i < 32; ++i)
+        if (l.always_regs >> i & 1u) text += std::string(" ") + kRegisterNames[i];
+    for (std::size_t i = 0; i < l.always.size() && i < kLoopWords; ++i) text += " " + loop_place(l.always[i], sp);
+    std::fprintf(stderr, "[loop] changed in each of the %d turns:%s\n", kLoopTurns, text.empty() ? " nothing" : text.c_str());
+    text.clear();
+    for (const std::string &x : l.always_cop) text += " " + x;
+    std::fprintf(stderr, "[loop] floating point, hi/lo and vector unit 0 changed in each turn:%s\n", text.empty() ? " nothing" : text.c_str());
+    text.clear();
+    for (std::uint32_t x : l.always_reads) {
+        std::snprintf(b, sizeof b, " %08X", x);
+        text += b;
+    }
+    std::fprintf(stderr, "[loop] read outside plain main memory in each turn:%s\n", text.empty() ? " nothing" : text.c_str());
+    int shown = 0;
+    for (std::uint32_t x : l.always) {
+        if (shown == 4) break;
+        if (x >= sp && x - sp < 0x1000u) continue;
+        loop_context(x);
+        ++shown;
+    }
+    g_loop_reads = false;
+    g_turn_trace = false;
+    l.memory = {};
+}
+
+}  // namespace
+
 void watch_hit(std::uint32_t a, std::uint32_t v, const char *via) {
+    static const char *const setting = std::getenv("PS2_WATCH_REGS");
+    static const bool loop = setting && (!std::strcmp(setting, "2") || !std::strcmp(setting, "3"));
+    if (loop) return loop_hit(a, v);
     const std::uint8_t *at = (a < kRamSize) ? g_ram + a : ((a >> 14) == (kScratchpadBase >> 14) ? g_spr + (a & (kScratchpadSize - 1)) : nullptr);
     std::uint32_t was = 0;
     if (at) std::memcpy(&was, at, 4);
     std::fprintf(stderr, "[watch] frame %llu: write %08X = %08X (was %08X) via %s, pc 0x%08X ra 0x%08X\n",
                  static_cast<unsigned long long>(frame_count()), a, v, was, via, g_cpu.pc, g_cpu.r[31].w[0]);
-    static const bool regs = std::getenv("PS2_WATCH_REGS") != nullptr;  // PS2_WATCH_REGS=1: also a0-a3, s0-s7 and sp at each write
+    static const bool regs = setting != nullptr;  // PS2_WATCH_REGS=1: also a0-a3, s0-s7 and sp at each write
     if (regs) {
         std::fprintf(stderr, "[watch]   a0-a3");
         for (int i = 4; i < 8; ++i) std::fprintf(stderr, " %08X", g_cpu.r[i].w[0]);
@@ -185,27 +465,15 @@ Target resolve(std::uint32_t a) {
 }
 
 // PS2_TRAP_UNMAPPED=1 (porting work): the first access to an address that is not memory also prints the main registers and the
-// return addresses found on the stack (a word that points just behind a jal/jalr counts), the guest's call chain, so one can see
-// who handed the function its bad pointer. The scan is a guess: a left-over value on the stack can look like a return address.
+// return addresses found on the stack (return_addresses above), the guest's call chain, so one can see who handed the function its
+// bad pointer.
 void trap_unmapped(const char *what, std::uint32_t a) {
     static const bool on = std::getenv("PS2_TRAP_UNMAPPED") != nullptr;
     static int shown = 0;
     if (!on || shown++ >= 3) return;
     std::fprintf(stderr, "[trap] %s at 0x%08X, frame %llu, pc 0x%08X\n", what, a, static_cast<unsigned long long>(frame_count()), g_cpu.pc);
-    static const char *const names[32] = {"zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
-                                          "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp", "ra"};
-    for (int i = 1; i < 32; ++i) std::fprintf(stderr, "%s=%08X%s", names[i], g_cpu.r[i].w[0], (i % 8 == 7) ? "\n" : " ");
-    std::fprintf(stderr, "\n[trap] return addresses on the stack:");
-    const std::uint32_t sp = g_cpu.r[29].w[0];
-    for (std::uint32_t off = 0; off < 0x800 && (sp & (kRamSize - 1)) + off + 4 <= kRamSize; off += 4) {
-        std::uint32_t v, before;
-        std::memcpy(&v, g_ram + ((sp + off) & (kRamSize - 1)), 4);
-        if (v < 0x100000u || v >= 0x800000u || (v & 3u)) continue;
-        std::memcpy(&before, g_ram + (v - 8), 4);
-        const bool jal = (before >> 26) == 3u, jalr = (before >> 26) == 0u && (before & 0x3Fu) == 9u;
-        if (jal || jalr) std::fprintf(stderr, " [sp+%X]=%08X%s", off, v, jal ? "" : "(jalr)");
-    }
-    std::fprintf(stderr, "\n");
+    for (int i = 1; i < 32; ++i) std::fprintf(stderr, "%s=%08X%s", kRegisterNames[i], g_cpu.r[i].w[0], (i % 8 == 7) ? "\n" : " ");
+    std::fprintf(stderr, "\n[trap] return addresses on the stack:%s\n", return_addresses(0x800).c_str());
 }
 
 // An access to an address that is not memory: the first 20 print, then one at each power of two with the running count, and
@@ -367,20 +635,29 @@ inline void store_fast(std::uint32_t a, T v) {
 
 }
 
-std::uint8_t slow_ld8(std::uint32_t a) { return load_fast<std::uint8_t>(a); }
-std::uint16_t slow_ld16(std::uint32_t a) { return load_fast<std::uint16_t>(a); }
+std::uint8_t slow_ld8(std::uint32_t a) {
+    if (g_loop_reads) [[unlikely]] loop_read(a);
+    return load_fast<std::uint8_t>(a);
+}
+std::uint16_t slow_ld16(std::uint32_t a) {
+    if (g_loop_reads) [[unlikely]] loop_read(a);
+    return load_fast<std::uint16_t>(a);
+}
 std::uint32_t slow_ld32(std::uint32_t a) {
+    if (g_loop_reads) [[unlikely]] loop_read(a);
     if (a - kIpuBase < 0x40u) return ipu_load32(a);
     // INTC_STAT is read in a tight loop by every game that waits for the next picture (sceGsSyncV): a short way for it, same value
     if (a == 0x1000F000u || a == 0xB000F000u) return hw::read_intc_stat();
     return load_fast<std::uint32_t>(a);
 }
 std::uint64_t slow_ld64(std::uint32_t a) {
+    if (g_loop_reads) [[unlikely]] loop_read(a);
     if (a - kIpuBase < 0x38u) return ipu_load64(a);
     return load_fast<std::uint64_t>(a);
 }
 
 void slow_ld128(std::uint32_t a, Reg128 &out) {
+    if (g_loop_reads) [[unlikely]] loop_read(a);
     if (const std::uint8_t *host = ram_mirror(physical(a))) {
         ++hw::g_slow_seq;
         std::memcpy(&out, host, 16);

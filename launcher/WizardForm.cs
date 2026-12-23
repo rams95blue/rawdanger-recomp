@@ -1298,6 +1298,10 @@ namespace RawDangerLauncher
                     string from = Path.Combine(other, "third_party", lib), to = Path.Combine(pnr, "third_party", lib);
                     s.AppendLine("if ((Test-Path -LiteralPath " + Ps(from) + ") -and -not (Test-Path -LiteralPath " + Ps(to) + ")) { Write-Output '== launcher: copying " + lib + "'; & robocopy.exe " + Ps(from) + " " + Ps(to) + " /E /NFL /NDL /NJH /NJS /NP | Out-Null }");
                 }
+            // v0.10.31: upstream's port.sh also builds PCSX2's renderer into the program (a second renderer, picked in its own F1 menu).
+            // Raw Danger's look lives in the classic one (the HUD's shape, the live map, the wet look, the fog setting...), and building
+            // PCSX2's adds a long first build: it is left out
+            s.AppendLine("$env:PS2_GS_PCSX2 = '0'");
             s.AppendLine("$need = $false");
             foreach (string f in new string[] { "build/tools/eerecomp.exe", "build/tools/vurecomp.exe", "third_party/wgpu-native/lib/libwgpu_native.a", "third_party/sdl2/lib/libSDL2.dll.a" })
                 s.AppendLine("if (-not (Test-Path -LiteralPath " + Ps(Path.Combine(pnr, f.Replace('/', Path.DirectorySeparatorChar))) + ")) { $need = $true }");

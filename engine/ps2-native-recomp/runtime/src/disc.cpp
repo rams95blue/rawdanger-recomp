@@ -8,6 +8,7 @@
 #include "load_stats.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -204,6 +205,9 @@ void set_remap_slot(int slot, std::uint32_t from, std::uint32_t to, std::uint32_
 
 void set_remap(std::uint32_t from, std::uint32_t to, std::uint32_t count, bool on) { set_remap_slot(0, from, to, count, on); }
 
+static std::atomic<std::uint64_t> g_sectors_read{0};
+std::uint64_t sectors_read() { return g_sectors_read.load(std::memory_order_relaxed); }
+
 bool read(std::uint32_t sector, std::uint32_t count, void *out) {
     if (!g_reader) return false;
     ps2::stall_disc_bytes(static_cast<std::uint64_t>(count) * 2048u);   // rawdanger-recomp v0.10.29: the performance log's slow frames
@@ -215,6 +219,7 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out) {
             if (sector >= from && sector < from + n) { sector = sector - from + r.to; break; }
         }
     }
+    g_sectors_read.fetch_add(count, std::memory_order_relaxed);
     const cost::Timer time_it(cost::kDisc);
     const std::size_t want = static_cast<std::size_t>(count) * kSector;
     if (cost::on()) cost::g_disc_bytes += want;

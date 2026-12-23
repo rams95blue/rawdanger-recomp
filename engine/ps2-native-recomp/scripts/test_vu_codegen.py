@@ -74,7 +74,7 @@ constexpr std::uint32_t kPool[12] = {0x00000000, 0x80000000, 0x3F800000, 0xBF800
 // sums and products land on the edges (0x3F7FFFFF * 0x00800000 is just below the smallest normal number and rounds up to it,
 // 2^-64 * 2^-64 is a denormal with no rounding, 0x00800001 - 0x00800000 is the smallest denormal, 2^64 * 2^64 overflows). Each wide
 // program runs from kInits register and memory states (run index = program + 100000 * state) and is compared with unit 1 only.
-constexpr unsigned kClassic = 150, kInits = 4, kRunStep = 100000;
+constexpr unsigned kClassic = 150, kConstants = 360, kInits = 4, kRunStep = 100000;
 constexpr std::uint32_t kEdge[] = {0x00000000, 0x80000000, 0x3F800000, 0xBF800000, 0x00000001, 0x80000001, 0x007FFFFF, 0x807FFFFF, 0x00800000, 0x80800000,
                                    0x00800001, 0x80800001, 0x00FFFFFF, 0x7F7FFFFF, 0xFF7FFFFF, 0x7F800000, 0xFF800000, 0x7FC00000, 0xFFFFFFFF, 0x7FFFFFFF,
                                    0x7F800001, 0x3F7FFFFF, 0xBF7FFFFF, 0x3F800001, 0x3F000000, 0x40000000, 0x1F800000, 0x9F800000, 0x20000000, 0x5F800000,
@@ -171,8 +171,12 @@ inline std::vector<Pair> random_program(unsigned seed) {
     std::mt19937 g(seed * 2654435761u + 12345u);
     const auto R = [&](unsigned n) { return static_cast<unsigned>(g() % n); };
     const bool wide = seed >= kClassic;
+    // The last programs of the wide ones read vf00 in half of their operands: the compiler knows its value and may leave out more than the
+    // vector unit does (x - 0 and x * 1 are x, but the instruction flushes a denormal).
+    const bool constants = seed >= kConstants;
+    const auto operand = [&]() { const unsigned r = R(7); return constants && R(2) ? 0u : r; };
     const auto wide_upper = [&]() -> Word {
-        const unsigned k = R(22), dest = 1 + R(15), fd = R(7), fs = R(7), ft = R(7), bc = R(4);
+        const unsigned k = R(22), dest = 1 + R(15), fd = R(7), fs = operand(), ft = operand(), bc = R(4);
         // The interpreter of the micro programs and the compiled code order a -0 against a +0 differently in MAX and MINI (fp::max
         // against fp::vu_max; older than this test). The programs with an odd number are compared with the
         // interpreter and only take the forms that cannot show it (a register against itself: the bits are read and come out as
@@ -225,7 +229,7 @@ inline std::vector<Pair> random_program(unsigned seed) {
     };
     const auto upper = [&]() -> Word {
         if (wide && R(3) == 0) return wide_upper();
-        const unsigned c = R(100), dest = 1 + R(15), fd = R(7), fs = R(7), ft = R(7), bc = R(4);
+        const unsigned c = R(100), dest = 1 + R(15), fd = R(7), fs = operand(), ft = operand(), bc = R(4);
         if (c < 16) return kUnop;
         if (c < 46) {
             static const unsigned f[] = {0x28, 0x2C, 0x2A, 0x28, 0x2C};
@@ -481,7 +485,8 @@ int main(int argc, char **argv) {
     const fs::path out = argv[1];
     std::ofstream native(out / "native.cpp");
     native << "#include <stdexcept>\n#include <chrono>\n#include <cstdio>\n#include <cstdlib>\n#include \"cases.h\"\n"
-              "namespace ps2::vu { std::uint32_t entry() { return 0; } void interpret(int, std::uint32_t) { throw std::runtime_error(\"unexpected fallback\"); } std::atomic<bool> g_stop_flag{false}; const std::atomic<bool> *g_stop = &g_stop_flag; }\n"
+              "namespace ps2 { std::uint8_t g_vu1_code[16384]; }\n"
+              "namespace ps2::vu { void kick(Kick &, std::uint32_t) { std::abort(); } void late_stores(Kick &, std::uint32_t, const StoreNote *, std::uint32_t) { std::abort(); } Entry g_entry_obj; Entry *g_entry = &g_entry_obj; void interpret(int, std::uint32_t) { throw std::runtime_error(\"unexpected fallback\"); } std::atomic<bool> g_stop_flag{false}; const std::atomic<bool> *g_stop = &g_stop_flag; }\n"
               "using namespace ps2; using namespace ps2::vuops;\n";
     constexpr std::uint32_t nop = 0x8000033C, unop = 0x000002FF, end = 0x40000000;
     const auto addi = [](unsigned it, unsigned is, unsigned imm) { return (8u << 25) | (it << 16) | (is << 11) | imm; };
@@ -524,7 +529,7 @@ int main(int argc, char **argv) {
         if (text.find("steps") != std::string::npos) { std::fprintf(stderr, "regression %d has no loop but counts steps\n", test); return 1; }
         native << text;
         std::vector<std::uint8_t> wasm;
-        if (!ps2::vu::jit::translate(p.code.data(), 0, {0x1000}, wasm)) return 1;
+        if (!ps2::vu::jit::translate(p.code.data(), 0, {0x1000, 0x2000, 0x2100}, wasm)) return 1;
         std::ofstream(out / std::format("{}.wasm", test), std::ios::binary).write(reinterpret_cast<const char *>(wasm.data()), wasm.size());
     }
 
@@ -569,10 +574,15 @@ int main(int argc, char **argv) {
         put(72, nop, unop | end);
         if (!ps2::vu::branch_in_delay_slot(p.code.data(), kMask, at)) { std::fprintf(stderr, "branch_in_delay_slot misses the double branch\n"); return 1; }
         std::vector<std::uint8_t> wasm;
-        if (ps2::vu::jit::translate(p.code.data(), 0, {0x1000}, wasm) == at_entry) { std::fprintf(stderr, "Wasm translation of a double branch %s\n", at_entry ? "worked at the entry" : "failed further in"); return 1; }
+        if (ps2::vu::jit::translate(p.code.data(), 0, {0x1000, 0x2000, 0x2100}, wasm) == at_entry) { std::fprintf(stderr, "Wasm translation of a double branch %s\n", at_entry ? "worked at the entry" : "failed further in"); return 1; }
         std::string name;
         const std::string text = generate(p, name);
-        if (text.find(std::format("vhop(hop, (({}u + sh) & 16383u))", at)) == std::string::npos && text.find(std::format("vu::interpret(1, (({}u + sh) & 16383u))", at)) == std::string::npos) { std::fprintf(stderr, "the double branch at %u is not left to the interpreter\n", at); return 1; }
+        if (at_entry) {
+            if (!text.empty()) { std::fprintf(stderr, "the double branch at 0 was compiled instead of left to the interpreter\n"); return 1; }
+        } else if (text.find(std::format("vhop(hop, (({}u + sh) & 16383u))", at)) == std::string::npos && text.find(std::format("vu::interpret(1, (({}u + sh) & 16383u))", at)) == std::string::npos) {
+            std::fprintf(stderr, "the double branch at %u is not left to the interpreter\n", at);
+            return 1;
+        }
     }
 
     // A VU1 JR/JALR with pending MAC/STATUS/CLIP flag writes in its 4-cycle pipeline is left to the interpreter only when a
@@ -596,8 +606,119 @@ int main(int argc, char **argv) {
         put(fmand_pc + 8u, nop, unop | end);
         std::string name;
         const std::string text = generate(p, name);
-        if (early_read && !text.empty()) { std::fprintf(stderr, "VU1 JR with early target flag read was compiled\n"); return 1; }
-        if (!early_read && text.empty()) { std::fprintf(stderr, "VU1 JR with late target flag read was unnecessarily rejected\n"); return 1; }
+        if (text.empty()) { std::fprintf(stderr, "VU1 JR program was unexpectedly rejected (early_read=%d)\n", early_read ? 1 : 0); return 1; }
+        const bool uses_pipe = text.find("vu::interpret_pipe(") != std::string::npos;
+        if (early_read && !uses_pipe) { std::fprintf(stderr, "VU1 JR with early target flag read did not use vu::interpret_pipe\n"); return 1; }
+        if (!early_read && uses_pipe) { std::fprintf(stderr, "VU1 JR with late target flag read unnecessarily used vu::interpret_pipe\n"); return 1; }
+    }
+
+    // End-to-end runtime tests for vu::interpret_pipe across VU1 JR hops: early MAC read, early STATUS read,
+    // and a pending VF register stall crossing the jump into a target that reads MAC in the stalling cycle.
+    {
+        std::ofstream ph(out / "pipe_hop_test.cpp");
+        ph << "#include <atomic>\n#include <cstdio>\n#include <cstring>\n#include <string>\n#include <vector>\n"
+           << "#include \"cases.h\"\n#include \"hw.hpp\"\n#include \"gs/gif.hpp\"\n#include \"gs/queue.hpp\"\n"
+           << "#include \"ps2/system.hpp\"\n#include \"ps2/vu_live.hpp\"\n#include \"ps2/vu_ops.hpp\"\n#include \"vu_micro.hpp\"\n"
+           << "namespace ps2 { alignas(64) std::uint8_t g_vu0_code[4096], g_vu0_mem[4096], g_vu1_code[16384], g_vu1_mem[16384];\n"
+           << "Cpu g_cpu; Options g_options; std::uint64_t frame_count() { return 0; } bool halted() { return false; }\n"
+           << "namespace gif { void transfer(int, const std::uint8_t *, std::uint32_t) {} void end_runaway_kick(std::uint32_t) {} }\n"
+           << "namespace gs::queue { Ring &vu() { static Ring ring; return ring; } Role &role() { static Role r = Role::Emulation; return r; } bool vu_active() { return false; } void Ring::post(Type, std::uint32_t, std::uint32_t, const void *, std::uint32_t) {} }\n"
+           << "namespace vif { std::uint32_t itop(int) { return 0; } void describe_vu1() {} bool lost_stream(int) { return false; } }\n"
+           << "namespace vu::live { std::atomic<bool> g_ready{false}, g_ready_vu0{false}; bool active() { return false; } void note_call(std::uint64_t, int) {} std::vector<Program> take() { return {}; } std::vector<Program> take_vu0() { return {}; } void unknown(std::uint64_t, std::uint32_t, const std::uint8_t *) {} void unknown_vu0(std::uint64_t, std::uint32_t, const std::uint8_t *) {} } }\n"
+           << "using namespace ps2; using namespace ps2::vuops;\n";
+        const auto subf = [](unsigned fd, unsigned fs, unsigned ft) { return (15u << 21) | (ft << 16) | (fs << 11) | (fd << 6) | 0x2Cu; };
+        const auto fmand = [](unsigned it, unsigned is) { return (0x1Au << 25) | (it << 16) | (is << 11); };
+        const auto fsand = [](unsigned it, unsigned imm) { return (0x16u << 25) | (it << 16) | (imm & 0x7FFu); };
+        const auto make_prog = [&](std::uint64_t key, auto &&fill) {
+            Program p{key, 0, std::vector<std::uint8_t>(16384)};
+            const auto put = [&](unsigned pc, std::uint32_t lo, std::uint32_t hi = unop) {
+                std::memcpy(p.code.data() + pc, &lo, 4);
+                std::memcpy(p.code.data() + pc + 4, &hi, 4);
+            };
+            for (unsigned pc = 0; pc < 128; pc += 8) put(pc, nop);
+            fill(put);
+            return p;
+        };
+        struct PipeCase { const char *name; Program prog; std::uint16_t want_vi5; std::uint16_t want_vi6; };
+        std::vector<PipeCase> pcases;
+        // 1. Early MAC read after JR: ADD (positive, MAC=0) in JR pair, SUB (negative, MAC=0xF0) in delay slot.
+        // Target reads FMAND at cycle +3 (must see ADD's 0x0000) and cycle +4 (must see SUB's 0x00F0).
+        pcases.push_back({"jr_early_mac", make_prog(920u, [&](auto &&put) {
+            put(0, (0x08u << 25) | (10u << 16) | 6u);
+            put(16, (0x24u << 25) | (10u << 11), addf(3, 1, 2));
+            put(24, nop, subf(4, 0, 1));
+            put(64, fmand(5, 7));
+            put(72, fmand(6, 8));
+            put(80, nop, unop | end);
+        }), 0x0000u, 0x00F0u});
+        // 2. Early STATUS read after JR: ADD (vf1 + vf2 == 0, STATUS Z=1) in JR pair, SUB (negative, STATUS S=1) in delay slot.
+        // Target reads FSAND at cycle +3 (must see Z=1, S=0 -> 0x0001) and cycle +4 (must see Z=0, S=1 -> 0x0002).
+        pcases.push_back({"jr_early_status", make_prog(921u, [&](auto &&put) {
+            put(0, (0x08u << 25) | (10u << 16) | 6u);
+            put(16, (0x24u << 25) | (10u << 11), addf(3, 1, 5));
+            put(24, nop, subf(4, 0, 1));
+            put(64, fsand(5, 0x03u));
+            put(72, fsand(6, 0x03u));
+            put(80, nop, unop | end);
+        }), 0x0001u, 0x0002u});
+        // 3. Pending VF register stall crossing JR: SUB writes vf3 at cycle 2 (ready at cycle 6, MAC=0xF0 ready at cycle 6),
+        // JR at cycle 3, NOP delay slot at cycle 4. Target PC 0x30 reads vf3 in upper ADD (stalling from cycle 5 to cycle 6)
+        // and reads FMAND in the same cycle, which must observe SUB's MAC=0x00F0 (without vf_ready preservation it would see 0x0000).
+        pcases.push_back({"jr_pending_stall", make_prog(922u, [&](auto &&put) {
+            put(0, (0x08u << 25) | (10u << 16) | 6u);
+            put(8, nop, subf(3, 0, 1));
+            put(16, (0x24u << 25) | (10u << 11));
+            put(24, nop);
+            put(48, fmand(5, 7), addf(4, 3, 2));
+            put(56, fsand(6, 0x03u), unop | end);
+        }), 0x00F0u, 0x0002u});
+        std::vector<std::string> fnames;
+        for (const auto &c : pcases) {
+            std::string name;
+            const std::string text = generate(c.prog, name);
+            if (text.empty() || text.find("vu::interpret_pipe(") == std::string::npos) {
+                std::fprintf(stderr, "pipe_hop case %s did not generate vu::interpret_pipe\n", c.name);
+                return 1;
+            }
+            ph << text;
+            fnames.push_back(name);
+        }
+        ph << "int main() {\n"
+           << "    struct C { const char *name; void (*fn)(Vu0Regs &, std::uint8_t *); std::uint16_t w5, w6; std::uint32_t code[32]; };\n"
+           << "    const C cases[] = {\n";
+        for (std::size_t i = 0; i < pcases.size(); ++i) {
+            ph << "        {\"" << pcases[i].name << "\", " << fnames[i] << ", " << pcases[i].want_vi5 << "u, " << pcases[i].want_vi6 << "u, {";
+            for (unsigned w = 0; w < 32; ++w) {
+                std::uint32_t v = 0;
+                std::memcpy(&v, pcases[i].prog.code.data() + w * 4, 4);
+                ph << (w ? "," : "") << v << "u";
+            }
+            ph << "}},\n";
+        }
+        ph << "    };\n"
+           << "    const auto init = [](Vu0Regs &r) {\n"
+           << "        r = Vu0Regs{}; r.vf[0].w[3] = 0x3F800000u;\n"
+           << "        for (int i = 0; i < 4; ++i) { r.vf[1].w[i] = 0x40000000u; r.vf[2].w[i] = 0x40000000u; r.vf[5].w[i] = 0xC0000000u; }\n"
+           << "        r.vi[7] = 0xFFFFu; r.vi[8] = 0xFFFFu;\n"
+           << "    };\n"
+           << "    for (const auto &c : cases) {\n"
+           << "        std::memset(g_vu1_code, 0, sizeof g_vu1_code);\n"
+           << "        std::memcpy(g_vu1_code, c.code, sizeof c.code);\n"
+           << "        vu::code_changed(1);\n"
+           << "        std::memset(g_vu1_mem, 0, sizeof g_vu1_mem);\n"
+           << "        init(vu::regs(1)); vu::run(1, 0);\n"
+           << "        const Vu0Regs ref_r = vu::regs(1); std::uint8_t ref_m[4096]; std::memcpy(ref_m, g_vu1_mem, 4096);\n"
+           << "        std::memset(g_vu1_mem, 0, sizeof g_vu1_mem);\n"
+           << "        init(vu::regs(1)); c.fn(vu::regs(1), g_vu1_mem);\n"
+           << "        const Vu0Regs got_r = vu::regs(1); std::uint8_t got_m[4096]; std::memcpy(got_m, g_vu1_mem, 4096);\n"
+           << "        if (tc::describe(got_r, got_m) != tc::describe(ref_r, ref_m) || got_r.vi[5] != c.w5 || got_r.vi[6] != c.w6) {\n"
+           << "            std::fprintf(stderr, \"FAIL pipe_hop %s: got vi5=%04X vi6=%04X ref vi5=%04X vi6=%04X want %04X/%04X\\n\", c.name, got_r.vi[5], got_r.vi[6], ref_r.vi[5], ref_r.vi[6], c.w5, c.w6);\n"
+           << "            return 1;\n"
+           << "        }\n"
+           << "        std::printf(\"ok   pipe_hop %s: vi5=%04X vi6=%04X\\n\", c.name, got_r.vi[5], got_r.vi[6]);\n"
+           << "    }\n"
+           << "    return 0;\n"
+           << "}\n";
     }
 
     // The pipeline stall cases: compiled here, run by the interpreter harness, the native main and node.
@@ -609,6 +730,16 @@ int main(int argc, char **argv) {
         }
         return p;
     };
+    // The function a table holds for a program. One with float constants (pairs with the I bit) reads them from the code memory, so it gets a
+    // small function around it that points the unit at the program's own code.
+    const auto callable = [&](const Program &p, const std::string &name) {
+        const auto pcs = ps2::vu::reachable(p.code.data(), kMask, 0);
+        if (std::none_of(pcs.begin(), pcs.end(), [&](std::uint32_t pc) { return (word(p.code, pc + 4) & 0x80000000u) != 0; })) return name;
+        native << "static void " << name << "_k(Vu0Regs &r, std::uint8_t *mem) {\n    static const std::uint32_t code[] = {";
+        for (std::uint32_t pc = 0; pc <= pcs.back(); pc += 8) native << word(p.code, pc) << "u, " << word(p.code, pc + 4) << "u, ";
+        native << "};\n    vu::g_entry->code = reinterpret_cast<const std::uint8_t *>(code);\n    " << name << "(r, mem);\n}\n";
+        return name + "_k";
+    };
     const std::vector<tc::Case> cases = tc::cases();
     std::string case_table = "static void (*const kCaseFns[])(Vu0Regs &, std::uint8_t *) = {\n", rand_table = "static void (*const kRandFns[])(Vu0Regs &, std::uint8_t *) = {\n";
     std::ofstream json(out / "cases.json");
@@ -618,9 +749,10 @@ int main(int argc, char **argv) {
         std::string name;
         native << generate(p, name);
         if (name.empty()) { std::fprintf(stderr, "case %zu: no plan\n", i); return 1; }
-        case_table += "    " + name + ",\n";
+        case_table += "    " + callable(p, name) + ",\n";
+        std::ofstream(out / std::format("case{}.bin", i), std::ios::binary).write(reinterpret_cast<const char *>(p.code.data()), p.code.size());
         std::vector<std::uint8_t> wasm;
-        const bool jit = ps2::vu::jit::translate(p.code.data(), 0, {0x1000}, wasm);
+        const bool jit = ps2::vu::jit::translate(p.code.data(), 0, {0x1000, 0x2000, 0x2100}, wasm);
         if (jit != cases[i].jit) { std::fprintf(stderr, "case %zu: Wasm translation %d, expected %d\n", i, jit, cases[i].jit); return 1; }
         if (jit) std::ofstream(out / std::format("case{}.wasm", i), std::ios::binary).write(reinterpret_cast<const char *>(wasm.data()), wasm.size());
         json << std::format("{}{{\"name\":\"{}\",\"jit\":{},\"vi1\":{},\"check\":{},\"want\":{},\"mac\":{},\"status\":{},\"stub_mac\":{},\"stub_status\":{},\"file\":\"case{}.wasm\"}}", i ? "," : "", cases[i].name, jit ? "true" : "false", cases[i].vi1, cases[i].check, cases[i].want, cases[i].mac == tc::kAny ? -1 : static_cast<int>(cases[i].mac), cases[i].status == tc::kAny ? -1 : static_cast<int>(cases[i].status), cases[i].stub_mac, cases[i].stub_status, i);
@@ -632,7 +764,7 @@ int main(int argc, char **argv) {
         std::string name;
         native << generate(p, name);
         if (name.empty()) { std::fprintf(stderr, "random program %u: no plan\n", i); return 1; }
-        rand_table += "    " + name + ",\n";
+        rand_table += "    " + callable(p, name) + ",\n";
         const auto pcs = ps2::vu::reachable(p.code.data(), kMask, 0);
         if (ps2::vu::stall_plan(p.code.data(), kMask, pcs, 0).any_tracked) ++tracked;
     }
@@ -652,11 +784,11 @@ int main(int argc, char **argv) {
         if (name.empty()) { std::fprintf(stderr, "MAC-only random program %u: no plan\n", j); return 1; }
         (j < RANDOM_PROGRAMS ? late : late_low) += text.find("FlagPipeV fl;") != std::string::npos;
         native << text;
-        late_table += "    " + name + ",\n";
+        late_table += "    " + callable(programs(pairs, 300000 + j), name) + ",\n";
         g_eager_flags = true;
         native << generate(programs(pairs, 400000 + j), name);
         g_eager_flags = false;
-        eager_table += "    " + name + ",\n";
+        eager_table += "    " + callable(programs(pairs, 400000 + j), name) + ",\n";
     }
     if (late < RANDOM_PROGRAMS / 2) { std::fprintf(stderr, "only %u MAC-only random programs work out their flags late\n", late); return 1; }
     std::fprintf(stderr, "%u of %u MAC-only random programs work out their flags late\n", late, static_cast<unsigned>(RANDOM_PROGRAMS));
@@ -673,7 +805,7 @@ int main(int argc, char **argv) {
         if (name.empty()) { std::fprintf(stderr, "flagless random program %u: no plan\n", i); return 1; }
         ends += text.find("fl.push_last<") != std::string::npos;
         native << text;
-        end_table += "    " + name + ",\n";
+        end_table += "    " + callable(programs(tc::no_flags(tc::random_program(i)), 500000 + i), name) + ",\n";
     }
     if (ends < RANDOM_PROGRAMS / 2) { std::fprintf(stderr, "only %u flagless random programs keep their last flags\n", ends); return 1; }
     std::fprintf(stderr, "%u of %u random programs reading no flags keep the flags of their last results\n", ends, static_cast<unsigned>(RANDOM_PROGRAMS));
@@ -800,8 +932,8 @@ static void bench() {
     native << "std::puts(\"2 native VU runaway programs gave up\");\n";
     native << "std::puts(\"8 native VU regressions passed\"); }\n";
     std::ofstream offsets(out / "offsets.json");
-    offsets << std::format("{{\"vi\":{},\"vf\":{},\"clip\":{},\"mac\":{},\"status\":{},\"tpc\":{},\"fl_t\":{},\"fl_ch\":{},\"fl_clip_ts\":{},\"fl_clip_v\":{}}}", offsetof(ps2::Vu0Regs, vi), offsetof(ps2::Vu0Regs, vf), offsetof(ps2::Vu0Regs, clip), offsetof(ps2::Vu0Regs, mac), offsetof(ps2::Vu0Regs, status), offsetof(ps2::Vu0Regs, tpc),
-                          offsetof(ps2::vuops::FlagPipe, t), offsetof(ps2::vuops::FlagPipe, ch), offsetof(ps2::vuops::FlagPipe, clip_ts), offsetof(ps2::vuops::FlagPipe, clip_v));
+    offsets << std::format("{{\"vi\":{},\"vf\":{},\"clip\":{},\"mac\":{},\"status\":{},\"tpc\":{},\"fl_t\":{},\"fl_ch\":{},\"fl_clip_ts\":{},\"fl_clip_v\":{},\"entry_code\":{}}}", offsetof(ps2::Vu0Regs, vi), offsetof(ps2::Vu0Regs, vf), offsetof(ps2::Vu0Regs, clip), offsetof(ps2::Vu0Regs, mac), offsetof(ps2::Vu0Regs, status), offsetof(ps2::Vu0Regs, tpc),
+                          offsetof(ps2::vuops::FlagPipe, t), offsetof(ps2::vuops::FlagPipe, ch), offsetof(ps2::vuops::FlagPipe, clip_ts), offsetof(ps2::vuops::FlagPipe, clip_v), offsetof(ps2::vu::Entry, code));
 }
 '''
 
@@ -975,6 +1107,8 @@ for (const c of cases) {
   for (let k = 0; k < 4; ++k) view.setUint32(r + off.vf + 4 * k, k === 3 ? 0x3F800000 : 0, true);
   view.setUint32(r + off.clip, 0x2A, true);
   view.setUint16(r + off.vi + 2, c.vi1, true);
+  new Uint8Array(memory.buffer).set(fs.readFileSync(path.join(dir, c.file.replace('.wasm', '.bin'))), 0x8000);  // the code memory, for the float constants
+  view.setUint32(0x2000 + off.entry_code, 0x8000, true);
   const mod = new WebAssembly.Module(fs.readFileSync(path.join(dir, c.file)));
   const env = {memory};
   for (const imp of WebAssembly.Module.imports(mod)) {
@@ -1021,7 +1155,7 @@ with (contextlib.nullcontext(os.environ['VU_KEEP']) if os.environ.get('VU_KEEP')
     tmp.mkdir(parents=True, exist_ok=True)
     (tmp / 'generator.cpp').write_text('#define RANDOM_PROGRAMS %d\n' % RANDOM_PROGRAMS + GENERATOR)
     (tmp / 'cases.h').write_text(CASES_H)
-    (tmp / 'interp.cpp').write_text('#define RANDOM_PROGRAMS %d\n#include <atomic>\n#include <vector>\n#include "ps2/vu_live.hpp"\nnamespace ps2 { std::uint64_t frame_count() { return 0; } bool halted() { return false; } namespace vif { std::uint32_t itop(int) { return 0; } void describe_vu1() {} } namespace vu::live { std::atomic<bool> g_ready{false}; bool active() { return false; } void note_call(std::uint64_t) {} std::vector<Program> take() { return {}; } void unknown(std::uint64_t, std::uint32_t, const std::uint8_t *) {} } }\n' % RANDOM_PROGRAMS + INTERP)
+    (tmp / 'interp.cpp').write_text('#define RANDOM_PROGRAMS %d\n#include <atomic>\n#include <vector>\n#include "ps2/vu_live.hpp"\nnamespace ps2 { std::uint64_t frame_count() { return 0; } bool halted() { return false; } namespace vif { std::uint32_t itop(int) { return 0; } void describe_vu1() {} bool lost_stream(int) { return false; } } namespace vu::live { std::atomic<bool> g_ready{false}, g_ready_vu0{false}; bool active() { return false; } void note_call(std::uint64_t, int) {} std::vector<Program> take() { return {}; } std::vector<Program> take_vu0() { return {}; } void unknown(std::uint64_t, std::uint32_t, const std::uint8_t *) {} void unknown_vu0(std::uint64_t, std::uint32_t, const std::uint8_t *) {} } }\n' % RANDOM_PROGRAMS + INTERP)
     base = [CXX, '-std=c++20', '-I.', '-Iruntime/include', f'-I{tmp}']
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         interp = pool.submit(compile_, *base, '-O2' if os.environ.get('VU_BENCH') else '-O1', '-Iruntime/src', str(tmp / 'interp.cpp'), 'runtime/src/vu_micro.cpp', 'runtime/src/vu_jit_web.cpp', '-o', str(tmp / 'interp'))
@@ -1048,11 +1182,17 @@ with (contextlib.nullcontext(os.environ['VU_KEEP']) if os.environ.get('VU_KEEP')
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         jobs = [pool.submit(compile_, CXX, '-std=c++20', '-O2' if os.environ.get('VU_BENCH') else '-O1', '-w', *flags, '-Iruntime/include', f'-I{tmp}', str(tmp / 'native.cpp'), '-o', str(tmp / name))
                 for name, flags in variants.items()]
-        for job in jobs:
+        pipe_hop_job = pool.submit(compile_, *base, '-O1', '-w', '-Iruntime/src', str(tmp / 'pipe_hop_test.cpp'), 'runtime/src/vu_micro.cpp', 'runtime/src/vu_jit_web.cpp', '-o', str(tmp / 'pipe_hop_test'))
+        for job in jobs + [pipe_hop_job]:
             try:
                 job.result()
             except subprocess.CalledProcessError as e:
                 sys.exit(e.stderr or str(e))
+    ph_done = subprocess.run([str(tmp / 'pipe_hop_test')], cwd=ROOT, capture_output=True, text=True)
+    sys.stdout.write(ph_done.stdout)
+    sys.stderr.write(ph_done.stderr)
+    if ph_done.returncode:
+        sys.exit('pipe_hop_test failed')
     for name in variants:
         done = subprocess.run([str(tmp / name)], cwd=ROOT, capture_output=True, text=True)
         sys.stdout.write(done.stdout)

@@ -112,6 +112,7 @@ const T_OFFZ16: u32 = 12288u;
 const T_OFFZ16S: u32 = 16384u;
 const T_OFF8: u32 = 20480u;
 const T_OFF4: u32 = 28672u;
+const T_LOD: u32 = T_OFF4 + 128u * 128u;
 
 const CLUT_ENTRIES: u32 = 512u;
 
@@ -844,31 +845,8 @@ fn fetch_sub(s: Setup, xs: i32, ys: i32) -> u32 {
     return fetch(s, tx, ty, u32(ys - ty * n) * SCALE + u32(xs - tx * n));
 }
 
-fn unpack4(c: u32) -> vec4<f32> {
-    return vec4<f32>(vec4<u32>(c & 0xFFu, (c >> 8u) & 0xFFu, (c >> 16u) & 0xFFu, c >> 24u));
-}
-
-// A bilinear read on the inner-resolution grid (u, v in inner texels, the half-texel shift already taken off).
-fn bilinear_sub(s: Setup, u: f32, v: f32) -> vec4<f32> {
-    let x0 = i32(floor(u));
-    let y0 = i32(floor(v));
-    let fx = u - f32(x0);
-    let fy = v - f32(y0);
-    // rawdanger-recomp v0.10.18: a sample a weight of 0 would take is not read (lerp4 gives its first value exactly at 0, so the
-    // picture is the same to the bit): Raw Danger's copy of each finished picture into the shown buffer is 1:1 across (449 rows
-    // from 448), so half its reads were for nothing; that copy was the second most costly draw of a frame at 3x
-    var top = unpack4(fetch_sub(s, x0, y0));
-    if (fx != 0.0) {
-        top = lerp4(top, unpack4(fetch_sub(s, x0 + 1, y0)), fx);
-    }
-    if (fy == 0.0) {
-        return top;
-    }
-    var bottom = unpack4(fetch_sub(s, x0, y0 + 1));
-    if (fx != 0.0) {
-        bottom = lerp4(bottom, unpack4(fetch_sub(s, x0 + 1, y0 + 1)), fx);
-    }
-    return lerp4(top, bottom, fy);
+fn unpack4(c: u32) -> vec4<u32> {
+    return vec4<u32>(c & 0xFFu, (c >> 8u) & 0xFFu, (c >> 16u) & 0xFFu, c >> 24u);
 }
 
 // The console's bilinear filter spreads over one console texel each way (a tent of half-width 1); on the inner grid that tent is
@@ -880,26 +858,74 @@ fn sample_scaled(s: Setup, uin: f32, vin: f32) -> u32 {
     if (!has(s, F_BILINEAR)) {
         return fetch_sub(s, i32(floor(uin * nf)), i32(floor(vin * nf)));
     }
-    let u = uin * nf - 0.5;
-    let v = vin * nf - 0.5;
+    // The same sum, taken apart by axis: each inner row is filtered across and cut, then the rows are filtered down and cut, in whole
+    // numbers, as blend4 cuts its two mixes (rounded once at the end, a copy came out brighter than at native size). The position is
+    // taken in whole sixteenths of a console texel first, as the console does; on the inner grid that is SCALE * k + 8 * SCALE - 8
+    // sixteenths of an inner texel (k: the console position less half a texel, in sixteenths). Inner pixel x0 + i weighs
+    // tent(i) * (16 - g) + tent(i - 1) * g, which is the bilinear sum above, gathered by pixel.
     let n = i32(SCALE);
-    var acc = vec4<f32>(0.0);
-    for (var my = 1 - n; my < n; my = my + 1) {
-        for (var mx = 1 - n; mx < n; mx = mx + 1) {
-            let w = f32((n - abs(mx)) * (n - abs(my)));
-            acc = acc + w * bilinear_sub(s, u + f32(mx), v + f32(my));
+    let us = n * i32(floor((uin - 0.5) * 16.0)) + 8 * n - 8;
+    let vs = n * i32(floor((vin - 0.5) * 16.0)) + 8 * n - 8;
+    let x0 = us >> 4u;
+    let y0 = vs >> 4u;
+    let gx = us & 15;
+    let gy = vs & 15;
+    let den = u32(16 * n * n);
+    var acc = vec4<u32>(0u);
+    for (var j = 1 - n; j <= n; j = j + 1) {
+        var row = vec4<u32>(0u);
+        for (var i = 1 - n; i <= n; i = i + 1) {
+            row = row + tent_weight(i, n, gx) * unpack4(fetch_sub(s, x0 + i, y0 + j));
         }
+        acc = acc + tent_weight(j, n, gy) * (row / den);
     }
-    let o = vec4<u32>(clamp(acc / f32(n * n * n * n) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    let o = min(acc / den, vec4<u32>(255u));
     return o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u);
 }
 
+// Weight of inner pixel i (from the one left of the position) in sample_scaled: the tent at i and at i - 1, by the position g in sixteenths
+fn tent_weight(i: i32, n: i32, g: i32) -> u32 {
+    return u32(max(n - abs(i), 0) * (16 - g) + max(n - abs(i - 1), 0) * g);
+}
+
+fn unpack4f(c: u32) -> vec4<f32> {
+    return vec4<f32>(unpack4(c));
+}
+
+// rawdanger-recomp: a bilinear read on the inner-resolution grid (u, v in inner texels, the half-texel shift already taken off), for
+// sample_inner (RT_TENT 0). (v0.10.18: a sample a weight of 0 would take is not read: lerp4 gives its first value exactly at 0, so
+// the picture is the same to the bit; v0.10.31: kept here, upstream's sample_scaled no longer uses it)
+fn bilinear_sub(s: Setup, u: f32, v: f32) -> vec4<f32> {
+    let x0 = i32(floor(u));
+    let y0 = i32(floor(v));
+    let fx = u - f32(x0);
+    let fy = v - f32(y0);
+    var top = unpack4f(fetch_sub(s, x0, y0));
+    if (fx != 0.0) {
+        top = lerp4(top, unpack4f(fetch_sub(s, x0 + 1, y0)), fx);
+    }
+    if (fy == 0.0) {
+        return top;
+    }
+    var bottom = unpack4f(fetch_sub(s, x0, y0 + 1));
+    if (fx != 0.0) {
+        bottom = lerp4(bottom, unpack4f(fetch_sub(s, x0 + 1, y0 + 1)), fx);
+    }
+    return lerp4(top, bottom, fy);
+}
+
 fn texel_x_hd(s: Setup, xi: i32, hd_shift: u32) -> u32 {
-    return u32(wrap_coord(xi, 1 << (s.tw + hd_shift), mode(s, 24u, 2u), s.minu << hd_shift, ((s.maxu + 1u) << hd_shift) - 1u));
+    let m = mode(s, 24u, 2u);
+    let mn = select(s.minu << hd_shift, (s.minu << hd_shift) | ((1u << hd_shift) - 1u), m == 3u);
+    let mx = select(((s.maxu + 1u) << hd_shift) - 1u, s.maxu << hd_shift, m == 3u);
+    return u32(wrap_coord(xi, 1 << (s.tw + hd_shift), m, mn, mx));
 }
 
 fn texel_y_hd(s: Setup, yi: i32, hd_shift: u32) -> u32 {
-    return u32(wrap_coord(yi, 1 << (s.th + hd_shift), mode(s, 26u, 2u), s.minv << hd_shift, ((s.maxv + 1u) << hd_shift) - 1u));
+    let m = mode(s, 26u, 2u);
+    let mn = select(s.minv << hd_shift, (s.minv << hd_shift) | ((1u << hd_shift) - 1u), m == 3u);
+    let mx = select(((s.maxv + 1u) << hd_shift) - 1u, s.maxv << hd_shift, m == 3u);
+    return u32(wrap_coord(yi, 1 << (s.th + hd_shift), m, mn, mx));
 }
 
 fn fetch(s: Setup, xi: i32, yi: i32, k: u32) -> u32 {
@@ -982,6 +1008,7 @@ override SHARP: u32 = 0u;
 override EDGE_CLAMP: bool = true;
 var<private> sharp_sprite: bool = false;
 var<private> upscaled_source: bool = false;
+var<private> self_tex: bool = false;
 
 fn sharpen(f: f32) -> f32 {
     return clamp((f - 0.5) * f32(SCALE) * 0.5 * f32(SHARP) + 0.5, 0.0, 1.0);
@@ -1038,6 +1065,9 @@ fn sample_inner(s: Setup, uin: f32, vin: f32) -> u32 {
 }
 
 fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
+    if (self_tex) {
+        return convert(s, load_at(pix_fl, k));
+    }
     if (rt_copy) {
         if (RT_TENT == 0u) {
             return sample_inner(s, uin, vin);
@@ -1164,18 +1194,18 @@ fn level_setup(s: Setup, n: u32) -> Setup {
     return l;
 }
 
-fn blend_levels(a: u32, b: u32, f: f32) -> u32 {
-    let x = vec4<f32>(vec4<u32>(a & 0xFFu, (a >> 8u) & 0xFFu, (a >> 16u) & 0xFFu, a >> 24u));
-    let y = vec4<f32>(vec4<u32>(b & 0xFFu, (b >> 8u) & 0xFFu, (b >> 16u) & 0xFFu, b >> 24u));
-    let o = vec4<u32>(clamp(x + (y - x) * f + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+fn blend_levels(a: u32, b: u32, f: u32) -> u32 {
+    let x = vec4<u32>(a & 0xFFu, (a >> 8u) & 0xFFu, (a >> 16u) & 0xFFu, a >> 24u);
+    let y = vec4<u32>(b & 0xFFu, (b >> 8u) & 0xFFu, (b >> 16u) & 0xFFu, b >> 24u);
+    let o = (x * (16u - f) + y * f) >> vec4<u32>(4u);
     return o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u);
 }
 
 // Whether a setup's pixels can read a mip level above 0 (as mip_top_of in gpu.cpp): MXL > 0, a *_MIPMAP_* reduction filter, and with LCM = 1 a
 // K above 0. A setup whose mipmap words only give reduction a filter of its own (MMIN 0 or 1, or MXL 0) reads level 0 like any other, and
-// sprites keep the console-centre sampling of `point` (shade_at): Digital Devil Saga squeezes a 384-line picture into 160 lines with LCM = 1,
-// K = 0, MMAG bilinear, MMIN nearest (so always MMAG, level 0), and without that sampling the finer rows of the last line blended in texture
-// row 384, memory past the picture (a line along the bottom of its movies at 2x and 3x).
+// sprites keep the sampling of `point` (shade_at): Digital Devil Saga squeezes a 384-line picture into 160 lines with LCM = 1, K = 0, MMAG
+// bilinear, MMIN nearest (so always MMAG, level 0); the finer rows of its last line must not blend in texture row 384, memory past the
+// picture (a line along the bottom of its movies at 2x and 3x), which the clamp to the sprite's own pixels in shade_at prevents.
 fn mip_levels(s: Setup) -> bool {
     if (!HAS_MIP || s.mip == 0u) {
         return false;
@@ -1193,40 +1223,35 @@ fn mip_levels(s: Setup) -> bool {
 
 struct Pick {
     level: u32,
-    frac: f32,
+    frac: u32,
     linear: u32,
 }
 
-// The GS's level of detail (GS User's Manual, TEX1; raster.cpp, pick_level): LOD = K with LCM = 1, else (log2(1/|Q|) << L) + K, K a signed
-// 7.4 number. LOD <= 0 magnifies (MMAG, level 0); LOD > 0 reduces (MMIN): *_MIPMAP_NEAREST take the level nearest to LOD, *_MIPMAP_LINEAR
-// blend the two levels around it by its fraction, never past MXL; NEAREST_* / LINEAR_* is the filter inside a level. Only the choice: the
-// sampling stays in one place in plot(), because every copy of sample() makes the program longer to translate (FXC took minutes with six).
+// Keep the level of detail in sixteenths through the choice of filter, level and blend weight (lod.hpp, raster.cpp).
+// Sampling stays in one place in plot(): each copy of sample() makes the shader slower to compile (FXC took minutes with six).
 fn mip_pick(s: Setup, q: f32) -> Pick {
-    let lk = f32(bitcast<i32>(((s.mip >> 16u) & 0xFFFu) << 20u) >> 20u) / 16.0;
-    var lod = lk;
+    var lod = bitcast<i32>(((s.mip >> 16u) & 0xFFFu) << 20u) >> 20u;
     if ((s.mip & 1u) == 0u) {
-        lod = log2(1.0 / abs(q)) * f32(1u << ((s.mip >> 8u) & 3u)) + lk;
+        let bits = bitcast<u32>(q);
+        let l = (s.mip >> 8u) & 3u;
+        let exponent = i32((bits >> 23u) & 255u) - 127;
+        let steps = tables[T_LOD + ((bits >> 16u) & 127u)];
+        lod -= (16i << l) * exponent + i32((steps >> (8u * l)) & 255u);
     }
-    let mxl = (s.mip >> 1u) & 7u;
+    if (lod <= 0) {
+        return Pick(0u, 0u, (s.mip >> 4u) & 1u);
+    }
     let mmin = (s.mip >> 5u) & 7u;
-    if (!(lod > 0.0)) {
-        return Pick(0u, 0.0, (s.mip >> 4u) & 1u);
-    }
     if (mmin < 2u) {
-        return Pick(0u, 0.0, mmin & 1u);
+        return Pick(0u, 0u, mmin & 1u);
     }
     let linear = select(0u, 1u, mmin >= 4u);
-    if (mxl == 0u) {
-        return Pick(0u, 0.0, linear);
-    }
+    let mxl = (s.mip >> 1u) & 7u;
+    let capped = min(u32(lod), 16u * mxl);
     if ((mmin & 1u) == 0u) {
-        return Pick(u32(min(floor(lod + 0.5), f32(mxl))), 0.0, linear);
+        return Pick((capped + 8u) >> 4u, 0u, linear);
     }
-    let whole = floor(lod);
-    if (whole >= f32(mxl)) {
-        return Pick(mxl, 0.0, linear);
-    }
-    return Pick(u32(whole), lod - whole, linear);
+    return Pick(capped >> 4u, capped & 15u, linear);
 }
 
 fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
@@ -1234,9 +1259,13 @@ fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
     let b = vec4<f32>(vec4<u32>(c10 & 0xFFu, (c10 >> 8u) & 0xFFu, (c10 >> 16u) & 0xFFu, c10 >> 24u));
     let c = vec4<f32>(vec4<u32>(c01 & 0xFFu, (c01 >> 8u) & 0xFFu, (c01 >> 16u) & 0xFFu, c01 >> 24u));
     let d = vec4<f32>(vec4<u32>(c11 & 0xFFu, (c11 >> 8u) & 0xFFu, (c11 >> 16u) & 0xFFu, c11 >> 24u));
-    let top = lerp4(a, b, fx);
-    let bottom = lerp4(c, d, fx);
-    let o = vec4<u32>(clamp(lerp4(top, bottom, fy) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    // As the GS (raster.cpp, sample_with): the position in whole sixteenths, each row mixed across and cut, then the rows mixed and
+    // cut again. All values are whole numbers below 4096, so the floats are exact; * 0.0625 rather than / 16, which may be inexact.
+    let gx = floor(fx * 16.0);
+    let gy = floor(fy * 16.0);
+    let top = floor((a * (16.0 - gx) + b * gx) * 0.0625);
+    let bottom = floor((c * (16.0 - gx) + d * gx) * 0.0625);
+    let o = vec4<u32>(min(floor((top * (16.0 - gy) + bottom * gy) * 0.0625), vec4<f32>(255.0)));
     return o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u);
 }
 
@@ -1421,7 +1450,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         }
         // One level (two when *_MIPMAP_LINEAR blends): without mipmap words that is level 0 with the setup as it is, as before.
         var base = s;
-        var p = Pick(0u, 0.0, 0u);
+        var p = Pick(0u, 0u, 0u);
         if (HAS_MIP && s.mip != 0u) {
             p = mip_pick(s, q);
             if (p.linear != 0u) {
@@ -1430,7 +1459,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
                 base.flags = base.flags & ~F_BILINEAR;
             }
         }
-        let levels = select(1u, 2u, p.frac > 0.0);
+        let levels = select(1u, 2u, p.frac != 0u);
         var t = 0u;
         for (var i = 0u; i < levels; i = i + 1u) {
             let n = p.level + i;
@@ -1677,9 +1706,11 @@ fn edge_at(ax: f32, ay: f32, bx: f32, by: f32, qx: f32, qy: f32) -> f32 {
 
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     rt_copy = false;
-    // word 1: the kind of shape in the low byte, bit 8 when the texture is an upscaled picture the GS drew (gpu.cpp, kUpscaledSource)
+    // word 1: the kind of shape in the low byte, bit 8 when the texture is an upscaled picture the GS drew (gpu.cpp, kUpscaledSource),
+    // bit 9 when a nearest triangle reads strictly its own framebuffer pixel (gpu.cpp, kSelfTex)
     let kind = data[p + 1u] & 0xFFu;
     upscaled_source = (data[p + 1u] & 0x100u) != 0u;
+    self_tex = (data[p + 1u] & 0x200u) != 0u;
     var at: Attr;
     sharp_sprite = false;
     switch kind {
@@ -1713,45 +1744,59 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let a0 = rect && (x1 == x2 || y1 == y2);
             let a1 = rect && (x2 == x0 || y2 == y0);
             let a2 = rect && (x0 == x1 || y0 == y1);
+            let ce0 = edge_at(x1, y1, x2, y2, cx, cy) * inv;
+            let ce1 = edge_at(x2, y2, x0, y0, cx, cy) * inv;
+            let ce2 = edge_at(x0, y0, x1, y1, cx, cy) * inv;
             // Such a half covers a sample only when the console pixel's centre lies in the whole rectangle, i.e. the triangle's
             // bounding box (left and top inclusive, as the edge rule): the half's own two straight edges are only two of the
             // rectangle's four. Tested on those two alone, the half below a diagonal took the samples next to its far corner whose
             // pixel centre is in the rectangle to its left or above, while that rectangle took them too (its pixel), and the
             // samples there that neither half wanted stayed empty: every shared edge of a mesh of 2D pieces drew a line, bright
             // where an added glow was drawn twice (Medal of Honor: Vanguard's muzzle flash at 4x, public #114).
+            let rx0 = min(x0, min(x1, x2));
+            let rx1 = max(x0, max(x1, x2));
+            let ry0 = min(y0, min(y1, y2));
+            let ry1 = max(y0, max(y1, y2));
+            if (rect && (cx < rx0 || cx >= rx1 || cy < ry0 || cy >= ry1)) {
+                return;
+            }
             // Inside the rectangle the diagonal decides at the sample (the two halves meet there at the finer resolution); a sample
             // outside the rectangle (past its right or bottom edge, in a pixel whose centre is inside) belongs to the half that holds
-            // the pixel's centre, as on the console, and takes its colour, texture coordinates and depth from that centre, not from
-            // beyond the shape. Both halves see the same rectangle, so each such sample is taken by exactly one of them; a sliver
+            // the pixel's centre, as on the console, and takes its colour, texture coordinates and depth from that centre on the axis
+            // it is outside on only, not from beyond the shape: past the right edge it keeps its own row, past the bottom edge its own
+            // column. Moved to the centre on both, every sample of such a column took the colour of the console pixel's top row, so a
+            // detail finer than a console row inside it was lost there: a break in a thin line at 2x and up wherever two 2D pieces
+            // leave a gap narrower than a pixel (the top outline of Digital Devil Saga's move-name banner, pieces x 134-243.5,
+            // 244-268.5, 269-273.5 and 274-383.5). Both halves see the same rectangle, so each such sample is taken by exactly one of them; a sliver
             // whose straight edge passes a pixel centre does not spread into the rows beyond it (lines along the rain ripples).
-            // rawdanger-recomp v0.10.19: the edge values at the pixel's centre are worked out only for such a sample (they were for
-            // every sample of every triangle), and the weights below are the edge values already at hand: at the sample they are
-            // s0 and s1, at the centre the centre's (the same sums of the same numbers as before, so the same bits)
-            var e0 = s0;
-            var e1 = s1;
-            var e2 = c2;
-            if (rect) {
-                let rx0 = min(x0, min(x1, x2));
-                let rx1 = max(x0, max(x1, x2));
-                let ry0 = min(y0, min(y1, y2));
-                let ry1 = max(y0, max(y1, y2));
-                if (cx < rx0 || cx >= rx1 || cy < ry0 || cy >= ry1) {
-                    return;
-                }
-                if (!(px >= rx0 && px < rx1 && py >= ry0 && py < ry1)) {
-                    e0 = cross2(x1 - cx, y2 - cy, x2 - cx, y1 - cy) * inv;
-                    e1 = cross2(x2 - cx, y0 - cy, x0 - cx, y2 - cy) * inv;
-                    e2 = cross2(x0 - cx, y1 - cy, x1 - cx, y0 - cy) * inv;
-                }
-            }
-            let in0 = a0 || edge_in(e0, inclusive & 1u);
-            let in1 = a1 || edge_in(e1, inclusive & 2u);
-            let in2 = a2 || edge_in(e2, inclusive & 4u);
+            let inside = px >= rx0 && px < rx1 && py >= ry0 && py < ry1;
+            let at_s = !rect || inside;
+            let in0 = a0 || edge_in(select(ce0, s0, at_s), inclusive & 1u);
+            let in1 = a1 || edge_in(select(ce1, s1, at_s), inclusive & 2u);
+            let in2 = a2 || edge_in(select(ce2, c2, at_s), inclusive & 4u);
             if (!in0 || !in1 || !in2) {
                 return;
             }
-            let w0 = e0;
-            let w1 = e1;
+            let extended = !at_s;
+            var qx = select(px, cx, extended && px >= rx1);
+            var qy = select(py, cy, extended && py >= ry1);
+            // The finer samples of the last native pixel row and column lie past its corner (x + 1/SCALE ...), where a 2D piece's
+            // texture coordinates run on beyond the texels the console reads: the neighbour on the texture sheet (another letter,
+            // another icon, the sheet's border) shows as a thin line along the piece's right and bottom edges, filtered or not (lines
+            // around text and in menus at 2x and up). As for sprites: the colour, texture coordinates and depth are taken within the
+            // native pixels the rectangle covers, so its edges end on its own texels as at native size; inside it nothing changes.
+            // Only the last native column and row move (the samples there all take the place of its corner, which the console reads);
+            // at 1x `rect` is false. An upscaled picture read back by its own samples (a full-screen effect drawn in strips) is left
+            // alone, as for sprites: its samples lie inside the native pixels it covers, and flattening them would make each strip's
+            // last column blocky.
+            if (rect && EDGE_CLAMP && !upscaled_source) {
+                let ax = ceil(rx0);
+                let ay = ceil(ry0);
+                qx = clamp(qx, ax, max(ax, ceil(rx1) - 1.0));
+                qy = clamp(qy, ay, max(ay, ceil(ry1) - 1.0));
+            }
+            let w0 = cross2(x1 - qx, y2 - qy, x2 - qx, y1 - qy) * inv;
+            let w1 = cross2(x2 - qx, y0 - qy, x0 - qx, y2 - qy) * inv;
             let w2 = 1.0 - w0 - w1;
             let tz = z_at(p, sum2(fat(p + 25u), fat(p + 26u), w1, w2));
             if (!early(s, x, y, k, tz)) {
@@ -1812,10 +1857,14 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let near_y = abs(abs(dv) - abs(dy)) <= abs(dy) * 0.05;
             let exact = abs(du) >= abs(dx) * 0.999 && abs(dv) >= abs(dy) * 0.999;
             rt_copy = SCALE > 1u && has(s, F_TME) && direct && s.dec == 0xFFFFFFFFu && near_x && near_y && !exact;
-            if (point && abs(du) >= abs(dx) * 0.999) {
+            // A sprite drawn one texel to one pixel reads at the console pixel's corner, as at native size. A picture shrunk onto
+            // the screen does not: snapped, every sample of a pixel read the same spot and the picture came out at the console's
+            // resolution in blocks of SCALE x SCALE (Digital Devil Saga's movies, 384 lines squeezed into 160, at 4x). Its
+            // samples keep their own places; the clamp below keeps them on the texels the sprite covers.
+            if (point && near_x && abs(du) >= abs(dx) * 0.999) {
                 ux = f32(x);
             }
-            if (point && abs(dv) >= abs(dy) * 0.999) {
+            if (point && near_y && abs(dv) >= abs(dy) * 0.999) {
                 uy = f32(y);
             }
             let cx = f32(x);

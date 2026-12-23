@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/rams95blue/rawdanger-recomp/releases"><img alt="release" src="https://img.shields.io/github/v/release/rams95blue/rawdanger-recomp?style=flat-square&color=ffcc00&labelColor=141210&label=release"></a>
-  <img alt="version" src="https://img.shields.io/badge/build-v0.10.30-ffcc00?style=flat-square&labelColor=141210">
+  <img alt="version" src="https://img.shields.io/badge/build-v0.10.31-ffcc00?style=flat-square&labelColor=141210">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-ffcc00?style=flat-square&labelColor=141210">
   <img alt="engine" src="https://img.shields.io/badge/engine-ps2--native--recomp%20fork-ffcc00?style=flat-square&labelColor=141210">
   <img alt="game data" src="https://img.shields.io/badge/game%20data-not%20included-d6281c?style=flat-square&labelColor=141210">
@@ -204,3 +204,7 @@ docs/                        ROADMAP, DEBUG, FRAMERATE, CAMERA, GRAPHICS, ANIMAT
 ---
 
 <p align="center"><sub>Raw Danger! and Zettai Zetsumei Toshi are trademarks of their respective owners. This is a fan project: it ships no game code or data and builds only from discs you own. The banner is original art (<code>tools/rd_readme_art.py</code>).</sub></p>
+
+## License
+
+GPL-3.0-or-later (`LICENSE`, `NOTICE.txt`): the engine, a fork of ps2-native-recomp, is under that license since it took in PCSX2's graphics code. Raw Danger! is Irem's; nothing of the game is in this repository.

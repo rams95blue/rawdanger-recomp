@@ -6,8 +6,13 @@
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
 #include "ps2/ee_live.hpp"
+#include "ps2/iop_live.hpp"
 #include "ps2/vu_live.hpp"
 #include "switch_file.hpp"
+#ifdef PS2_GS_PCSX2
+#include "../runtime/src/gs/backend.hpp"
+#include "../runtime/src/gs/pcsx2/pcsx2_gs.hpp"
+#endif
 
 #include "big_stack_thread.hpp"
 #ifdef PS2_WINDOW
@@ -170,11 +175,11 @@ std::string disc_serial(const std::string &path) {
 
 int usage() {
     std::fprintf(stderr,
-                 "usage: ps2run [elf] [--arg text]... [--frames n] [--ntsc] [--misses file]\n"
+                 "usage: ps2run [elf] [--arg text]... [--frames n] [--run-ahead 0|1|2] [--ntsc] [--misses file]\n"
                  "              [--disc image.iso] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
                  "              [--trace-iop] [--trace-iop-hle] [--frames-dir dir] [--frame-every n] [--frame-at n]...\n"
                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
-                 "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--patches file]\n"
+                 "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--widescreen-patches file] [--patches file]\n"
                  "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n");
     return 2;
 }
@@ -787,9 +792,25 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     while (!done.load())
         if (ps2::render_pending(false, pictures.empty() ? none : save, nullptr, 8.0) == ps2::Rendered::idle) ps2::wait_render_work(4);
     emulation.join();
+#ifdef PS2_GS_PCSX2
+    ps2::gs::close_backend();
+#endif
     std::fflush(nullptr);
     std::_Exit(result);
 }
+
+// What this program was compiled for, read by host/cpu_check.cpp before anything else runs. Plain constants: nothing to execute.
+extern "C" const int ps2run_compiled_for_avx2, ps2run_compiled_for_fma;
+#ifdef __AVX2__
+const int ps2run_compiled_for_avx2 = 1;
+#else
+const int ps2run_compiled_for_avx2 = 0;
+#endif
+#ifdef __FMA__
+const int ps2run_compiled_for_fma = 1;
+#else
+const int ps2run_compiled_for_fma = 0;
+#endif
 
 int main(int argc, char **argv) {
     // first: what can go wrong from here on is reported (crash::install), and this thread keeps stack for the report
@@ -801,6 +822,9 @@ int main(int argc, char **argv) {
     start_card_helper();
 #endif
     ps2::crash::enter_thread(ps2::crash::Thread::Main);
+#ifdef PS2_GS_PCSX2
+    ps2::gs::offer(ps2::gs::pcsx2::backend());  // PS2_GS=pcsx2 takes it
+#endif
 #ifdef _WIN32
     // The runtime uses short SDL/condition-variable waits; request 1 ms timer granularity for Windows pacing.
     timeBeginPeriod(1);
@@ -883,7 +907,7 @@ int main(int argc, char **argv) {
             ps2::g_options.recent_log = [](std::size_t lines) { return g_log.tail(lines); };
             ps2::g_options.first_log = [](std::size_t lines) { return g_log.head(lines); };
             ps2::g_options.on_exit = [] { g_log.stop(); };
-            std::atexit([] { g_log.stop(); });  // the window run that returns from main
+            ps2::os::at_exit([] { g_log.stop(); });  // the window run that returns from main
         }
     }
 #else
@@ -898,14 +922,14 @@ int main(int argc, char **argv) {
     SetConsoleCtrlHandler(on_console_event, TRUE);
 #endif
 #ifdef _WIN32
-    std::atexit([] { timeEndPeriod(1); ps2::flush_memory_card(); });
+    ps2::os::at_exit([] { timeEndPeriod(1); ps2::flush_memory_card(); });
 #else
-    std::atexit([] { ps2::flush_memory_card(); });
+    ps2::os::at_exit([] { ps2::flush_memory_card(); });
 #endif
     std::vector<std::string> args{from_disc ? std::string() : std::string(argv[1])};
     [[maybe_unused]] bool window = false, fullscreen = false;
     std::string load_path, given_game_dir;
-    bool no_record = false;
+    bool no_record = false, patches_given = false;
     ps2::g_options.disc_program = from_disc;
     for (int i = 0; i < argc; ++i) {
         const std::string a = argv[i];
@@ -914,6 +938,14 @@ int main(int argc, char **argv) {
     for (int i = from_disc ? 1 : 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--arg" && i + 1 < argc) args.push_back(argv[++i]);
+        else if (a == "--run-ahead" && i + 1 < argc) {
+            const std::string depth = argv[++i];
+            if (depth != "0" && depth != "1" && depth != "2") {
+                std::fprintf(stderr, "--run-ahead expects 0, 1 or 2 frames\n");
+                return 1;
+            }
+            ps2::g_options.run_ahead = depth[0] - '0';
+        }
         else if (a == "--frames" && i + 1 < argc) ps2::g_options.max_frames = std::strtoull(argv[++i], nullptr, 10);
         else if (a == "--ntsc" || a == "--pal") {
             ps2::g_options.pal = a == "--pal";
@@ -929,6 +961,10 @@ int main(int argc, char **argv) {
         }
         else if (a == "--patches" && i + 1 < argc) {
             if (!ps2::load_patches(argv[++i])) return usage();
+            patches_given = true;
+        }
+        else if (a == "--widescreen-patches" && i + 1 < argc) {
+            if (!ps2::load_widescreen_patches(argv[++i])) return usage();
         }
         else if (a == "--trace-io") ps2::g_options.trace_io = true;
         else if (a == "--trace-threads") ps2::g_options.trace_threads = true;
@@ -970,6 +1006,9 @@ int main(int argc, char **argv) {
         else if (a == "--quick-dir" && i + 1 < argc) ps2::g_options.quick_dir = argv[++i];
         else return usage();
     }
+    // A 16:9 picture that comes with a patch list but with no words of its own to switch is built into the game (Options::widescreen_built).
+    ps2::g_options.widescreen_built = ps2::g_options.widescreen && patches_given && ps2::g_options.wide_patches.empty();
+    if (ps2::g_options.widescreen_built) std::fprintf(stderr, "[wide] the 16:9 picture comes with this game's patches: the widescreen switch is off\n");
 #ifdef PS2_WINDOW
     if (use_self_bundle && !window && ps2::g_options.max_frames == 0) window = true;  // a double-click plays
 #endif
@@ -1047,6 +1086,19 @@ int main(int argc, char **argv) {
             std::fprintf(stderr, "[mc] no memory card in slot 1, so the game cannot save: start it with --memcard %s (the app's card for this game; a new file is made)\n",
                          ps2::os::utf8((game_dir / (ps2::os::utf8(game_dir.filename()) + ".ps2")).lexically_normal()).c_str());
     }
+#ifdef PS2_GS_PCSX2
+    {   // PCSX2's renderer looks up the picture fixes for this game by its serial (a game packed into one file: the disc's program has it)
+        std::string serial = disc_serial(program_location);
+        if (serial.empty()) serial = disc_serial(program);
+        if (serial.empty()) {  // started with another program of the disc (Gran Turismo 4's core.elf): the disc names its boot program
+            std::string boot, why;
+            std::vector<std::uint8_t> elf;
+            const bool open = ps2::disc::is_open() || (!ps2::g_options.disc_path.empty() && ps2::disc::open(ps2::g_options.disc_path));
+            if (open && ps2::disc::read_boot_elf(boot, elf, why)) serial = disc_serial(boot);
+        }
+        ps2::gs::pcsx2::set_game(serial, 0, "");
+    }
+#endif
     // The window says which game runs: PS2_WINDOW_TITLE when a launcher sets it, else the disc's serial.
     if (window && ps2::os::env("PS2_WINDOW_TITLE").empty())
         if (const std::string serial = disc_serial(program_location); !serial.empty()) ps2::os::set_env("PS2_WINDOW_TITLE", serial);
@@ -1065,10 +1117,22 @@ int main(int argc, char **argv) {
             while_window_open(window, [&] { ps2::vu::live::start(cache); });
         }
     }
+    // Hot IOP blocks (e.g. sound drivers) are compiled to native code in the background while the game runs.
+    // On in a window, off in headless runs unless PS2_IOP_LIVE asks: PS2_IOP_LIVE=1 (or a cache folder), PS2_IOP_LIVE=0 turns it off.
+    // Without a compiler on the PC, and until the blocks are compiled, the interpreter runs them.
+    {
+        const std::string setting = ps2::os::env("PS2_IOP_LIVE");
+        if (setting != "0" && setting != "off" && (window || !setting.empty() || use_self_bundle)) {
+            std::string cache = setting == "1" || setting == "on" ? std::string() : setting;
+            if (cache.empty() && use_self_bundle) cache = ps2::disc::ensure_bundle_live_cache("iop-live");
+            if (cache.empty()) cache = ps2::os::utf8(data_dir / "iop-live");
+            while_window_open(window, [&] { ps2::iop::live::start(cache); });
+        }
+    }
     register_generated_code();
     register_generated_vu();
-    // Main processor code the build does not know (code a game copies into a window while it runs) is translated and compiled on the
-    // spot, the game waiting (docs/ee-live.md). On in a window, off in headless runs unless PS2_EE_LIVE asks (a headless run is how
+    // Live EE translation runs new x86-64 blocks while a worker compiles the library.
+    // On in a window, off in headless runs unless PS2_EE_LIVE asks (a headless run is how
     // port.sh explores, and it wants the stop): PS2_EE_LIVE=1 (or a folder for the compiled libraries), PS2_EE_LIVE=0 switches it off.
     // The libraries go next to the game like the vector programs'; entries.txt and overlays\ of the game folder get what was found.
     {
@@ -1134,14 +1198,20 @@ int main(int argc, char **argv) {
     if (window) {
         if (!single_game::claim()) return 6;   // v0.10.14: one game window at a time (single_game above)
         log_machine();
-        return run_window(emulate);
+        return ps2::os::end_of_run(run_window(emulate));
     }
 #endif
     // PS2_THREADS=1: a headless run with the three threads of a window run (emulation, vector units, drawing) so that replays and
     // tests can cover the path a player's window takes (docs/sh2.md).
-    if (ps2::os::env("PS2_THREADS") == "1") {
+    if (!ps2::g_options.run_ahead && ps2::os::env("PS2_THREADS") == "1") {
         log_machine();
         return run_threads_headless(emulate);
     }
-    return emulate();
+    const int result = emulate();
+#ifdef PS2_GS_PCSX2
+    ps2::gs::close_backend();  // PCSX2's renderer lets go of its device before the live translations are stopped
+#endif
+    // Short, headless cache tests need the completed library on disk after gameplay ends.
+    if (ps2::os::env("PS2_EE_LIVE_DRAIN") == "1") ps2::ee::live::drain_misses();
+    return ps2::os::end_of_run(result);
 }

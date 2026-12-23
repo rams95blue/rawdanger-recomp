@@ -1,8 +1,11 @@
 #include "gpu.hpp"
 #include "hwdraw.hpp"
 #include "overlay.hpp"
+#include "override_arena.hpp"
+#include "pcsx2tex.hpp"
 #include "setup.hpp"
 #include "tiles.hpp"
+#include "ps2/card_wait.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
@@ -16,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
@@ -42,8 +46,11 @@
 
 #include "texel_bounds.hpp"
 #include "trusted.hpp"
+#include "xxh3.hpp"
 #include "hwcache.hpp"
 #include "hwstat.hpp"
+#include "mip_span.hpp"
+#include "../lod.hpp"
 
 extern const char kGsShader[];
 extern const char kBlitShader[];
@@ -69,14 +76,13 @@ constexpr std::uint32_t kClutSlots = 2048;
 constexpr std::uint32_t kClutEntries = 512;
 constexpr std::uint32_t kPrimWords = 28;
 static_assert(kPrimWords == tiles::kPrimWords, "the tile lists (tiles.cpp) read the shape records");
-// word 1 of a shape: its kind (0 triangle, 1 sprite, 2 line, 3 point) in the low byte, and kUpscaledSource when its texture is an
-// upscaled picture the GS drew (gs.wgsl reads both)
-constexpr std::uint32_t kKindMask = 0xFFu, kUpscaledSource = 0x100u;
+// word 1 of a shape: its kind (0 triangle, 1 sprite, 2 line, 3 point) in the low byte, kUpscaledSource when its texture is an
+// upscaled picture the GS drew, and kSelfTex when a nearest triangle reads strictly its own framebuffer pixel (gs.wgsl reads all three)
+constexpr std::uint32_t kKindMask = 0xFFu, kUpscaledSource = 0x100u, kSelfTex = 0x200u;
 static_assert(kKindMask == tiles::kKindMask, "the tile lists (tiles.cpp) read the shape records");
 constexpr std::uint32_t kSetupWords = 40;  // 25 fields, then the texture, frame and depth formats as the shader needs them (fmt_words)
 constexpr std::uint32_t kMipWords = 8;     // the mipmap words of a setup, in a table beside the setups (Batch::mips, make_mip)
 constexpr std::uint32_t kDecodedWords = 4u << 20;
-constexpr std::uint32_t kDecodedOverrideWords = 28u << 20;  // allocated in g_decoded only when PS2_TEX_OVERRIDES is enabled
 // rawdanger-recomp: what the device can bind of one storage buffer (D3D12 and many Vulkan drivers: 128 MiB): the override space
 // shrinks to fit, else enabling overrides failed every bind group ("Buffer binding 7 range 167772160 exceeds ... 134217728")
 std::uint64_t g_max_binding = 128ull << 20;
@@ -91,12 +97,16 @@ std::uint32_t max_scale_for(std::uint64_t binding) {
     while (s < 8 && (8ull << 20) * (s + 1) * (s + 1) <= binding) ++s;
     return s;
 }
-std::uint32_t g_override_words = kDecodedOverrideWords;
 constexpr std::uint32_t kDecodePrims = 64;
+
+// The pack bytes one frame may read: the files are the user's own, the budget keeps the GS thread free.
+constexpr std::uint64_t kPackReadBudgetPerFrame = 64u << 20;
+constexpr std::uint64_t kPackDecodeBudgetPerFrame = 4u << 20;   // 4 MiB of decoded pixels per frame (a single larger texture still decodes when the frame budget is unused)
 
 
 Mode g_mode = Mode::off;
 bool g_live = false;  // PS2_GPU_HW=1 (experimental, off by default; see the top of hwdraw.cpp): the plain shapes go through the card path
+bool g_shader_lod_steps = true;
 std::uint64_t g_dispatches[kPipelines] = {}, g_submits = 0;
 std::uint64_t g_mip_setups = 0, g_mip_shapes = 0, g_filter_setups = 0, g_filter_shapes = 0;  // the mipmaps line of stats(): setups and shapes that read levels above 0 / only pick the filter per pixel
 
@@ -223,6 +233,12 @@ struct Overlay {
 std::uint32_t g_field = 0, g_last_width = 0, g_last_height = 0;
 std::uint32_t g_picture_epoch = 0;  // counts what changes the picture without the game drawing: the quick menu's panel, a loaded state, a new swap chain
 bool g_have_previous = false;
+bool g_blend_fields = false;  // the last present's picture is half of an interlaced one with its other field before it (Deinterlace: auto blends the two)
+// the blit's blend word (blit.wgsl) for the quick menu's Deinterlace
+std::uint32_t blend_word() {
+    const int mode = ps2::deinterlace_mode();
+    return mode == 2 ? 2u : mode == 0 && g_blend_fields ? 1u : 0u;
+}
 std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
 std::uint32_t g_sharp_2d = 1;
 bool g_scale_edges = true;  // PS2_SCALE_EDGES=0: upscaled 2D pieces drawn as triangles may read past their texels (EDGE_CLAMP in gs.wgsl)
@@ -265,6 +281,7 @@ void write_lens() {
     wgpuQueueWriteBuffer(g_queue, g_lens_params, 0, g_lens, kLensBytes);
 }
 WGPUBuffer g_vram = nullptr, g_tables = nullptr, g_params = nullptr, g_data = nullptr, g_clut = nullptr, g_scratch = nullptr, g_readback = nullptr, g_decoded = nullptr;
+std::uint64_t g_decoded_words = 0;  // the size of g_decoded in words, set when the buffer is made (kCachedWords is declared later)
 std::uint32_t g_decoded_used = 0;
 bool g_rendered[512] = {};
 bool g_decode = true;
@@ -291,6 +308,14 @@ WGPUComputePipeline g_raster_mip = nullptr;
 WGPUComputePipeline g_raster_strips = nullptr, g_raster_strips_mip = nullptr;
 std::thread *g_raster_mip_thread = nullptr;  // never destroyed: a running thread's destructor at exit would end the program
 std::atomic<bool> g_raster_mip_ready{false};
+// The thread only keeps how long it took and whether it worked; the line is said by the thread that has joined it (say_mip_line), so it never lands
+// in the middle of the text of a test or of the game that the main thread prints.
+std::atomic<double> g_raster_mip_ms{-1.0};
+std::atomic<bool> g_raster_mip_said{true}, g_raster_mip_built{false};
+void say_mip_line() {
+    if (g_raster_mip_ms.load() < 0 || g_raster_mip_said.exchange(true)) return;
+    std::fprintf(stderr, "[gpu] mipmap draw program %s in %.0f ms\n", g_raster_mip_built.load() ? "compiled" : "FAILED (levels are ignored)", g_raster_mip_ms.load());
+}
 std::mutex g_raster_mip_lock;
 
 struct Command {
@@ -311,6 +336,7 @@ WGPUComputePipeline pipeline_of(const Command &c) {
             const auto start = std::chrono::steady_clock::now();
             if (g_raster_mip_thread && g_raster_mip_thread->joinable()) g_raster_mip_thread->join();
             g_raster_mip_ready.store(true, std::memory_order_release);
+            say_mip_line();
             std::fprintf(stderr, "[gpu] waited %.0f ms for the mipmap draw program\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         }
     }
@@ -540,6 +566,82 @@ struct Range {
     }
 };
 
+struct PageMask {
+    std::uint64_t bits[8] = {};
+};
+
+void set_page_run(PageMask &m, std::uint32_t start, std::uint32_t count) {
+    if (!count) return;
+    if (count >= 512u) {
+        for (std::uint64_t &w : m.bits) w = ~0ull;
+        return;
+    }
+    const auto set_span = [&](std::uint32_t lo, std::uint32_t hi) {
+        const std::uint32_t w0 = lo >> 6, w1 = (hi - 1u) >> 6;
+        for (std::uint32_t w = w0; w <= w1; ++w) {
+            const std::uint32_t b0 = w == w0 ? (lo & 63u) : 0u;
+            const std::uint32_t b1 = w == w1 ? ((hi - 1u) & 63u) : 63u;
+            const std::uint64_t mask = (b1 - b0 == 63u) ? ~0ull : (((1ull << (b1 - b0 + 1u)) - 1ull) << b0);
+            m.bits[w] |= mask;
+        }
+    };
+    start &= 511u;
+    if (start + count <= 512u) {
+        set_span(start, start + count);
+    } else {
+        set_span(start, 512u);
+        set_span(0u, start + count - 512u);
+    }
+}
+
+void page_size(std::uint32_t psm, std::uint32_t &pw, std::uint32_t &ph);
+
+void add_pages(PageMask &m, std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y0, int x1, int y1) {
+    if (x0 > x1 || y0 > y1) return;
+    std::uint32_t pw, ph;
+    page_size(psm, pw, ph);
+    const std::uint32_t per_row = std::max<std::uint32_t>(1u, bw * 64u / pw);
+    const std::uint32_t px0 = static_cast<std::uint32_t>(std::max(x0, 0)) / pw;
+    const std::uint32_t px1 = static_cast<std::uint32_t>(std::max(x1, 0)) / pw;
+    const std::uint32_t py0 = static_cast<std::uint32_t>(std::max(y0, 0)) / ph;
+    const std::uint32_t py1 = static_cast<std::uint32_t>(std::max(y1, 0)) / ph;
+    const std::uint32_t base_page = bp / 32u;
+    const std::uint32_t width = (px1 - px0 + 1u) + ((bp & 31u) ? 1u : 0u);
+    if (py0 == py1 && width == 1u) {
+        const std::uint32_t p = (base_page + px0 + py0 * per_row) & 511u;
+        m.bits[p >> 6] |= 1ull << (p & 63u);
+        return;
+    }
+    for (std::uint32_t py = py0; py <= py1; ++py) set_page_run(m, base_page + px0 + py * per_row, width);
+}
+
+PageMask page_mask(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y0, int x1, int y1) {
+    PageMask m;
+    add_pages(m, bp, bw, psm, x0, y0, x1, y1);
+    return m;
+}
+
+bool overlaps_pages(const PageMask &a, const PageMask &b) {
+    std::uint64_t hit = 0;
+    for (int i = 0; i < 8; ++i) hit |= a.bits[i] & b.bits[i];
+    return hit != 0;
+}
+
+Range shared_page_range(const PageMask &a, const PageMask &b) {
+    int lo = 512, hi = -1;
+    for (int i = 0; i < 8; ++i) {
+        const std::uint64_t common = a.bits[i] & b.bits[i];
+        if (!common) continue;
+        const int first = i * 64 + std::countr_zero(common);
+        const int last = i * 64 + (63 - std::countl_zero(common));
+        if (first < lo) lo = first;
+        if (last > hi) hi = last;
+    }
+    Range r;
+    if (lo <= hi) r.add(static_cast<std::uint64_t>(lo) * 8192ull, static_cast<std::uint64_t>(hi + 1) * 8192ull);
+    return r;
+}
+
 using tiles::Words;
 
 // The shape records of the frame, in the order the batches were flushed, followed by the records of the open batch. draw() writes a record here once
@@ -563,6 +665,10 @@ struct Shapes {
         words.capacity = next;
     }
 
+    [[gnu::always_inline]] std::uint32_t *reserve_back(std::size_t count) {
+        if (words.used + count > words.capacity) [[unlikely]] grow(count);
+        return words.words.get() + words.used;
+    }
     [[gnu::always_inline]] void append(const std::uint32_t *from, std::size_t count) {
         if (words.used + count > words.capacity) [[unlikely]] grow(count);
         std::memcpy(words.words.get() + words.used, from, count * 4);
@@ -661,15 +767,20 @@ struct Batch {
     std::vector<std::uint32_t> mips;  // kMipWords per setup, the same index as `setups` (make_mip)
     bool any_mip = false;             // a setup of the batch has mipmap words that are not zero: the table goes to the chip
     std::uint32_t setup_serial = 0;  // the cache serial of the setup that is the last one of `setups`; 0: none (see draw)
+    std::uint8_t setup_mip_mask = 0; // bitmask of mip levels already recorded in g_batch_reads for the current setup
     std::uint64_t key = ~0ull;
     int minx = 1 << 30, miny = 1 << 30, maxx = -1, maxy = -1;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0;
-    bool zte = false, zwrite = false;
+    bool zte = false, zwrite = false, has_self_tex = false, has_self_read = false;
+    bool fb_writes_upper = false;  // true if any shape in the batch can modify bits 24..31 of its frame buffer words
     int route = 0;  // 1 when the card path draws this batch, else the painter
     std::uint32_t texflushes = 0;
     std::uint32_t shape_count = 0;  // shapes in the open batch (avoids a 64-bit modulo by 28 * kStreamStep on every shape)
     int rx0 = 0, ry0 = 0, rx1 = -2, ry1 = -2;
+    int pm_x0 = 0, pm_y0 = 0, pm_x1 = -2, pm_y1 = -2;
     Range fb_range, z_range;
+    PageMask zpages;
+    PageMask fb_box_pages, z_box_pages;  // batch bounding-box pages (batch_page_masks)
 } g_batch;
 
 struct SetupCache {
@@ -681,6 +792,7 @@ struct SetupCache {
     std::uint32_t flags = 0;
     std::uint64_t key = 0;
     Range tex;
+    Range tex_pages;  // full page range covering all texels reachable by REPEAT/CLAMP/REGION_CLAMP
     Range mip_levels[7] = {};  // per-level byte ranges (0 = base, 1..mip_top = mip levels) so disjoint mip levels do not falsely span across fb/z
     int route = 0;  // hw::live_route of this setup: 0 painter, 1 card, 2 either
     int look = -1;  // hw::live_look of this setup
@@ -787,6 +899,19 @@ bool sprite_taps(const std::uint32_t *rec, const std::uint32_t *setup, int minx,
     std::memcpy(f, rec + 4, sizeof f);
     std::memcpy(uv, rec + 15, sizeof uv);
     const double samples = static_cast<double>(g_scale);
+    // Upscaled, a bilinear copy a little smaller than one to one (rt_copy in gs.wgsl) blurs over a whole texel each way: up to one texel further out.
+    bool blurred = false;
+    if (g_scale > 1 && bilinear) {
+        const double q = fst || uv[5] == 0.0f ? 1.0 : uv[5];
+        bool near_both = true, exact_both = true;
+        for (int axis = 0; axis < 2; ++axis) {
+            const double size = static_cast<double>(1u << (axis ? (setup[15] >> 8) : (setup[15] & 0xFFu)));
+            const double du = std::fabs((uv[3 + axis] - uv[axis]) * (fst ? 1.0 / 16.0 : size / q)), dx = std::fabs(f[2 + axis]);
+            near_both = near_both && std::fabs(du - dx) <= dx * 0.051;
+            exact_both = exact_both && du >= dx * 0.9991;
+        }
+        blurred = near_both && !exact_both;
+    }
     for (int axis = 0; axis < 2; ++axis) {
         const double origin = f[axis], d = f[2 + axis], a = uv[axis], b = uv[3 + axis];
         const int from = axis ? miny : minx, to = axis ? maxy : maxx;
@@ -811,6 +936,10 @@ bool sprite_taps(const std::uint32_t *rec, const std::uint32_t *setup, int minx,
         if (bilinear) {
             l = std::min(l, static_cast<int>(std::floor(u0 - 0.5 - m)));
             h = std::max(h, static_cast<int>(std::floor(u1 - 0.5 + m)) + 1);
+        }
+        if (blurred) {
+            --l;
+            ++h;
         }
         lo[axis] = l;
         hi[axis] = h;
@@ -1198,27 +1327,41 @@ float u2f(std::uint32_t u) {
     return f;
 }
 
+// A one-to-one sprite can accumulate the result of earlier draws even without TEXFLUSH.
+// Only the in-word path needs the stricter bound. At the texel edge, 41 * (8 / 41) can round down.
+bool aligned_sprite(const std::uint32_t *rec, bool allow_edge) {
+    for (int axis = 0; axis < 2; ++axis) {
+        const float span = u2f(rec[6 + axis]), uv = u2f(rec[15 + axis]);
+        if (span == 0.0f || u2f(rec[18 + axis]) - uv != 16.0f * span) return false;
+        const float offset = uv - 16.0f * u2f(rec[4 + axis]);
+        if (offset < 0.0f || offset >= 16.0f || (!allow_edge && offset == 0.0f)) return false;
+    }
+    return true;
+}
+
 bool reads_own_word(const std::uint32_t *rec, const std::uint32_t *setup) {
+    if (rec[1] & kSelfTex) return true;
     const std::uint32_t fpsm = setup[3], tpsm = setup[14];
     if ((rec[1] & kKindMask) != 1 || (setup[0] & (16u | 16384u)) != 16u || setup[12] != setup[1] || setup[13] != setup[2]) return false;
-    float f[6], uv[6];
-    std::memcpy(f, rec + 4, sizeof f);
-    std::memcpy(uv, rec + 15, sizeof uv);
-    const float du = (uv[3] - uv[0]) / 16.0f, dv = (uv[4] - uv[1]) / 16.0f;
-    if (f[2] == 0.0f || f[3] == 0.0f || std::fabs(du - f[2]) > 0.0005f * std::fabs(f[2]) || std::fabs(dv - f[3]) > 0.0005f * std::fabs(f[3])) return false;
+    if (!aligned_sprite(rec, false)) return false;
     const int x0 = static_cast<int>(rec[2] & 0xFFFFu), y0 = static_cast<int>(rec[2] >> 16), x1 = static_cast<int>(rec[3] & 0xFFFFu), y1 = static_cast<int>(rec[3] >> 16);
-    const auto texel = [](float a, float b, float origin, float span, int p) {
-        return static_cast<int>(std::floor((a + (b - a) * ((static_cast<float>(p) - origin) / span)) / 16.0f));
-    };
-    for (const int y : {y0, y1})
-        if (texel(uv[1], uv[4], f[1], f[3], y) != y) return false;
-    const int ox = texel(uv[0], uv[3], f[0], f[2], x0) - x0;
-    if (texel(uv[0], uv[3], f[0], f[2], x1) - x1 != ox) return false;
+    const int tw = 1 << (setup[15] & 0xFFu), th = 1 << (setup[15] >> 8);
+    if (x0 < 0 || y0 < 0 || x0 > x1 || y0 > y1 || x1 >= tw || y1 >= th) return false;
+    const std::uint32_t wms = (setup[7] >> 24) & 3u, wmt = (setup[7] >> 26) & 3u;
+    if (wms > 2u || wmt > 2u) return false;
+    if (wms == 2u) {
+        const int minu = static_cast<int>(setup[18] & 0x3FFu), maxu = static_cast<int>(setup[18] >> 16);
+        if (x0 < minu || x1 > maxu) return false;
+    }
+    if (wmt == 2u) {
+        const int minv = static_cast<int>(setup[19] & 0x3FFu), maxv = static_cast<int>(setup[19] >> 16);
+        if (y0 < minv || y1 > maxv) return false;
+    }
     const auto wide = [](std::uint32_t psm) { return psm == PSMCT32 || psm == PSMCT24 || psm == PSMT8H || psm == PSMT4HL || psm == PSMT4HH; };
     // A 16-bit sprite that reads the other half of its word (x ^ 8, a channel shuffle) reads the batch copy like any other: the pixel at x ^ 8
     // may write that half in the same batch (a second sprite over the other 8 pixels), and nothing orders its write after this read. The pair
     // sits in two different tiles, so no barrier could (follows upstream 7812d21).
-    return ox == 0 && (tpsm == fpsm || (wide(fpsm) && wide(tpsm)));
+    return tpsm == fpsm || (wide(fpsm) && wide(tpsm));
 }
 
 // The rectangle of texels (u0..u1, v0..v1, inclusive) that a sprite or triangle can read, with spare texels on each side for the filter
@@ -1226,7 +1369,8 @@ bool reads_own_word(const std::uint32_t *rec, const std::uint32_t *setup) {
 // or upscaled triangles (at g_scale > 1, clamped sub-pixel samples on upright rectangle halves can evaluate slightly outside the triangle's
 // three corners, which on a minified large texture can exceed the fixed 2-texel margin).
 bool read_rect(const std::uint32_t *rec, const std::uint32_t *setup, int &u0, int &v0, int &u1, int &v1) {
-    const int tw = std::max(1 << (setup[15] & 0xFFu), static_cast<int>(setup[18] >> 16) + 1), th = std::max(1 << (setup[15] >> 8), static_cast<int>(setup[19] >> 16) + 1);
+    const int tw = tex_axis_extent((setup[7] >> 24) & 3u, setup[15] & 0xFFu, setup[18]);
+    const int th = tex_axis_extent((setup[7] >> 26) & 3u, setup[15] >> 8, setup[19]);
     u0 = v0 = 0;
     u1 = tw - 1;
     v1 = th - 1;
@@ -1270,6 +1414,17 @@ Range pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y
     Range r;
     r.add(page(x0, y0), page(x1, y1) + 8192);
     return r;
+}
+
+void batch_page_masks() {
+    Batch &b = g_batch;
+    if (b.pm_x0 == b.minx && b.pm_y0 == b.miny && b.pm_x1 == b.maxx && b.pm_y1 == b.maxy) return;
+    b.fb_box_pages = page_mask(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+    b.z_box_pages = page_mask(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+    b.pm_x0 = b.minx;
+    b.pm_y0 = b.miny;
+    b.pm_x1 = b.maxx;
+    b.pm_y1 = b.maxy;
 }
 
 void mark_rendered(const Range &r) {
@@ -1453,8 +1608,8 @@ struct TexMemo {
 };
 std::unordered_map<std::uint64_t, TexMemo> g_tex_memo;
 
-bool texture_id(const std::uint32_t *w, std::uint64_t &ident) {
-    const std::uint64_t key = mix64(mix64(mix64(w[12], w[13]), w[14]), w[15]);
+bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::uint32_t tw, std::uint32_t th, const std::uint32_t *f, std::uint64_t &ident) {
+    const std::uint64_t key = mix64(mix64(mix64(bp, bw), psm), tw | (th << 8));
     auto it = g_tex_memo.find(key);
     if (it != g_tex_memo.end()) {
         const TexMemo &m = it->second;
@@ -1476,8 +1631,6 @@ bool texture_id(const std::uint32_t *w, std::uint64_t &ident) {
     m.seq = g_id.seq;
     std::uint64_t h = key;
     bool drawn = false;
-    const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
-    const std::uint32_t *f = w + 25;  // the texture's format words (fmt_words)
     for_cells(f, 0, 0, (1u << tw) - 1, (1u << th) - 1, [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
         h = mix64(h, block_id(b, drawn));
         const std::uint16_t p = static_cast<std::uint16_t>(b >> 5);
@@ -1491,6 +1644,10 @@ bool texture_id(const std::uint32_t *w, std::uint64_t &ident) {
     g_dec_count.picture_walks += drawn;
     g_dec_count.cells += (1ull << (tw + th)) * 32 / ((1ull << (f[3] & 15u)) << ((f[3] >> 4) & 15u));
     return !drawn;
+}
+
+bool texture_id(const std::uint32_t *w, std::uint64_t &ident) {
+    return texture_id_of(w[12], w[13], w[14], w[15] & 0xFFu, w[15] >> 8, w + 25, ident);
 }
 
 // The decoded textures kept, and the free space of the kept part (a buddy allocator: a free block of 2^k words at an offset that is a multiple of it).
@@ -1557,6 +1714,11 @@ void kept_drop(std::uint32_t i) {
     g_kept_free.push_back(i);
 }
 
+// The name of a pack texture, remembered per texture identity: the hash only changes when the texture's
+// pages or its palette are rewritten, which the identity tracks, so the walk of the video memory runs once.
+struct PackNameMemo { pcsx2tex::Name name; bool has_file = false; std::uint32_t matched_level = 0; };
+std::unordered_map<std::uint64_t, PackNameMemo> g_pack_hash_memo;
+
 void dec_reset() {
     g_kept.clear();
     g_kept_free.clear();
@@ -1564,6 +1726,7 @@ void dec_reset() {
     for (auto &list : g_space) list.clear();
     g_space[kCachedOrder].push_back(0);
     g_tex_memo.clear();
+    g_pack_hash_memo.clear();  // the texture names, keyed by an identity this reset retires
     if (g_id.slot.empty()) g_id.slot.assign(kClutSlots, {});
     everything_fresh();
 }
@@ -1616,12 +1779,14 @@ struct TexIndexEntry {
     std::vector<TexCandidateFile> files;
     std::string active_path;
     std::uint32_t cached_dec = 0xFFFFFFFFu;
+    OverrideBlock *alloc = nullptr;  // the arena block this entry's pixels live in (null when not resident)
     std::uint64_t disk_mtime_sec = 0, disk_size = 0;
     bool tracked = false;
     bool modified = false;
     bool dirty = false;
     int prompt_gen = -1;   // rawdanger-recomp: the key-prompt labels this entry's picture was made with (the game's font only)
-    std::map<std::string, std::uint32_t> kept;   // rawdanger-recomp: the pictures of the other look, already decoded (by path)
+    // The frame from which the file may be decoded again: the upload did not fit the arena, so it waits for the next frame.
+    std::uint64_t fail_frame = 0;  // 0 means no wait
 };
 
 // rawdanger-recomp: PC key prompts in the game's own font. The font (Raw Danger: TEX\1001.TM2) has the PlayStation symbols as
@@ -1885,6 +2050,18 @@ struct WholeUploadInfo {
     std::uint32_t w = 0, h = 0, psm = 0;
 };
 WholeUploadInfo g_dbp_whole_upload[16384] = {};
+// The rectangle last sent to each address, for textures drawn larger than they were sent (padded_tex_name). Only a rectangle: what lies in it is
+// always read from memory, so an old one can never give a wrong name.
+struct UploadShape {
+    std::uint32_t w = 0, h = 0, psm = 0, dbw = 0;
+    bool operator==(const UploadShape &) const = default;
+};
+UploadShape g_dbp_shape[16384] = {};
+std::uint64_t g_tex_uploads = 0;                                                  // uploads seen so far (the version of memory when there are no identities)
+std::unordered_map<std::uint64_t, std::vector<UploadShape>> g_tex_shapes;        // by texture format and size: the rectangles such textures were sent as
+std::unordered_map<std::uint64_t, std::pair<std::uint32_t, std::uint32_t>> g_cover_memo;  // texture layout + rectangle -> the texels it covers
+std::unordered_map<std::uint64_t, std::uint64_t> g_padded_memo;                  // texture identity + rectangle -> name
+std::unordered_set<std::uint64_t> g_shapes_in_index;                             // rectangles the dump folder's index already lists
 struct PendingVramCopy {
     std::uint32_t dbp = 0, dbw = 0, dpsm = 0, dsax = 0, dsay = 0, rrw = 0, done = 0, bpp = 0;
     std::uint32_t offset = 0;
@@ -1896,7 +2073,42 @@ struct PendingVramCopy {
 std::vector<PendingVramCopy> g_pending_vram_copies;
 std::vector<std::uint8_t> g_pending_vram_bytes;
 std::vector<std::uint8_t> g_state_vram_1x;
-std::uint32_t g_override_used = 0;
+pcsx2tex::Pack g_tex_pack;
+struct PackDecoded {
+    std::uint32_t dec = 0;       // the decoded buffer offset of the replacement (with the HD scale in the top bits)
+    OverrideBlock *alloc = nullptr;  // the arena block that holds its pixels
+};
+std::unordered_map<std::string, PackDecoded> g_pack_decoded;  // the pack file (plus region offset when clamped) -> decoded replacement
+std::unordered_set<std::string> g_pack_failed;                  // pack files permanently rejected (decode failure or bad dimensions)
+std::unordered_set<std::string> g_pack_failed_keys;             // the placements permanently rejected (the file can still be used elsewhere)
+bool g_pack_failed_full = false;                                // too many bad files: no more pack files are decoded at all
+bool g_pack_failed_keys_full = false;                           // too many bad placements: no more of them are decoded at all
+std::uint64_t g_pack_read_bytes = 0;                            // the pack bytes read in this frame
+std::uint64_t g_pack_decoded_bytes = 0;                         // the pack pixels decoded in this frame
+
+// A pack file that cannot be decoded is not tried again. The lists are capped: a pack with more bad files than the cap gets no more
+// decodes at all (fail closed), so a hostile pack cannot make the runtime decode the same bad file every frame. The files and the
+// placements have their own caps: one bad file drawn in many places does not use up the room of the other files.
+static void mark_pack_failed(const std::string &key, bool placement) {
+    auto &list = placement ? g_pack_failed_keys : g_pack_failed;
+    if (list.size() < 16384u) {
+        list.insert(key);
+        return;
+    }
+    if (placement) {
+        if (!g_pack_failed_keys_full) {
+            g_pack_failed_keys_full = true;
+            std::fprintf(stderr, "[gpu] texture pack: too many bad placements; no more pack placements are decoded\n");
+        }
+    } else if (!g_pack_failed_full) {
+        g_pack_failed_full = true;
+        std::fprintf(stderr, "[gpu] texture pack: too many files failed to decode; no more pack files are decoded\n");
+    }
+}
+std::uint32_t g_override_capacity = 0;  // the arena's size in words (open_backend: the device's storage buffer limit decides)
+OverrideArena g_override_arena;                                                       // the blocks the arena holds and the ranges they left
+std::uint64_t g_frame_no = 0;                                                       // frames drawn; the eviction follows this order
+bool g_override_full_logged = false;
 bool g_tex_overrides_enabled = false;
 bool g_tex_override_all = false;
 bool g_tex_hot_reload = false;
@@ -1904,255 +2116,10 @@ bool g_tex_dump_enabled = false;
 std::string g_tex_dump_dir;
 std::unordered_set<std::uint64_t> g_dumped_tex_keys;
 std::vector<std::array<std::uint32_t, kClutEntries>> g_dump_clut;
-
-// Canonical Huffman table construction (Huff::build, decode_huff) and RFC 1951 block
-// decoding in inflate_rfc1951 are derived from Mark Adler's puff.c / puff.h
-// (zlib contrib/puff, version 2.3). This is an altered version, rewritten in C++.
-//
-// Copyright (C) 2002-2013 Mark Adler, all rights reserved
-// version 2.3, 21 Jan 2013
-//
-// This software is provided 'as-is', without any express or implied
-// warranty.  In no event will the author be held liable for any damages
-// arising from the use of this software.
-//
-// Permission is granted to anyone to use this software for any purpose,
-// including commercial applications, and to alter it and redistribute it
-// freely, subject to the following restrictions:
-//
-// 1. The origin of this software must not be misrepresented; you must not
-//    claim that you wrote the original software. If you use this software
-//    in a product, an acknowledgment in the product documentation would be
-//    appreciated but is not required.
-// 2. Altered source versions must be plainly marked as such, and must not be
-//    misrepresented as being the original software.
-// 3. This notice may not be removed or altered from any source distribution.
-//
-// Mark Adler    madler@alumni.caltech.edu
-bool inflate_rfc1951(const std::uint8_t *src, std::size_t src_len, std::vector<std::uint8_t> &out) {
-    std::size_t bit_pos = 0;
-    const std::size_t total_bits = src_len * 8;
-    const auto read_bits = [&](int n) -> std::uint32_t {
-        std::uint32_t v = 0;
-        for (int i = 0; i < n; ++i) {
-            if (bit_pos >= total_bits) return 0;
-            v |= static_cast<std::uint32_t>((src[bit_pos >> 3] >> (bit_pos & 7)) & 1u) << i;
-            ++bit_pos;
-        }
-        return v;
-    };
-    struct Huff {
-        std::uint16_t counts[16] = {};
-        std::uint16_t symbols[320] = {};
-        void build(const std::uint8_t *lengths, int n) {
-            std::memset(counts, 0, sizeof counts);
-            for (int i = 0; i < n; ++i)
-                if (lengths[i] < 16) ++counts[lengths[i]];
-            counts[0] = 0;
-            std::uint16_t offs[16] = {};
-            for (int i = 1; i < 15; ++i) offs[i + 1] = offs[i] + counts[i];
-            for (int i = 0; i < n; ++i)
-                if (lengths[i]) symbols[offs[lengths[i]]++] = static_cast<std::uint16_t>(i);
-        }
-    };
-    const auto decode_huff = [&](const Huff &h) -> int {
-        int code = 0, first = 0, index = 0;
-        for (int len = 1; len <= 15; ++len) {
-            code |= static_cast<int>(read_bits(1));
-            int count = h.counts[len];
-            if (code - count < first) return h.symbols[index + (code - first)];
-            index += count;
-            first += count;
-            first <<= 1;
-            code <<= 1;
-        }
-        return -1;
-    };
-    static const int kLenBase[29] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
-    static const int kLenExtra[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
-    static const int kDistBase[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
-    static const int kDistExtra[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
-    static const int kClOrder[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
-
-    while (bit_pos < total_bits) {
-        const std::uint32_t bfinal = read_bits(1);
-        const std::uint32_t btype = read_bits(2);
-        if (btype == 0) {
-            bit_pos = (bit_pos + 7) & ~static_cast<std::size_t>(7);
-            if (bit_pos + 32 > total_bits) return false;
-            const std::size_t byte_pos = bit_pos >> 3;
-            const std::uint16_t len = static_cast<std::uint16_t>(src[byte_pos] | (src[byte_pos + 1] << 8));
-            bit_pos += 32;
-            if ((bit_pos >> 3) + len > src_len) return false;
-            out.insert(out.end(), src + (bit_pos >> 3), src + (bit_pos >> 3) + len);
-            bit_pos += static_cast<std::size_t>(len) * 8;
-        } else if (btype == 1 || btype == 2) {
-            Huff lit_huff, dist_huff;
-            if (btype == 1) {
-                std::uint8_t lit_lens[288], dist_lens[32];
-                for (int i = 0; i < 144; ++i) lit_lens[i] = 8;
-                for (int i = 144; i < 256; ++i) lit_lens[i] = 9;
-                for (int i = 256; i < 280; ++i) lit_lens[i] = 7;
-                for (int i = 280; i < 288; ++i) lit_lens[i] = 8;
-                for (int i = 0; i < 32; ++i) dist_lens[i] = 5;
-                lit_huff.build(lit_lens, 288);
-                dist_huff.build(dist_lens, 32);
-            } else {
-                const int hlit = static_cast<int>(read_bits(5)) + 257;
-                const int hdist = static_cast<int>(read_bits(5)) + 1;
-                const int hclen = static_cast<int>(read_bits(4)) + 4;
-                std::uint8_t cl_lens[19] = {};
-                for (int i = 0; i < hclen; ++i) cl_lens[kClOrder[i]] = static_cast<std::uint8_t>(read_bits(3));
-                Huff cl_huff;
-                cl_huff.build(cl_lens, 19);
-                std::uint8_t lens[320] = {};
-                int idx = 0;
-                while (idx < hlit + hdist) {
-                    const int sym = decode_huff(cl_huff);
-                    if (sym < 0) return false;
-                    if (sym < 16) {
-                        lens[idx++] = static_cast<std::uint8_t>(sym);
-                    } else if (sym == 16) {
-                        if (idx == 0) return false;
-                        const int rep = static_cast<int>(read_bits(2)) + 3;
-                        const std::uint8_t prev = lens[idx - 1];
-                        for (int r = 0; r < rep && idx < hlit + hdist; ++r) lens[idx++] = prev;
-                    } else if (sym == 17) {
-                        const int rep = static_cast<int>(read_bits(3)) + 3;
-                        for (int r = 0; r < rep && idx < hlit + hdist; ++r) lens[idx++] = 0;
-                    } else {
-                        const int rep = static_cast<int>(read_bits(7)) + 11;
-                        for (int r = 0; r < rep && idx < hlit + hdist; ++r) lens[idx++] = 0;
-                    }
-                }
-                lit_huff.build(lens, hlit);
-                dist_huff.build(lens + hlit, hdist);
-            }
-            for (;;) {
-                const int sym = decode_huff(lit_huff);
-                if (sym < 0) return false;
-                if (sym < 256) {
-                    out.push_back(static_cast<std::uint8_t>(sym));
-                } else if (sym == 256) {
-                    break;
-                } else {
-                    const int li = sym - 257;
-                    if (li >= 29) return false;
-                    const int length = kLenBase[li] + static_cast<int>(read_bits(kLenExtra[li]));
-                    const int di = decode_huff(dist_huff);
-                    if (di < 0 || di >= 30) return false;
-                    const std::size_t dist = static_cast<std::size_t>(kDistBase[di] + read_bits(kDistExtra[di]));
-                    if (dist == 0 || dist > out.size()) return false;
-                    for (int k = 0; k < length; ++k) out.push_back(out[out.size() - dist]);
-                }
-            }
-        } else {
-            return false;
-        }
-        if (bfinal) break;
-    }
-    return true;
-}
+inline bool track_ids() { return g_dec_on || !g_tex_pack.empty(); }
 
 bool decode_png_rgba_ps2(const std::string &path, std::uint32_t &out_w, std::uint32_t &out_h, std::vector<std::uint32_t> &out_words) {
-    std::ifstream f(os::path(path), std::ios::binary | std::ios::ate);
-    if (!f) return false;
-    const auto sz = f.tellg();
-    if (sz < 33 || sz > 64 * 1024 * 1024) return false;
-    std::vector<std::uint8_t> data(static_cast<std::size_t>(sz));
-    f.seekg(0);
-    if (!f.read(reinterpret_cast<char *>(data.data()), sz)) return false;
-    static const std::uint8_t kSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
-    if (std::memcmp(data.data(), kSig, 8) != 0) return false;
-
-    const auto be32 = [](const std::uint8_t *p) -> std::uint32_t {
-        return (static_cast<std::uint32_t>(p[0]) << 24) | (static_cast<std::uint32_t>(p[1]) << 16) |
-               (static_cast<std::uint32_t>(p[2]) << 8) | static_cast<std::uint32_t>(p[3]);
-    };
-    std::uint32_t w = 0, h = 0;
-    std::uint8_t bit_depth = 0, color_type = 0, interlace = 0;
-    std::vector<std::uint8_t> idat, plte, trns;
-    std::size_t pos = 8;
-    while (pos + 12 <= data.size()) {
-        const std::uint32_t clen = be32(data.data() + pos);
-        const char *ctype = reinterpret_cast<const char *>(data.data() + pos + 4);
-        const std::uint8_t *cdata = data.data() + pos + 8;
-        if (pos + 12 + clen > data.size()) break;
-        if (std::memcmp(ctype, "IHDR", 4) == 0 && clen >= 13) {
-            w = be32(cdata);
-            h = be32(cdata + 4);
-            bit_depth = cdata[8];
-            color_type = cdata[9];
-            interlace = cdata[12];
-        } else if (std::memcmp(ctype, "PLTE", 4) == 0) {
-            plte.assign(cdata, cdata + clen);
-        } else if (std::memcmp(ctype, "tRNS", 4) == 0) {
-            trns.assign(cdata, cdata + clen);
-        } else if (std::memcmp(ctype, "IDAT", 4) == 0) {
-            idat.insert(idat.end(), cdata, cdata + clen);
-        } else if (std::memcmp(ctype, "IEND", 4) == 0) {
-            break;
-        }
-        pos += 12 + clen;
-    }
-    if (!w || !h || bit_depth != 8 || interlace != 0 || idat.size() < 6) return false;
-    const std::size_t bpp = (color_type == 6) ? 4 : (color_type == 2) ? 3 : (color_type == 4) ? 2 : (color_type == 0 || color_type == 3) ? 1 : 0;
-    if (!bpp) return false;
-    const std::size_t z_start = (idat[0] & 0x0Fu) == 8 && (idat[1] & 0x20u) ? 6 : 2;
-    if (idat.size() <= z_start + 4) return false;
-    std::vector<std::uint8_t> raw;
-    const std::size_t stride = static_cast<std::size_t>(w) * bpp;
-    raw.reserve(static_cast<std::size_t>(h) * (1 + stride));
-    if (!inflate_rfc1951(idat.data() + z_start, idat.size() - z_start - 4, raw)) return false;
-    if (raw.size() < static_cast<std::size_t>(h) * (1 + stride)) return false;
-
-    std::vector<std::uint8_t> recon(static_cast<std::size_t>(h) * stride, 0);
-    for (std::uint32_t y = 0; y < h; ++y) {
-        const std::uint8_t ftype = raw[static_cast<std::size_t>(y) * (1 + stride)];
-        const std::uint8_t *src_row = raw.data() + static_cast<std::size_t>(y) * (1 + stride) + 1;
-        std::uint8_t *dst_row = recon.data() + static_cast<std::size_t>(y) * stride;
-        const std::uint8_t *up_row = y > 0 ? (dst_row - stride) : nullptr;
-        for (std::size_t i = 0; i < stride; ++i) {
-            const int a = i >= bpp ? dst_row[i - bpp] : 0;
-            const int b = up_row ? up_row[i] : 0;
-            const int c = (up_row && i >= bpp) ? up_row[i - bpp] : 0;
-            int pred = 0;
-            if (ftype == 1) pred = a;
-            else if (ftype == 2) pred = b;
-            else if (ftype == 3) pred = (a + b) >> 1;
-            else if (ftype == 4) {
-                const int p = a + b - c;
-                const int pa = std::abs(p - a), pb = std::abs(p - b), pc = std::abs(p - c);
-                pred = (pa <= pb && pa <= pc) ? a : (pb <= pc) ? b : c;
-            }
-            dst_row[i] = static_cast<std::uint8_t>((src_row[i] + pred) & 0xFF);
-        }
-    }
-    out_w = w;
-    out_h = h;
-    out_words.resize(static_cast<std::size_t>(w) * h);
-    for (std::size_t i = 0; i < static_cast<std::size_t>(w) * h; ++i) {
-        std::uint8_t r = 0, g = 0, b = 0, a = 255;
-        if (color_type == 6) {
-            r = recon[i * 4]; g = recon[i * 4 + 1]; b = recon[i * 4 + 2]; a = recon[i * 4 + 3];
-        } else if (color_type == 2) {
-            r = recon[i * 3]; g = recon[i * 3 + 1]; b = recon[i * 3 + 2];
-        } else if (color_type == 3) {
-            const std::size_t idx = recon[i];
-            if (idx * 3 + 2 < plte.size()) {
-                r = plte[idx * 3]; g = plte[idx * 3 + 1]; b = plte[idx * 3 + 2];
-            }
-            if (idx < trns.size()) a = trns[idx];
-        } else if (color_type == 4) {
-            r = g = b = recon[i * 2]; a = recon[i * 2 + 1];
-        } else {
-            r = g = b = recon[i];
-        }
-        const std::uint32_t ps2_a = (static_cast<std::uint32_t>(a) * 128u + 127u) / 255u;
-        out_words[i] = static_cast<std::uint32_t>(r) | (static_cast<std::uint32_t>(g) << 8) |
-                       (static_cast<std::uint32_t>(b) << 16) | (ps2_a << 24);
-    }
-    return true;
+    return pcsx2tex::decode_png_rgba(path, g_override_capacity, true, out_w, out_h, out_words);
 }
 
 bool write_png_rgba(const std::string &path, std::uint32_t w, std::uint32_t h, const std::uint8_t *rgba) {
@@ -2562,12 +2529,13 @@ void apply_tex_requests() {
             for (auto it = g_streamed.begin(); it != g_streamed.end();) it = it->second.ready ? g_streamed.erase(it) : std::next(it);
         }
         load_tex_packs();
-        g_override_used = 0;
+        g_override_arena.reset();   // (v0.10.31: upstream's arena of replaced pictures: every one is decoded again)
+        g_pack_decoded.clear();
         g_tracked_tex_keys.erase(std::remove_if(g_tracked_tex_keys.begin(), g_tracked_tex_keys.end(), [](std::uint64_t k) { return !g_tex_index.count(k); }),
                                  g_tracked_tex_keys.end());
         for (auto &kv : g_tex_index) {
             TexIndexEntry &e = kv.second;
-            e.cached_dec = 0xFFFFFFFFu, e.kept.clear(), e.modified = false, e.dirty = true;
+            e.cached_dec = 0xFFFFFFFFu, e.alloc = nullptr, e.fail_frame = 0, e.modified = false, e.dirty = true;
             e.active_path = e.files.front().png_path;
             if (e.tracked) check_tex_entry_stat(e);
         }
@@ -2587,6 +2555,37 @@ void poll_tex_overrides_frame() {
     }
 }
 
+void clear_tex_shapes() {
+    std::fill(std::begin(g_dbp_shape), std::end(g_dbp_shape), UploadShape{});
+    g_padded_memo.clear();
+}
+
+std::uint64_t tex_layout_id(std::uint32_t tpsm, std::uint32_t tw, std::uint32_t th, std::uint32_t tbw) {
+    return tpsm | (tw << 8) | (th << 16) | (static_cast<std::uint64_t>(tbw) << 24);
+}
+
+std::uint64_t shape_id(std::uint64_t layout, const UploadShape &s) {
+    return mix64(mix64(layout, s.w | (static_cast<std::uint64_t>(s.h) << 32)), s.psm | (static_cast<std::uint64_t>(s.dbw) << 32));
+}
+
+void learn_tex_shape(std::uint64_t layout, const UploadShape &s) {
+    std::vector<UploadShape> &known = g_tex_shapes[layout];
+    if (known.size() < 8 && std::find(known.begin(), known.end(), s) == known.end()) known.push_back(s);
+}
+
+// A comment line of the index that names a rectangle textures were sent as (written by dump_drawn_texture). It lets the name be found
+// again when the upload itself was not seen: after a save state was loaded.
+bool read_tex_shape_line(const std::string &line, bool own_dump) {
+    unsigned tpsm = 0, tw = 0, th = 0, tbw = 0;
+    UploadShape s;
+    if (std::sscanf(line.c_str(), "# sent-as\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u", &tpsm, &tw, &th, &tbw, &s.w, &s.h, &s.psm, &s.dbw) != 8) return false;
+    if (tpsm > 0x3Fu || tw > 10 || th > 10 || tbw > 63 || !s.w || !s.h || s.w > 1024 || s.h > 1024 || s.psm > 0x3Fu || s.dbw > 63) return false;
+    const std::uint64_t layout = tex_layout_id(tpsm, tw, th, tbw);
+    learn_tex_shape(layout, s);
+    if (own_dump) g_shapes_in_index.insert(shape_id(layout, s));
+    return true;
+}
+
 std::size_t load_tex_index_file(const std::filesystem::path &tsv_path, bool pack = false) {
     std::ifstream f(tsv_path);
     if (!f) return 0;
@@ -2594,7 +2593,10 @@ std::size_t load_tex_index_file(const std::filesystem::path &tsv_path, bool pack
     std::string line;
     std::size_t count = 0;
     while (std::getline(f, line)) {
-        if (line.empty() || line[0] == '#') continue;
+        if (line.empty() || line[0] == '#') {
+            read_tex_shape_line(line, false);
+            continue;
+        }
         unsigned long long key = 0, mtime_ns = 0, fsize = 0;
         unsigned int w = 0, h = 0;
         char rel_buf[1024] = {};
@@ -2641,24 +2643,84 @@ void load_tex_packs() {
 }
 
 
+static bool g_pack_debug = false;
+static unsigned g_pack_debug_names = 8;  // PS2_PACK_DEBUG=<n>: how many missing names are printed
+static unsigned g_pack_lookups = 0, g_pack_hits = 0, g_pack_misses = 0;
+static unsigned g_pack_evictions = 0;  // the replacements the arena pushed out to make room for others
+// The pack files whose upload did not fit this frame: they wait for the next one instead of being decoded again for every draw.
+static std::unordered_map<std::string, std::uint64_t> g_pack_wait_frame;
+
 void init_tex_overrides() {
     parse_prompt_env();
     parse_prompt_pictures();
     g_tex_index.clear();
     g_ident_tex_key.clear();
+    g_pack_hash_memo.clear();
     std::memset(g_tex_size_in_index, 0, sizeof g_tex_size_in_index);
     std::memset(g_dbp_tex_key, 0, sizeof g_dbp_tex_key);
     std::memset(g_dbp_whole_upload, 0, sizeof g_dbp_whole_upload);
+    clear_tex_shapes();
+    g_tex_shapes.clear();
+    g_cover_memo.clear();
+    g_shapes_in_index.clear();
     g_pending_vram_copies.clear();
     g_pending_vram_bytes.clear();
     g_tracked_tex_keys.clear();
-    g_override_used = 0;
+    g_override_arena.reset();
+    g_override_full_logged = false;
     g_tex_overrides_enabled = false;
     g_tex_override_all = os::env("PS2_TEX_OVERRIDE_ALL") == "1";
     g_tex_hot_reload = os::env("PS2_TEX_HOT_RELOAD") == "1";
     g_tex_dump_enabled = false;
     g_tex_dump_dir.clear();
     g_dumped_tex_keys.clear();
+    g_tex_pack = pcsx2tex::Pack();
+    ps2::set_tex_pack_loaded(false);
+    g_pack_decoded.clear();
+    g_pack_failed.clear();
+    g_pack_lookups = 0;
+    g_pack_hits = 0;
+    g_pack_misses = 0;
+    g_pack_evictions = 0;
+    g_pack_failed_keys.clear();
+    g_pack_failed_full = false;
+    g_pack_failed_keys_full = false;
+    g_pack_read_bytes = 0;
+    g_pack_decoded_bytes = 0;
+    g_pack_wait_frame.clear();
+
+    const std::string dbg_opt = os::env("PS2_PACK_DEBUG");
+    g_pack_debug = !dbg_opt.empty() && dbg_opt != "0";
+    g_pack_debug_names = static_cast<unsigned>(std::clamp(std::atoi(dbg_opt.c_str()), 8, 100000));
+    const std::string pack_opt = os::env("PS2_TEX_PACK");
+    if (!pack_opt.empty() && pack_opt != "0") {
+        if (hw::enabled()) {
+            // the card path never samples replacements: skip scanning/loading the pack
+            std::fprintf(stderr, "[gpu] texture pack: inactive on the PS2_GPU_HW=1 card path (unset PS2_GPU_HW to use pack replacements)\n");
+        } else {
+            std::error_code pack_ec;
+            bool reported_error = false;
+            std::size_t skipped = 0;
+            if (!std::filesystem::is_directory(os::path(pack_opt), pack_ec))
+                std::fprintf(stderr, "[gpu] texture pack folder cannot be read: %s\n", pcsx2tex::pack_log_name(pack_opt).c_str());
+            else if (g_tex_pack.load(pack_opt, &reported_error, &skipped, g_pack_debug)) {
+                ps2::set_tex_pack_loaded(true);
+                g_state_vram_1x.assign(kMemorySize, 0);
+                g_dump_clut.assign(kClutSlots, {});
+                if (skipped > 0)
+                    std::fprintf(stderr, "[gpu] texture pack loaded: %zu replacements (%zu skipped%s) from %s\n", g_tex_pack.size(), skipped,
+                                 g_pack_debug ? "" : "; set PS2_PACK_DEBUG=1 for details", pcsx2tex::pack_log_name(pack_opt).c_str());
+                else
+                    std::fprintf(stderr, "[gpu] texture pack loaded: %zu replacements from %s\n", g_tex_pack.size(), pcsx2tex::pack_log_name(pack_opt).c_str());
+            } else if (!reported_error) {
+                if (skipped > 0)
+                    std::fprintf(stderr, "[gpu] texture pack has no usable replacements: %s (%zu skipped%s)\n", pcsx2tex::pack_log_name(pack_opt).c_str(), skipped,
+                                 g_pack_debug ? "" : "; set PS2_PACK_DEBUG=1 for details");
+                else
+                    std::fprintf(stderr, "[gpu] texture pack has no usable replacements: %s\n", pcsx2tex::pack_log_name(pack_opt).c_str());
+            }
+        }
+    }
 
     const std::string dump_opt = os::env("PS2_TEX_DUMP");
     if (!dump_opt.empty() && dump_opt != "0") {
@@ -2674,7 +2736,10 @@ void init_tex_overrides() {
             std::ifstream tf(dump_tsv);
             std::string line;
             while (std::getline(tf, line)) {
-                if (line.empty() || line[0] == '#') continue;
+                if (line.empty() || line[0] == '#') {
+                    read_tex_shape_line(line, true);
+                    continue;
+                }
                 unsigned long long k = 0;
                 if (std::sscanf(line.c_str(), "%llx", &k) == 1 && k != 0) g_dumped_tex_keys.insert(static_cast<std::uint64_t>(k));
             }
@@ -2748,9 +2813,10 @@ void init_tex_overrides() {
     if (g_tex_dump_enabled) g_tex_overrides_enabled = true;
 }
 
-std::uint64_t recover_state_vram_tex_key(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
+// The bytes of a texture as an upload in its own format would send them, read from memory; null when that cannot be done. Valid until the next call.
+const std::vector<std::uint8_t> *read_state_texels(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
     flush_pending_vram_copies();
-    if (g_state_vram_1x.size() < kMemorySize || g_swizzle.empty() || base_w > 1024 || base_h > 1024) return 1ull;
+    if (g_state_vram_1x.size() < kMemorySize || g_swizzle.empty() || base_w > 1024 || base_h > 1024) return nullptr;
     const std::uint32_t psm = w[14];
     const std::uint32_t *f = w + 25;
     const std::uint32_t pws = f[3] & 15u, phs = (f[3] >> 4) & 15u, nbit = (f[3] >> 10) & 1u;
@@ -2853,9 +2919,15 @@ std::uint64_t recover_state_vram_tex_key(const std::uint32_t *w, std::uint32_t b
             }
         }
     } else {
-        return 1ull;
+        return nullptr;
     }
-    const std::uint64_t key = content_key(unswiz.data(), unswiz.size());
+    return &unswiz;
+}
+
+std::uint64_t recover_state_vram_tex_key(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
+    const std::vector<std::uint8_t> *texels = read_state_texels(w, base_w, base_h);
+    if (!texels) return 1ull;
+    const std::uint64_t key = content_key(texels->data(), texels->size());
     return key ? key : 1ull;
 }
 
@@ -3135,10 +3207,111 @@ std::uint64_t clut_tex_key(const std::uint32_t *w, std::uint64_t base_key) {
     return (combined && combined != 1ull) ? combined : base_key;
 }
 
-void dump_drawn_texture(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
+// ---- Names of textures drawn larger than they were sent
+// A texture's size is a power of two, so a 96x96 texture is drawn as 128x128 and what lies in the padding belongs to its neighbours. Named by the
+// whole region (recover_state_vram_tex_key) such a texture gets a new name whenever a neighbour changes. So when the rectangle sent to the texture's
+// address covers more than half of it each way, and the draw reads only texels the rectangle covers (plan_decodes asks setup_reads_inside), the name
+// is made of the rectangle's own bytes, in the order they were sent (all of them: content_key looks at about 500 bytes only):
+//     mix64(XXH3_64(bytes), texture format | TW << 8 | TH << 16 | rectangle width << 24 | rectangle format << 40)
+// and then the palette, as for every name (clut_tex_key). Textures the rectangle fills completely keep the name they always had.
+void note_upload_shape(const Image &im, std::uint32_t pixels) {
+    ++g_tex_uploads;
+    if (im.done + pixels < im.total || im.dsax != 0 || !im.rrw) return;
+    UploadShape &s = g_dbp_shape[im.dbp & 0x3FFFu];
+    const std::uint32_t h = im.total / im.rrw;
+    if (im.dsay == 0) s = {im.rrw, h, im.dpsm, im.dbw};
+    else if (s.w == im.rrw && s.h == im.dsay && s.psm == im.dpsm && s.dbw == im.dbw) s.h += h;  // sent in strips, one below the other
+}
+
+// The texels (0, 0) to (first - 1, second - 1) of the texture that lie in the rectangle, {0, 0} when they are not more than half of it each way (a
+// piece of a larger sheet) or all of it.
+std::pair<std::uint32_t, std::uint32_t> covered_texels(const std::uint32_t *w, const UploadShape &s) {
+    constexpr std::pair<std::uint32_t, std::uint32_t> none{0u, 0u};
+    const auto whole_word = [](std::uint32_t psm) { return psm == PSMCT32 || psm == PSMCT16 || psm == PSMCT16S || psm == PSMT8 || psm == PSMT4; };
+    const std::uint32_t tpsm = w[14], tw = w[15] & 0xFFu, th = w[15] >> 8;
+    if (!s.w || !s.h || s.w > 1024 || s.h > 1024 || tw > 10 || th > 10 || g_swizzle.empty()) return none;
+    if (s.psm != tpsm && !(whole_word(s.psm) && whole_word(tpsm))) return none;  // formats that share their words with another texture
+    if (s.psm == PSMT4 && (s.w & 1u)) return none;
+    const std::uint64_t id = shape_id(tex_layout_id(tpsm, tw, th, w[13]), s);
+    if (const auto it = g_cover_memo.find(id); it != g_cover_memo.end()) return it->second;
+    if (g_cover_memo.size() >= 4096) g_cover_memo.clear();
+    static std::vector<std::uint32_t> sent;  // the bits of graphics memory the rectangle writes, for a base address of 0 (addresses are linear in it)
+    sent.assign(kMemorySize / 4, 0);
+    std::uint32_t f[5], shift = 0, mask = 0;
+    fmt_words(s.psm, 0, s.dbw, f);
+    for (std::uint32_t y = 0; y < s.h; ++y)
+        for (std::uint32_t x = 0; x < s.w; ++x) {
+            const std::uint32_t at = loc_at_1x(f, x, y, shift, mask);
+            sent[at] |= mask << shift;
+        }
+    fmt_words(tpsm, 0, w[13], f);
+    const auto covered = [&](std::uint32_t x, std::uint32_t y) {
+        const std::uint32_t at = loc_at_1x(f, x, y, shift, mask);
+        return (sent[at] & (mask << shift)) == mask << shift;
+    };
+    const std::uint32_t full_w = 1u << tw, full_h = 1u << th;
+    std::uint32_t cw = 0, ch = 0;
+    while (cw < full_w && covered(cw, 0)) ++cw;
+    for (; cw && ch < full_h; ++ch) {
+        std::uint32_t x = 0;
+        while (x < cw && covered(x, ch)) ++x;
+        if (x < cw) break;
+    }
+    const bool padded = cw * 2 > full_w && ch * 2 > full_h && (cw < full_w || ch < full_h);
+    return g_cover_memo[id] = padded ? std::pair{cw, ch} : none;
+}
+
+struct PaddedName {
+    std::uint64_t key = 0;               // 0: the texture has no such name
+    std::uint32_t cover_w = 0, cover_h = 0;  // the texels the name speaks for
+    UploadShape shape;
+};
+
+PaddedName padded_tex_name(const std::uint32_t *w) {
+    PaddedName out;
+    if (g_state_vram_1x.size() < kMemorySize || w[15] >> 8 > 10 || (w[15] & 0xFFu) > 10) return out;
+    const std::uint64_t layout = tex_layout_id(w[14], w[15] & 0xFFu, w[15] >> 8, w[13]);
+    const UploadShape &sent = g_dbp_shape[w[12] & 0x3FFFu];
+    const auto learned = g_tex_shapes.find(layout);
+    auto cover = covered_texels(w, sent);
+    if (!cover.first && learned == g_tex_shapes.end()) return out;
+    std::uint64_t ident = 0;
+    if (!g_dec_on) ident = mix64(mix64(g_tex_uploads, w[12]), layout);
+    else if (!texture_id(w, ident)) return out;  // a picture the GS drew
+    const auto name_as = [&](const UploadShape &s) -> std::uint64_t {
+        const std::uint64_t id = shape_id(ident, s);
+        if (const auto it = g_padded_memo.find(id); it != g_padded_memo.end()) return it->second;
+        std::uint32_t r[kSetupWords] = {};  // the rectangle, read back as if it were a texture
+        r[14] = s.psm;
+        fmt_words(s.psm, w[12], s.dbw, r + 25);
+        std::uint64_t key = 0;
+        if (const std::vector<std::uint8_t> *sent_bytes = read_state_texels(r, s.w, s.h))
+            key = mix64(xxh3::hash(sent_bytes->data(), sent_bytes->size()),
+                        (layout & 0xFFFFFFu) | (static_cast<std::uint64_t>(s.w) << 24) | (static_cast<std::uint64_t>(s.psm) << 40));
+        if (key == 1ull) key = 0;
+        if (g_padded_memo.size() >= 16384) g_padded_memo.clear();
+        return g_padded_memo[id] = key;
+    };
+    if (cover.first) {
+        out = {name_as(sent), cover.first, cover.second, sent};
+        if (out.key) learn_tex_shape(layout, sent);
+        return out;
+    }
+    // The upload was not seen (a loaded save state) or was no such rectangle: a rectangle that gives a name we have is the right one.
+    const auto have = [](std::uint64_t k) { return g_tex_index.count(k) != 0 || g_dumped_tex_keys.count(k) != 0; };
+    for (const UploadShape &s : learned->second) {
+        cover = covered_texels(w, s);
+        if (!cover.first) continue;
+        const std::uint64_t key = name_as(s);
+        if (key && (have(clut_tex_key(w, key)) || have(key))) return {key, cover.first, cover.second, s};
+    }
+    return out;
+}
+
+void dump_drawn_texture(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h, const PaddedName &padded) {
     if (!g_tex_dump_enabled || g_state_vram_1x.size() < kMemorySize || g_swizzle.empty() || base_w > 1024 || base_h > 1024) return;
     if (rendered(pages(w[12], w[13], w[14], 0, 0, static_cast<int>(base_w) - 1, static_cast<int>(base_h) - 1))) return;
-    const std::uint64_t base_key = lookup_drawn_tex_key(w, base_w, base_h);
+    const std::uint64_t base_key = padded.key ? padded.key : lookup_drawn_tex_key(w, base_w, base_h);
     const std::uint64_t key = clut_tex_key(w, base_key);
     if (!key || key == 1ull) return;
     if (!g_dumped_tex_keys.insert(key).second) return;
@@ -3186,6 +3359,9 @@ void dump_drawn_texture(const std::uint32_t *w, std::uint32_t base_w, std::uint3
     const bool need_header = !std::filesystem::exists(tsv_path, ec);
     if (std::FILE *f = os::open(os::utf8(tsv_path).c_str(), "ab")) {
         if (need_header) std::fprintf(f, "# key_hex\twidth\theight\tmtime_ns\tsize_bytes\trel_path\n");
+        const UploadShape &s = padded.shape;
+        if (padded.key && g_shapes_in_index.insert(shape_id(tex_layout_id(w[14], w[15] & 0xFFu, w[15] >> 8, w[13]), s)).second)
+            std::fprintf(f, "# sent-as\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\n", w[14], w[15] & 0xFFu, w[15] >> 8, w[13], s.w, s.h, s.psm, s.dbw);
         std::fprintf(f, "%016llx\t%u\t%u\t%llu\t%llu\t%s\n", static_cast<unsigned long long>(key), base_w, base_h,
                      static_cast<unsigned long long>(mtime_ns), static_cast<unsigned long long>(fsize), fname);
         std::fclose(f);
@@ -3203,43 +3379,486 @@ void dump_drawn_texture(const std::uint32_t *w, std::uint32_t base_w, std::uint3
     }
 }
 
+namespace post { void drain(); }
+std::uint32_t mip_top_of(const std::uint32_t *mip);
+
+bool upload_override_words(const std::vector<std::uint32_t> &words, std::uint32_t &out_offset, OverrideBlock *&out_alloc,
+                            const std::string &pack_key = {}, std::uint64_t tex_key = 0) {
+    const auto word_count = static_cast<std::uint32_t>(words.size());
+    out_alloc = nullptr;
+    if (!word_count || word_count > g_override_capacity) return false;
+    std::uint32_t rel = 0;
+    bool reused = false;
+    std::vector<OverrideBlock> evicted;
+    const bool got = g_override_arena.reserve(word_count, g_frame_no, pack_key, tex_key, out_alloc, rel, reused, evicted);
+    for (const OverrideBlock &a : evicted) {  // the replacements that left must not point at their block any more
+        if (!a.pack_key.empty()) ++g_pack_evictions;  // only the pack replacements belong to the pack's own count
+        if (!a.pack_key.empty()) {
+            g_pack_decoded.erase(a.pack_key);
+        } else if (a.tex_key) {
+            auto it = g_tex_index.find(a.tex_key);
+            if (it != g_tex_index.end()) {
+                it->second.cached_dec = 0xFFFFFFFFu;
+                it->second.alloc = nullptr;
+                it->second.dirty = true;
+            }
+        }
+    }
+    if (!got) {
+        if (!g_override_full_logged) {
+            g_override_full_logged = true;
+            std::fprintf(stderr, "[gpu] texture override arena full (%u MiB); the replacements drawn this frame stay resident, the rest wait\n",
+                         static_cast<unsigned>(g_override_capacity >> 18));
+        }
+        return false;
+    }
+    if (g_override_arena.used() < g_override_capacity) g_override_full_logged = false;  // the arena has room again: a later full arena is news
+    if (reused) wait_idle(false);  // a pending draw may still read the pixels the block takes
+    post::drain();
+    out_offset = kCachedWords + kDecodedWords + rel;
+    wgpuQueueWriteBuffer(g_queue, g_decoded, static_cast<std::uint64_t>(out_offset) * 4, words.data(),
+                          static_cast<std::uint64_t>(word_count) * 4);
+    return true;
+}
+
 // Called during plan_decodes: never calls stat(); reads only in-memory flags updated at upload time and every 120 frames at frame end.
+// The replacement PCSX2 would use for the texture a draw samples: the pack names its files after the texture, the
+// way PCSX2 does, so the name is the hash of the texture's data and of its palette.
+std::uint32_t resolve_pack_override(const std::uint32_t *w, const std::uint32_t *mip, std::uint32_t base_w, std::uint32_t base_h) {
+    static unsigned dbg_guard = 0, dbg_rendered = 0, dbg_tw = 0, dbg_hash0 = 0;
+    if (g_tex_pack.empty() || g_state_vram_1x.size() < kMemorySize || g_swizzle.empty()) {
+        if (g_pack_debug && dbg_guard < 4) {
+            ++dbg_guard;
+            std::fprintf(stderr, "[gpu] pack skip: guard (mirror %zu words, swizzle %zu)\n", g_state_vram_1x.size() / 4, g_swizzle.size());
+        }
+        return 0xFFFFFFFFu;
+    }
+    pcsx2tex::Setup base_setup;
+    base_setup.psm = w[14];
+    base_setup.tw = w[15] & 0xFFu;
+    base_setup.th = w[15] >> 8;
+    base_setup.ta0 = w[20] & 0xFFu;
+    base_setup.ta1 = w[20] >> 8;
+    base_setup.aem = (w[0] & 32768u) != 0;  // TEXA's AEM bit, the flag the setup already carries
+    if (base_setup.tw > 10 || base_setup.th > 10) {
+        if (g_pack_debug && dbg_tw < 4) {
+            ++dbg_tw;
+            std::fprintf(stderr, "[gpu] pack skip: texture too big (%ux%u)\n", 1u << base_setup.tw, 1u << base_setup.th);
+        }
+        return 0xFFFFFFFFu;
+    }
+    const std::uint32_t tex_w = 1u << base_setup.tw, tex_h = 1u << base_setup.th;
+    const pcsx2tex::Clamp clamp{
+        (w[7] >> 24) & 3u,
+        (w[7] >> 26) & 3u,
+        w[18] & 0x3FFu,
+        w[18] >> 16,
+        w[19] & 0x3FFu,
+        w[19] >> 16,
+    };
+    const pcsx2tex::Setup setup = pcsx2tex::setup_for_mip_base(base_setup, clamp, 0u);
+    const std::uint32_t mip_mxl = (mip && mip[0]) ? std::min<std::uint32_t>((mip[0] >> 1) & 7u, 6u) : 0u;
+    const std::uint32_t mip_mmin = (mip && mip[0]) ? ((mip[0] >> 5) & 7u) : 0u;
+    const bool has_mip_chain = mip && mip[0] && mip_mxl > 0u && mip_mmin >= 2u && mip_mmin <= 5u;
+    const bool fixed_lod = mip && (((mip[0] & 1u) != 0u) || ((w[0] & 16u) != 0u));  // LCM=1 or FST=1 uses constant K LOD
+    const std::int32_t k_fixed = mip ? (static_cast<std::int32_t>(((mip[0] >> 16) & 0xFFFu) << 20) >> 20) : 0;
+    const bool mip_active = has_mip_chain && !(fixed_lod && k_fixed <= 0);
+    std::uint32_t level_count = has_mip_chain ? mip_mxl + 1u : 1u;
+    const std::uint32_t region_w = setup.region_maxx - setup.region_minx;
+    const std::uint32_t region_h = setup.region_maxy - setup.region_miny;
+    const int rx0 = static_cast<int>(setup.region_maxx > setup.region_minx ? setup.region_minx : 0u);
+    const int ry0 = static_cast<int>(setup.region_maxy > setup.region_miny ? setup.region_miny : 0u);
+    const int rx1 = static_cast<int>(setup.region_maxx > setup.region_minx ? setup.region_maxx : base_w) - 1;
+    const int ry1 = static_cast<int>(setup.region_maxy > setup.region_miny ? setup.region_maxy : base_h) - 1;
+    if (rx1 >= rx0 && ry1 >= ry0 && rendered(pages(w[12], w[13], w[14], rx0, ry0, rx1, ry1))) {
+        if (g_pack_debug && dbg_rendered < 4) {
+            ++dbg_rendered;
+            std::fprintf(stderr, "[gpu] pack skip: page rendered (tbp=%u tbw=%u psm=%u %ux%u)\n", w[12], w[13], w[14], base_w, base_h);
+        }
+        return 0xFFFFFFFFu;
+    }
+    if (has_mip_chain) {
+        for (std::uint32_t n = 1; n < level_count; ++n) {
+            const std::uint32_t lbp = mip[n] & 0x3FFFu, lbw = (mip[n] >> 14) & 0x3Fu;
+            const pcsx2tex::Setup ls = pcsx2tex::setup_for_mip_base(base_setup, clamp, n);
+            const std::uint32_t lbw_px = 1u << ls.tw, lbh_px = 1u << ls.th;
+            const int lrx0 = static_cast<int>(ls.region_maxx > ls.region_minx ? ls.region_minx : 0u);
+            const int lry0 = static_cast<int>(ls.region_maxy > ls.region_miny ? ls.region_miny : 0u);
+            const int lrx1 = static_cast<int>(ls.region_maxx > ls.region_minx ? ls.region_maxx : lbw_px) - 1;
+            const int lry1 = static_cast<int>(ls.region_maxy > ls.region_miny ? ls.region_maxy : lbh_px) - 1;
+            if (lrx1 >= lrx0 && lry1 >= lry0 && rendered(pages(lbp, lbw, setup.psm, lrx0, lry0, lrx1, lry1))) {
+                if (g_pack_debug && dbg_rendered < 4) {
+                    ++dbg_rendered;
+                    std::fprintf(stderr, "[gpu] pack skip: mip %u page rendered (tbp=%u tbw=%u psm=%u)\n", n, lbp, lbw, setup.psm);
+                }
+                if (mip_active) return 0xFFFFFFFFu;
+                // Fixed-LOD K <= 0 samples base level 0 only; drop only the Full-chain fallback when a mip page is rendered.
+                level_count = 1u;
+                break;
+            }
+        }
+    }
+
+    pcsx2tex::Name name;
+    const std::string *file = nullptr;
+    std::uint64_t tid = 0;
+    bool tid_ok = texture_id(w, tid) && tid != 0;
+    const std::uint64_t pal = palette_id(w);
+    std::uint32_t matched_level = 0;
+    std::uint64_t memo_key = 0;
+    if (tid_ok) {
+        memo_key = mix64(tid, pal);
+        memo_key = mix64(memo_key, (static_cast<std::uint64_t>(w[14]) << 32) | w[15]);
+        memo_key = mix64(memo_key, (static_cast<std::uint64_t>(w[16]) << 32) | w[17]);
+        memo_key = mix64(memo_key, (static_cast<std::uint64_t>(w[20]) << 32) | (w[0] & (32768u | 16u)));
+        memo_key = mix64(memo_key, (static_cast<std::uint64_t>(w[7] & (0xFu << 24)) << 32) | setup.region_maxx);
+        memo_key = mix64(memo_key, (static_cast<std::uint64_t>(w[18]) << 32) | w[19]);
+        memo_key = mix64(memo_key, (static_cast<std::uint64_t>(setup.region_minx) << 32) |
+                                   (static_cast<std::uint64_t>(setup.region_miny) << 16) | setup.region_maxy);
+        memo_key = mix64(memo_key, level_count);
+        if (level_count > 1u) {
+            for (std::uint32_t n = 0; n < level_count; ++n) memo_key = mix64(memo_key, mip[n]);
+            for (std::uint32_t n = 1; n < level_count; ++n) {
+                const std::uint32_t lbp = mip[n] & 0x3FFFu, lbw = (mip[n] >> 14) & 0x3Fu;
+                std::uint32_t lf[5] = {};
+                fmt_words(setup.psm, lbp, lbw, lf);
+                const std::uint32_t ltw = setup.tw > n ? setup.tw - n : 0u;
+                const std::uint32_t lth = setup.th > n ? setup.th - n : 0u;
+                std::uint64_t mip_tid = 0;
+                if (!texture_id_of(lbp, lbw, setup.psm, ltw, lth, lf, mip_tid) || !mip_tid) {
+                    tid_ok = false;
+                    break;
+                }
+                memo_key = mix64(memo_key, mip_tid);
+            }
+        }
+        if (tid_ok) {
+            const auto memo = g_pack_hash_memo.find(memo_key);
+            if (memo != g_pack_hash_memo.end()) {
+                ++g_pack_lookups;
+                if (!memo->second.has_file) {
+                    ++g_pack_misses;
+                    return 0xFFFFFFFFu;
+                }
+                name = memo->second.name;
+                matched_level = memo->second.matched_level;
+                file = g_tex_pack.find(name);
+                if (file) ++g_pack_hits;
+            }
+        }
+    }
+
+    if (!file) {
+        flush_pending_vram_copies();
+        pcsx2tex::Memory memory;
+        memory.bytes = g_state_vram_1x.data();
+        memory.swizzle = g_swizzle.data();
+        const std::uint32_t *fmt = w + 25;
+        memory.base = fmt[0];
+        memory.row_pages = fmt[1];
+        memory.table = fmt[2];
+        memory.page_w = 1u << (fmt[3] & 0xFu);
+        memory.page_h = 1u << ((fmt[3] >> 4) & 0xFu);
+        memory.swizzle_words = static_cast<std::uint32_t>(g_swizzle.size());
+
+        name.bits = pcsx2tex::name_bits(setup);
+        name.region_w = region_w;
+        name.region_h = region_h;
+        const bool palette = setup.psm == PSMT8 || setup.psm == PSMT4 || setup.psm == PSMT8H ||
+                             setup.psm == PSMT4HL || setup.psm == PSMT4HH;
+        if (palette) {
+            const std::uint32_t entries =
+                (setup.psm == PSMT4 || setup.psm == PSMT4HL || setup.psm == PSMT4HH) ? 16u : 256u;
+            if (g_dump_clut.size() < kClutSlots) return 0xFFFFFFFFu;
+            const std::uint32_t *clut = g_dump_clut[w[22] % kClutSlots].data() + (entries == 16u ? (w[17] & 15u) * 16u : 0u);
+            std::uint32_t words[256];
+            const std::uint32_t cpsm = w[16];
+            for (std::uint32_t i = 0; i < entries; ++i) {
+                const std::uint32_t c = clut[i];
+                if (cpsm == PSMCT16 || cpsm == PSMCT16S) {
+                    const std::uint32_t alpha = (c & 0x8000u) ? setup.ta1 : ((!setup.aem || (c & 0x7FFFu)) ? setup.ta0 : 0u);
+                    words[i] = (alpha << 24) | ((c & 0x7C00u) << 9) | ((c & 0x03E0u) << 6) | ((c & 0x001Fu) << 3);
+                } else {
+                    words[i] = c;
+                }
+            }
+            name.clut_hash = pcsx2tex::hash_clut(words, entries);
+        }
+        pcsx2tex::Memory memories[7];
+        memories[0] = memory;
+        if (level_count > 1u) {
+            for (std::uint32_t n = 1; n < level_count; ++n) {
+                std::uint32_t lf[5] = {};
+                fmt_words(setup.psm, mip[n] & 0x3FFFu, (mip[n] >> 14) & 0x3Fu, lf);
+                memories[n].bytes = g_state_vram_1x.data();
+                memories[n].swizzle = g_swizzle.data();
+                memories[n].base = lf[0];
+                memories[n].row_pages = lf[1];
+                memories[n].table = lf[2];
+                memories[n].page_w = 1u << (lf[3] & 0xFu);
+                memories[n].page_h = 1u << ((lf[3] >> 4) & 0xFu);
+                memories[n].swizzle_words = static_cast<std::uint32_t>(g_swizzle.size());
+            }
+        }
+        file = pcsx2tex::lookup_mip_pack(g_tex_pack, memories, level_count,
+                                         base_setup, clamp, name.clut_hash, palette, fixed_lod, k_fixed,
+                                         name, matched_level);
+        if (!name.tex0_hash) {
+            if (g_pack_debug && dbg_hash0 < 4) {
+                ++dbg_hash0;
+                std::fprintf(stderr, "[gpu] pack skip: hash 0 (psm=%u tw=%u th=%u tbp=%u tbw=%u)\n", setup.psm, setup.tw, setup.th, w[12], w[13]);
+            }
+            return 0xFFFFFFFFu;
+        }
+        ++g_pack_lookups;
+        if (file) {
+            ++g_pack_hits;
+        } else {
+            ++g_pack_misses;
+            static unsigned shown = 0;
+            if (g_pack_debug && shown < g_pack_debug_names) {
+                ++shown;
+                std::fprintf(stderr, "[gpu] pack miss: %s psm=%u tw=%u th=%u\n",
+                             pcsx2tex::filename(name, palette).c_str(),
+                             static_cast<unsigned>(setup.psm), static_cast<unsigned>(setup.tw), static_cast<unsigned>(setup.th));
+            }
+        }
+        if (tid_ok) {
+            // Safe: the rendered() guards above return early, so rendered-page hashes never enter the memo.
+            if (g_pack_hash_memo.size() >= 16384u) g_pack_hash_memo.clear();
+            g_pack_hash_memo[memo_key] = {name, file != nullptr, matched_level};
+        }
+        if (!file) return 0xFFFFFFFFu;
+    }
+
+    // PCSX2 TextureName keys clamped regions by (region_w, region_h) without offset; our decode_key
+    // includes offset, region, base size, and matched_level so distinct placements into the arena never alias.
+    const std::string *decode_key_ptr = file;
+    std::string custom_decode_key;
+    if (region_w || region_h || matched_level != 0u) {
+        custom_decode_key = *file + "@" + std::to_string(setup.region_minx) + "," + std::to_string(setup.region_miny) +
+                            ":" + std::to_string(region_w) + "x" + std::to_string(region_h) +
+                            "/" + std::to_string(tex_w) + "x" + std::to_string(tex_h);
+        if (matched_level != 0u) custom_decode_key += "#" + std::to_string(matched_level);
+        decode_key_ptr = &custom_decode_key;
+    }
+    if (g_pack_failed.find(*file) != g_pack_failed.end() ||
+        (decode_key_ptr != file && g_pack_failed_keys.find(*decode_key_ptr) != g_pack_failed_keys.end())) {
+        return 0xFFFFFFFFu;
+    }
+    const auto cached = g_pack_decoded.find(*decode_key_ptr);
+    if (cached != g_pack_decoded.end()) {
+        cached->second.alloc->last_frame = g_frame_no;
+        return cached->second.dec;
+    }
+
+    std::uint32_t pack_w = 0, pack_h = 0;
+    std::vector<std::uint32_t> words;
+    std::string decode_err;
+    if (g_pack_failed_full && decode_key_ptr == file) return 0xFFFFFFFFu;       // too many bad files: no more of them are decoded
+    if (g_pack_failed_keys_full && decode_key_ptr != file) return 0xFFFFFFFFu;  // too many bad placements: no more of them are decoded
+    const auto wait = g_pack_wait_frame.find(*decode_key_ptr);
+    if (wait != g_pack_wait_frame.end() && wait->second > g_frame_no) return 0xFFFFFFFFu;  // the arena was full: this file waits for the next frame
+    // The work of one frame is bounded: the files that do not fit the budget wait for the next frame. The charge is the work the decode
+    // does (the pixels it produces), not the size of the file: a small PNG can expand to a whole arena. The decode is cut short at the
+    // budget, so one frame never decodes more pixels than the budget allows.
+    std::uint64_t file_bytes = kPackReadBudgetPerFrame;  // a file whose size cannot be read is charged the read budget
+    std::error_code ec;
+    const auto fsz = std::filesystem::file_size(os::path(*file), ec);
+    if (!ec) file_bytes = fsz;
+    const std::uint64_t arena_bytes = static_cast<std::uint64_t>(g_override_capacity) * 4u;
+    const std::uint64_t decode_budget = std::min(kPackDecodeBudgetPerFrame, arena_bytes);
+    if (file_bytes > kPackReadBudgetPerFrame) {
+        // the file is bigger than a frame may read: it can never be decoded, so it is skipped for good
+        std::fprintf(stderr, "[gpu] texture pack: %s is too big to read (%llu bytes, the budget is %llu)\n",
+                     pcsx2tex::pack_log_name(*file).c_str(), static_cast<unsigned long long>(file_bytes),
+                     static_cast<unsigned long long>(kPackReadBudgetPerFrame));
+        mark_pack_failed(*file, false);
+        return 0xFFFFFFFFu;
+    }
+    if (g_pack_read_bytes + file_bytes > kPackReadBudgetPerFrame || g_pack_decoded_bytes >= decode_budget) {
+        g_pack_wait_frame[*decode_key_ptr] = g_frame_no + 1;  // too much work this frame: the file waits for the next one
+        return 0xFFFFFFFFu;
+    }
+    // When nothing has been decoded yet this frame, allow up to the full arena so a single texture > 4 MiB can still decode.
+    const std::uint32_t max_words = g_pack_decoded_bytes == 0
+        ? g_override_capacity
+        : static_cast<std::uint32_t>(std::min<std::uint64_t>((decode_budget - g_pack_decoded_bytes) / 4u, g_override_capacity));
+    const bool is_png = file->size() >= 4 &&
+                        std::tolower(static_cast<unsigned char>((*file)[file->size() - 4])) == '.' &&
+                        std::tolower(static_cast<unsigned char>((*file)[file->size() - 3])) == 'p' &&
+                        std::tolower(static_cast<unsigned char>((*file)[file->size() - 2])) == 'n' &&
+                        std::tolower(static_cast<unsigned char>((*file)[file->size() - 1])) == 'g';
+    const bool ok = is_png
+        ? pcsx2tex::decode_png_rgba(*file, max_words, false, pack_w, pack_h, words, &decode_err)
+        : pcsx2tex::decode_dds_rgba(*file, max_words, pack_w, pack_h, words, &decode_err);
+    g_pack_read_bytes += file_bytes;  // the file was read
+    if (!ok) {
+        if (max_words < g_override_capacity && decode_err == "exceeds decoded buffer budget") {
+            // the frame's budget cut the decode short: the file waits for the next frame (it may be a good file)
+            g_pack_wait_frame[*decode_key_ptr] = g_frame_no + 1;
+            return 0xFFFFFFFFu;
+        }
+        std::fprintf(stderr, "[gpu] texture pack: cannot decode %s (%s)\n", pcsx2tex::pack_log_name(*file).c_str(),
+                     decode_err.empty() ? "invalid image or over budget" : decode_err.c_str());
+        mark_pack_failed(*file, false);
+        return 0xFFFFFFFFu;
+    }
+    pcsx2tex::cap_pack_alpha(words);
+    const std::uint64_t source_bytes = static_cast<std::uint64_t>(words.size()) * 4u;
+    const std::uint32_t target_w = region_w ? region_w : tex_w;
+    const std::uint32_t target_h = region_h ? region_h : tex_h;
+    const std::uint32_t matched_tw = setup.tw > matched_level ? setup.tw - matched_level : 0u;
+    const std::uint32_t matched_th = setup.th > matched_level ? setup.th - matched_level : 0u;
+    const std::uint32_t expected_w = name.region_w ? name.region_w : (1u << matched_tw);
+    const std::uint32_t expected_h = name.region_h ? name.region_h : (1u << matched_th);
+    const bool pack_dim_ok =
+        (pack_w == expected_w && pack_h == expected_h) ||
+        (pack_w == expected_w * 2u && pack_h == expected_h * 2u) ||
+        (pack_w == expected_w * 4u && pack_h == expected_h * 4u) ||
+        (pack_w == expected_w * 8u && pack_h == expected_h * 8u);
+    if (!pack_dim_ok) {
+        std::fprintf(stderr, "[gpu] texture pack: %s is %ux%u, expected %ux%u\n", pcsx2tex::pack_log_name(*file).c_str(), pack_w, pack_h, expected_w, expected_h);
+        mark_pack_failed(*decode_key_ptr, decode_key_ptr != file);
+        return 0xFFFFFFFFu;
+    }
+    std::uint32_t hd_shift = 0;
+    const auto is_pow2_scale = [](std::uint32_t s, std::uint32_t &shift) -> bool {
+        if (s == 1u) { shift = 0u; return true; }
+        if (s == 2u) { shift = 1u; return true; }
+        if (s == 4u) { shift = 2u; return true; }
+        if (s == 8u) { shift = 3u; return true; }
+        return false;
+    };
+    std::uint32_t scale_w = 0, scale_h = 0;
+    if (pack_w >= target_w && pack_h >= target_h &&
+        (pack_w % target_w == 0u) && (pack_h % target_h == 0u) &&
+        (scale_w = pack_w / target_w) == (scale_h = pack_h / target_h) &&
+        is_pow2_scale(scale_w, hd_shift)) {
+        // Direct fit at 1x..8x relative to base level 0.
+    } else if (matched_level > 0u) {
+        if (static_cast<std::uint64_t>(target_w) * target_h > g_override_capacity) {
+            std::fprintf(stderr, "[gpu] texture pack: %s needs %ux%u decoded words (over budget)\n", pcsx2tex::pack_log_name(*file).c_str(), target_w, target_h);
+            mark_pack_failed(*decode_key_ptr, decode_key_ptr != file);
+            return 0xFFFFFFFFu;
+        }
+        std::vector<std::uint32_t> resampled(static_cast<std::size_t>(target_w) * target_h);
+        for (std::uint32_t y = 0; y < target_h; ++y) {
+            const std::uint32_t sy = static_cast<std::uint32_t>((static_cast<std::uint64_t>(y) * pack_h) / target_h);
+            const std::uint32_t *src_row = words.data() + static_cast<std::size_t>(sy) * pack_w;
+            std::uint32_t *dst_row = resampled.data() + static_cast<std::size_t>(y) * target_w;
+            for (std::uint32_t x = 0; x < target_w; ++x) {
+                const std::uint32_t sx = static_cast<std::uint32_t>((static_cast<std::uint64_t>(x) * pack_w) / target_w);
+                dst_row[x] = src_row[sx];
+            }
+        }
+        words.swap(resampled);
+        pack_w = target_w;
+        pack_h = target_h;
+        hd_shift = 0u;
+    } else {
+        std::fprintf(stderr, "[gpu] texture pack: %s is %ux%u, incompatible with %ux%u base\n", pcsx2tex::pack_log_name(*file).c_str(), pack_w, pack_h, target_w, target_h);
+        mark_pack_failed(*decode_key_ptr, decode_key_ptr != file);
+        return 0xFFFFFFFFu;
+    }
+    const std::uint64_t final_words = (region_w || region_h)
+        ? static_cast<std::uint64_t>(tex_w << hd_shift) * (tex_h << hd_shift)
+        : static_cast<std::uint64_t>(words.size());
+    if (final_words > g_override_capacity) {
+        std::fprintf(stderr, "[gpu] texture pack: %s needs %llu decoded words (over budget)\n",
+                     pcsx2tex::pack_log_name(*file).c_str(), static_cast<unsigned long long>(final_words));
+        mark_pack_failed(*decode_key_ptr, decode_key_ptr != file);
+        return 0xFFFFFFFFu;
+    }
+    // Charge the largest intermediate/final image, so tiny region sources cannot bypass the frame budget by expanding hugely.
+    const std::uint64_t charge_bytes = std::max(source_bytes, final_words * 4u);
+    if (g_pack_decoded_bytes != 0 && charge_bytes > decode_budget - std::min(decode_budget, g_pack_decoded_bytes)) {
+        g_pack_wait_frame[*decode_key_ptr] = g_frame_no + 1;
+        return 0xFFFFFFFFu;
+    }
+    if (region_w || region_h) {
+        if (setup.region_minx + target_w > tex_w || setup.region_miny + target_h > tex_h) {
+            std::fprintf(stderr, "[gpu] texture pack: region %ux%u at (%u,%u) exceeds %ux%u for %s\n",
+                         target_w, target_h, setup.region_minx, setup.region_miny, tex_w, tex_h, pcsx2tex::pack_log_name(*file).c_str());
+            mark_pack_failed(*decode_key_ptr, decode_key_ptr != file);
+            return 0xFFFFFFFFu;
+        }
+        const std::uint32_t full_w = tex_w << hd_shift, full_h = tex_h << hd_shift;
+        if (static_cast<std::uint64_t>(full_w) * full_h > g_override_capacity) {
+            std::fprintf(stderr, "[gpu] texture pack: %s needs %ux%u decoded words (over budget)\n", pcsx2tex::pack_log_name(*file).c_str(), full_w, full_h);
+            mark_pack_failed(*decode_key_ptr, decode_key_ptr != file);
+            return 0xFFFFFFFFu;
+        }
+        std::vector<std::uint32_t> full_words(static_cast<std::size_t>(full_w) * full_h, 0);
+        const std::uint32_t ox = setup.region_minx << hd_shift;
+        const std::uint32_t oy = setup.region_miny << hd_shift;
+        for (std::uint32_t y = 0; y < pack_h; ++y) {
+            std::memcpy(&full_words[static_cast<std::size_t>(oy + y) * full_w + ox],
+                        &words[static_cast<std::size_t>(y) * pack_w],
+                        static_cast<std::size_t>(pack_w) * sizeof(std::uint32_t));
+        }
+        words.swap(full_words);
+    }
+
+    g_pack_decoded_bytes += charge_bytes;
+    std::uint32_t dec_offset = 0;
+    OverrideBlock *alloc = nullptr;
+    if (!upload_override_words(words, dec_offset, alloc, *decode_key_ptr)) {
+        g_pack_wait_frame[*decode_key_ptr] = g_frame_no + 1;  // the arena was full: the file waits for the next frame
+        return 0xFFFFFFFFu;
+    }
+    g_pack_wait_frame.erase(*decode_key_ptr);
+    const std::uint32_t dec = dec_offset | (hd_shift << 28);
+    g_pack_decoded[*decode_key_ptr] = PackDecoded{dec, alloc};
+    if (g_pack_debug) std::fprintf(stderr, "[gpu] texture pack: %s -> %ux%u\n", pcsx2tex::pack_log_name(*file).c_str(), pack_w, pack_h);
+    return dec;
+}
+
 // rawdanger-recomp v0.10.30 (issue #7): one override the host watches (the Options sheet with the PC rows' words): how many times a
 // drawing got its picture. The host draws those words as text when the screen is up and the picture is never used.
 std::atomic<std::uint64_t> g_watched_key{0};
 std::atomic<std::uint32_t> g_watched_uses{0};
 std::uint64_t g_resolved_key = 0;   // (the entry the last resolve found: render thread only)
-std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h);
-std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
+std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h, const PaddedName &padded);
+std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h, const PaddedName &padded) {
     g_resolved_key = 0;
-    const std::uint32_t dec = resolve_tex_override_found(w, base_w, base_h);
+    const std::uint32_t dec = resolve_tex_override_found(w, base_w, base_h, padded);
     if (dec != 0xFFFFFFFFu && g_resolved_key && g_resolved_key == g_watched_key.load(std::memory_order_relaxed))
         g_watched_uses.fetch_add(1, std::memory_order_relaxed);
     return dec;
 }
-std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
+std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h, const PaddedName &padded) {
     if (!g_tex_overrides_enabled) return 0xFFFFFFFFu;
     const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
     if (tw > 10 || th > 10 || !g_tex_size_in_index[tw][th]) return 0xFFFFFFFFu;
     if (rendered(pages(w[12], w[13], w[14], 0, 0, static_cast<int>(base_w) - 1, static_cast<int>(base_h) - 1))) return 0xFFFFFFFFu;
-    const std::uint64_t base_key = lookup_drawn_tex_key(w, base_w, base_h);
-    if (!base_key || base_key == 1ull) return 0xFFFFFFFFu;
-    const std::uint64_t pal_key = clut_tex_key(w, base_key);
-    auto it = g_tex_index.find(pal_key);
-    if (it == g_tex_index.end() && pal_key != base_key) it = g_tex_index.find(base_key);
-    if (it == g_tex_index.end()) return 0xFFFFFFFFu;
+    auto it = g_tex_index.end();
+    std::uint64_t found_by = 0;   // rawdanger-recomp: the name it was found under (the key prompts are kept by the region's name)
+    const auto usable = [&](std::uint64_t base_key) {
+        if (!base_key || base_key == 1ull) return false;
+        const std::uint64_t pal_key = clut_tex_key(w, base_key);
+        it = g_tex_index.find(pal_key);
+        if (it == g_tex_index.end() && pal_key != base_key) it = g_tex_index.find(base_key);
+        if (it == g_tex_index.end()) return false;
+        TexIndexEntry &e = it->second;
+        if (!e.tracked) {
+            e.tracked = true;
+            g_tracked_tex_keys.push_back(it->first);
+            check_tex_entry_stat(e);
+        }
+        found_by = base_key;
+        return e.modified && base_w == e.orig_w && base_h == e.orig_h;
+    };
+    // The name of the texture's own bytes goes first (dumps are written under it); then the name of the whole region, which folders made before have.
+    const std::uint64_t region_key = lookup_drawn_tex_key(w, base_w, base_h);
+    if (!usable(padded.key) && !usable(region_key)) return 0xFFFFFFFFu;
     g_resolved_key = it->first;
     TexIndexEntry &e = it->second;
-    if (!e.tracked) {
-        e.tracked = true;
-        g_tracked_tex_keys.push_back(it->first);
-        check_tex_entry_stat(e);
-    }
-    if (!e.modified || base_w != e.orig_w || base_h != e.orig_h) return 0xFFFFFFFFu;
     // rawdanger-recomp: the pictures under jp/ (the Japanese release's, tools/rd_jp_overrides.py) only while that look is on;
-    // switched at once: the next drawing uses the game's own picture again, or the kept Japanese one
+    // switched at once: the next drawing uses the game's own picture again until the other one is decoded (v0.10.31: upstream's
+    // arena holds the pictures now: the other look's is decoded again on a switch, not kept)
     // a texture with several pictures (the Options sheet: one with the PC rows' words for each look) takes the first of the
-    // look in force; none of that look: the game's own picture
+    // look in force; none of that look: the game's own picture. A pack's picture only while the packs are on.
     {
         const auto is_jp = [](const std::string &path) {
             for (const char *dir : {"/jp/", "\\jp/", "\\jp\\", "/jp\\"})
@@ -3257,19 +3876,28 @@ std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t b
                 if (!is_jp(cf.png_path) && (packs_on || !cf.pack)) { want = &cf.png_path; break; }
         if (!want) return 0xFFFFFFFFu;
         if (e.active_path != *want) {
-            if (e.cached_dec != 0xFFFFFFFFu && !e.dirty) e.kept[e.active_path] = e.cached_dec;
             e.active_path = *want;
-            const auto kept = e.kept.find(*want);
-            e.cached_dec = kept != e.kept.end() ? kept->second : 0xFFFFFFFFu;
-            e.dirty = kept == e.kept.end();
+            e.cached_dec = 0xFFFFFFFFu;
+            e.fail_frame = 0;
+            e.dirty = true;
+            g_override_arena.release(e.alloc);
+            e.alloc = nullptr;
         }
     }
-    const std::uint64_t key = base_key;   // rawdanger-recomp: the key prompts are kept by (upstream added a key per palette for overrides)
-    const bool prompts = key == g_prompt_key && g_prompt_cells_set;
-    const auto ring_list = g_prompt_pictures.find(key);
+    const std::uint64_t key = region_key && found_by == region_key ? region_key : found_by;   // rawdanger-recomp: the key prompts' key
+    const bool prompts = (key == g_prompt_key || region_key == g_prompt_key) && g_prompt_cells_set;
+    auto ring_list = g_prompt_pictures.find(key);
+    if (ring_list == g_prompt_pictures.end()) ring_list = g_prompt_pictures.find(region_key);
     const bool rings = ring_list != g_prompt_pictures.end();
     if ((prompts || rings) && e.prompt_gen != g_prompt_gen.load()) e.dirty = true;   // the player changed a key: the picture is made again
-    if (!e.dirty && e.cached_dec != 0xFFFFFFFFu) return e.cached_dec;
+    if (!e.dirty && e.cached_dec != 0xFFFFFFFFu) {
+        if (e.alloc) e.alloc->last_frame = g_frame_no;
+        return e.cached_dec;
+    }
+    if (e.fail_frame && g_frame_no < e.fail_frame) {  // the arena was full: the file waits before retrying
+        if (e.alloc) e.alloc->last_frame = g_frame_no;
+        return e.cached_dec;
+    }
 
     std::uint32_t png_w = 0, png_h = 0;
     std::vector<std::uint32_t> words;
@@ -3303,18 +3931,42 @@ std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t b
         return 0xFFFFFFFFu;
     }
 
-    const auto word_count = static_cast<std::uint32_t>(words.size());
-    if (g_override_used + word_count > g_override_words) {
-        g_override_used = 0;
-        // rawdanger-recomp: the pictures kept for the other look (jp/) were in the same space: they are gone too (else a switch of
-        // the look would show what was loaded over them since: the garbled cut-out sprites after switching the textures)
-        for (auto &kv : g_tex_index) kv.second.cached_dec = 0xFFFFFFFFu, kv.second.kept.clear();
-        if (word_count > g_override_words) return 0xFFFFFFFFu;
+    if (words.size() > g_override_capacity) {
+        std::fprintf(stderr, "[gpu] live override: %s needs %zu words, the decoded buffer holds %u\n",
+                     e.active_path.c_str(), words.size(), static_cast<unsigned>(g_override_capacity));
+        e.dirty = false;
+        return 0xFFFFFFFFu;
     }
-    const std::uint32_t dec_offset = kCachedWords + kDecodedWords + g_override_used;
-    g_override_used += word_count;
-    wgpuQueueWriteBuffer(g_queue, g_decoded, static_cast<std::uint64_t>(dec_offset) * 4, words.data(), static_cast<std::uint64_t>(word_count) * 4);
+    std::uint32_t dec_offset = 0;
+    OverrideBlock *alloc = nullptr;
+    // The old pixels stay until the new ones have room: a full arena must not blank the override.
+    if (!upload_override_words(words, dec_offset, alloc, {}, it->first)) {
+        if (e.alloc && e.alloc->words >= words.size()) {
+            g_override_arena.release(e.alloc);  // releasing the old block frees at least enough room for the new one
+            e.alloc = nullptr;
+            alloc = nullptr;
+            if (!upload_override_words(words, dec_offset, alloc, {}, it->first)) {
+                // shortcut: re-decodes the file every 30 frames while the arena stays full; upgrade to keeping the decoded pixels if the stall shows
+                e.fail_frame = g_frame_no + 30;
+                e.cached_dec = 0xFFFFFFFFu;
+                return 0xFFFFFFFFu;
+            }
+        } else {
+            // The arena was full: keep showing the old pixels (if any) and wait before decoding again.
+            if (!e.fail_frame) {
+                std::fprintf(stderr, "[gpu] live override: arena full, deferring %s (keeping previous pixels)\n",
+                             e.active_path.c_str());
+            }
+            // shortcut: re-decodes the file every 30 frames while the arena stays full; upgrade to keeping the decoded pixels if the stall shows
+            e.fail_frame = g_frame_no + 30;
+            if (e.alloc) e.alloc->last_frame = g_frame_no;
+            return e.cached_dec;
+        }
+    }
+    g_override_arena.release(e.alloc);  // the old pixels are replaced
+    e.fail_frame = 0;
     e.cached_dec = dec_offset | (hd_shift << 28);
+    e.alloc = alloc;
     e.dirty = false;
     std::fprintf(stderr, "[gpu] loaded live %ux .png texture override: %s (%ux%u)\n", 1u << hd_shift, e.active_path.c_str(), png_w, png_h);
     return e.cached_dec;
@@ -3331,6 +3983,56 @@ struct SetupRowRange {
 std::vector<Decode> g_decodes;   // the decodes this batch dispatches
 std::vector<Decode> g_assigned;  // every decoded texture a setup of this batch reads, dispatched or kept, for setups that share it
 std::vector<double> g_setup_taps;  // per setup of the batch: pixels in the boxes of its shapes (plan_decodes, filled when first asked)
+struct SetupSpan {
+    float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+};
+std::vector<SetupSpan> g_setup_spans;  // per setup of the batch: the texture coordinates its shapes read (setup_reads_inside, filled when first asked)
+
+// Widens `out` by the texture coordinates a shape reads, in texels after wrapping. Coordinates between a shape's corners lie between those of
+// the corners at every resolution, so the corners are enough; what cannot be said counts as everything.
+void add_shape_span(const std::uint32_t *rec, const std::uint32_t *w, SetupSpan &out) {
+    const std::uint32_t kind = rec[1] & kKindMask;
+    const int corners = kind == 0u ? 3 : kind == 3u ? 1 : 2;
+    float stq[9];
+    std::memcpy(stq, rec + 15, sizeof stq);
+    const bool fst = (w[0] & 16u) != 0;
+    int signs = 0;
+    for (int i = 0; i < corners; ++i) signs |= stq[i * 3 + 2] > 0.0f ? 1 : stq[i * 3 + 2] < 0.0f ? 2 : 4;
+    for (int axis = 0; axis < 2; ++axis) {
+        const std::uint32_t mode = (w[7] >> (24 + 2 * axis)) & 3u, region = w[18 + axis];
+        const float size = static_cast<float>(1u << (axis ? w[15] >> 8 : w[15] & 0xFFu));
+        const float mn = static_cast<float>(region & 0x3FFu), mx = static_cast<float>(region >> 16);
+        float lo = 1e30f, hi = -1e30f;
+        if (mode == 3u) {  // (u & MINU) | MAXU
+            lo = mx;
+            hi = static_cast<float>((region & 0x3FFu) | (region >> 16)) + 1.0f;
+        } else {
+            for (int i = 0; i < corners; ++i) {
+                if (fst) {
+                    lo = std::min(lo, stq[i * 3 + axis] / 16.0f);
+                    hi = std::max(hi, stq[i * 3 + axis] / 16.0f);
+                    continue;
+                }
+                for (int k = 0; k < corners; ++k) {
+                    if (k != i && kind != 1u) continue;  // a sprite has one Q for both corners
+                    const float t = stq[i * 3 + axis] / stq[k * 3 + 2] * size;
+                    lo = std::min(lo, t);
+                    hi = std::max(hi, t);
+                }
+            }
+            if ((!fst && signs != 1 && signs != 2) || !(lo > -1e6f && hi < 1e6f)) lo = -1e30f, hi = 1e30f;
+            else if (mode == 0u) {  // repeat: a whole number of textures further on is the same place
+                const float turns = std::floor((lo + 0.5f) / size) * size;
+                lo -= turns;
+                hi -= turns;
+            }
+            if (mode == 1u) lo = std::max(lo, 0.0f), hi = std::max(hi, 0.0f);
+            if (mode == 2u) lo = std::clamp(lo, mn, std::max(mn, mx)), hi = std::clamp(hi, mn, std::max(mn, mx) + 1.0f);
+        }
+        out.lo[axis] = std::min(out.lo[axis], lo);
+        out.hi[axis] = std::max(out.hi[axis], hi);
+    }
+}
 std::vector<SetupRowRange> g_setup_rows;  // per setup of the batch: union of texel row bounds [v0, v1] from read_rect (filled lazily for picture decodes)
 
 void plan_decodes(std::uint32_t prims) {
@@ -3339,22 +4041,48 @@ void plan_decodes(std::uint32_t prims) {
     g_assigned.clear();
     g_setup_taps.clear();
     g_setup_rows.clear();
+    g_setup_spans.clear();
     const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
+    static unsigned planned = 0;
+    if (g_pack_debug && planned < 2) {
+        ++planned;
+        std::fprintf(stderr, "[gpu] plan: setups=%u dump=%d overrides=%d pack=%zu route=%u\n",
+                     setups, g_tex_dump_enabled, g_tex_overrides_enabled, g_tex_pack.size(), b.route);
+    }
     const auto ensure_setup_taps = [&] {
         if (g_setup_taps.empty()) {
             g_setup_taps.assign(setups, 0.0);
             for (std::uint32_t q = 0; q < prims; ++q) {
                 const std::uint32_t *rec = b.prims.data() + q * kPrimWords;
+                if (rec[1] & kSelfTex) continue;
                 if (rec[0] < setups)
                     g_setup_taps[rec[0]] += static_cast<double>((rec[3] & 0xFFFFu) - (rec[2] & 0xFFFFu) + 1) * static_cast<double>((rec[3] >> 16) - (rec[2] >> 16) + 1);
             }
         }
+    };
+    const auto self_only = [&](std::uint32_t idx) {
+        if (!b.has_self_tex) return false;
+        ensure_setup_taps();
+        return g_setup_taps[idx] == 0.0;
+    };
+    // Whether the shapes of a setup read only the texels (0, 0) to (cw - 1, ch - 1), give or take the half texel a filter blends in at the edge.
+    const auto setup_reads_inside = [&](std::uint32_t idx, std::uint32_t cw, std::uint32_t ch) {
+        if (g_setup_spans.empty()) {
+            g_setup_spans.assign(setups, SetupSpan{});
+            for (std::uint32_t q = 0; q < prims; ++q) {
+                const std::uint32_t *rec = b.prims.data() + q * kPrimWords;
+                if (rec[0] < setups && !(rec[1] & kSelfTex)) add_shape_span(rec, b.setups.data() + rec[0] * kSetupWords, g_setup_spans[rec[0]]);
+            }
+        }
+        const SetupSpan &s = g_setup_spans[idx];
+        return s.lo[0] >= -0.5f && s.lo[1] >= -0.5f && s.hi[0] <= static_cast<float>(cw) + 0.5f && s.hi[1] <= static_cast<float>(ch) + 0.5f;
     };
     const auto ensure_setup_rows = [&] {
         if (g_setup_rows.empty()) {
             g_setup_rows.assign(setups, SetupRowRange{});
             for (std::uint32_t q = 0; q < prims; ++q) {
                 const std::uint32_t *rec = b.prims.data() + q * kPrimWords;
+                if (rec[1] & kSelfTex) continue;
                 const std::uint32_t si = rec[0];
                 if (si >= setups || g_setup_rows[si].full) continue;
                 const std::uint32_t *sw = b.setups.data() + si * kSetupWords;
@@ -3398,27 +4126,52 @@ void plan_decodes(std::uint32_t prims) {
             out_v1 = static_cast<std::uint32_t>(rr.v1);
         }
     };
-    if (g_tex_dump_enabled || g_tex_overrides_enabled) {
+    const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
+    if (g_tex_dump_enabled || g_tex_overrides_enabled || !g_tex_pack.empty()) {
         for (std::uint32_t i = 0; i < setups; ++i) {
             std::uint32_t *w = b.setups.data() + i * kSetupWords;
-            if (!(w[0] & 2u)) continue;
+            if (!(w[0] & 2u) || self_only(i)) continue;
             const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
             const std::uint32_t bw = 1u << tw, bh = 1u << th;
-            // Large dynamic text/glyph pages (such as Silent Hill 2's 512x512 message pages) are drawn with only a few pixels per setup:
-            // skip them for both dumping and overriding so text pages are not snapshotted or frozen when loading a dumped folder back.
-            bool skip_sparse_page = false;
-            if (bw * bh >= 262144u) {
-                ensure_setup_taps();
-                const double taps = g_setup_taps[i] * ((w[0] & 16384u) ? 4.0 : 1.0);
-                if (taps * 8.0 < static_cast<double>(bw * bh)) skip_sparse_page = true;
+            const std::uint32_t mu = (w[7] >> 24) & 3u, mv = (w[7] >> 26) & 3u;
+            const bool region_ok = inside(mu, w[18], tw) && inside(mv, w[19], th);
+            std::uint32_t *mip = b.any_mip && (i + 1) * kMipWords <= b.mips.size() ? b.mips.data() + i * kMipWords : nullptr;
+            std::uint32_t ov = 0xFFFFFFFFu;
+            // F1 menu: with the pack switched off the draw samples the game's own texture; the pack stays loaded for switching back
+            if (!g_tex_pack.empty() && region_ok && ps2::tex_pack_on()) {
+                static unsigned probed = 0;
+                if (g_pack_debug && probed < 4) {
+                    ++probed;
+                    std::fprintf(stderr, "[gpu] pack scan: psm=%u tw=%u th=%u tbp=%u tbw=%u cpsm=%u csa=%u\n",
+                                 static_cast<unsigned>(w[14]), tw, th, w[12], w[13], w[16], w[17]);
+                }
+                ov = resolve_pack_override(w, mip, bw, bh);
             }
-            // rawdanger-recomp v0.10.28: only the dump (and PS2_TEX_OVERRIDE_ALL, which takes every dumped page as a replacement) skips
-            // a sparse page: an edited replacement of one is wanted (Raw Danger's Options word sheet, 512 x 512 with a few words drawn,
-            // carries the PC rows' words: skipped, its spare part showed raw memory)
-            if (!skip_sparse_page && g_tex_dump_enabled) dump_drawn_texture(w, bw, bh);
-            if (g_tex_overrides_enabled && (!skip_sparse_page || !g_tex_override_all)) {
-                const std::uint32_t ov = resolve_tex_override(w, bw, bh);
-                if (ov != 0xFFFFFFFFu) w[24] = ov;
+            if (g_tex_dump_enabled || (g_tex_overrides_enabled && ov == 0xFFFFFFFFu)) {
+                // Large dynamic text/glyph pages (such as Silent Hill 2's 512x512 message pages) are drawn with only a few pixels per setup:
+                // skip them for both dumping and live PNG overrides so text pages are not snapshotted or frozen when loading a dumped folder back.
+                bool skip_sparse_page = false;
+                if (bw * bh >= 262144u) {
+                    ensure_setup_taps();
+                    const double taps = g_setup_taps[i] * ((w[0] & 16384u) ? 4.0 : 1.0);
+                    if (taps * 8.0 < static_cast<double>(bw * bh)) skip_sparse_page = true;
+                }
+                // rawdanger-recomp v0.10.28: only the dump (and PS2_TEX_OVERRIDE_ALL, which takes every dumped page as a replacement) skips
+                // a sparse page: an edited replacement of one is wanted (Raw Danger's Options word sheet, 512 x 512 with a few words drawn,
+                // carries the PC rows' words: skipped, its spare part showed raw memory)
+                if (!skip_sparse_page || (g_tex_overrides_enabled && !g_tex_override_all)) {
+                    PaddedName padded;
+                    if (tw <= 10 && th <= 10 && (g_tex_dump_enabled || g_tex_size_in_index[tw][th])) padded = padded_tex_name(w);
+                    if (padded.key && !setup_reads_inside(i, padded.cover_w, padded.cover_h)) padded = {};
+                    if (g_tex_dump_enabled && !skip_sparse_page) dump_drawn_texture(w, bw, bh, padded);
+                    if (ov == 0xFFFFFFFFu && g_tex_overrides_enabled && region_ok && (g_tex_pack.empty() || ps2::tex_pack_on())) {
+                        ov = resolve_tex_override(w, bw, bh, padded);
+                    }
+                }
+            }
+            if (ov != 0xFFFFFFFFu) {
+                w[24] = ov;
+                if (mip) mip[0] = 0u;  // read the HD replacement instead of original VRAM mip levels
             }
         }
     }
@@ -3429,7 +4182,7 @@ void plan_decodes(std::uint32_t prims) {
     static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
     for (std::uint32_t i = 0; i < setups; ++i) {
         std::uint32_t *w = b.setups.data() + i * kSetupWords;
-        if (!(w[0] & 2u) || w[24] != 0xFFFFFFFFu) continue;
+        if (!(w[0] & 2u) || w[24] != 0xFFFFFFFFu || self_only(i)) continue;
         const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
         const std::uint32_t mu = (w[7] >> 24) & 3u, mv = (w[7] >> 26) & 3u;
         const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
@@ -3530,7 +4283,7 @@ void plan_decodes(std::uint32_t prims) {
         rows_of(i, th, pv0, pv1);
         for (std::uint32_t j = i + 1; j < setups && (pv0 > 0 || pv1 < full_v1); ++j) {
             const std::uint32_t *wj = b.setups.data() + j * kSetupWords;
-            if (!(wj[0] & 2u) || wj[24] != 0xFFFFFFFFu) continue;
+            if (!(wj[0] & 2u) || wj[24] != 0xFFFFFFFFu || self_only(j)) continue;
             const std::uint32_t jmu = (wj[7] >> 24) & 3u, jmv = (wj[7] >> 26) & 3u;
             if (!inside(jmu, wj[18], tw) || !inside(jmv, wj[19], th)) continue;
             if (!same_key(wj, w)) continue;
@@ -3555,6 +4308,13 @@ void plan_decodes(std::uint32_t prims) {
         g_assigned.push_back({i, alloc_off, pic_words, pv0, pv1});
         g_decoded_used += pic_words;
     }
+}
+
+// An older PS2_GS_SHADER can read the other side of a level transition. Keep every level for those experiments.
+void shader_mip_span(const std::uint32_t *mip, const std::uint32_t *rec, std::uint32_t top, std::uint32_t &lo, std::uint32_t &hi) {
+    if (g_shader_lod_steps) return mip_span(mip, rec, g_scale, lo, hi);
+    lo = 0;
+    hi = top;
 }
 
 // Copies the words of graphics memory that the batch's textures read and its pixels write, so that the textures read them as they were before the batch.
@@ -3610,46 +4370,59 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
         const std::uint32_t *setup = b.setups.data() + rec[0] * kSetupWords;
         const std::uint32_t *mip = b.any_mip && (rec[0] + 1) * kMipWords <= b.mips.size() ? b.mips.data() + rec[0] * kMipWords : nullptr;
         const std::uint32_t top = mip ? mip_top_of(mip) : 0u;
-        if (!(setup[0] & 2u) || (!top && reads_own_word(rec, setup))) continue;
+        std::uint32_t mip_lo = 0, mip_hi = 0;
+        if (top) shader_mip_span(mip, rec, top, mip_lo, mip_hi);
+        const bool wider = mip && mip[0] && !(setup[0] & 16384u);
+        if (!(setup[0] & 2u) || (!top && !wider && reads_own_word(rec, setup))) continue;
+        const std::uint32_t tpsm = setup[14];
+        const bool upper_byte = tpsm == PSMT8H || tpsm == PSMT4HL || tpsm == PSMT4HH;
+        const bool fb_untouched = upper_byte && !b.fb_writes_upper;
+        const bool z_untouched = upper_byte && b.zpsm == PSMZ24;
         int u0, v0, u1, v1;
-        if (top) {  // a shape that reads mip levels: the whole of every level it can reach (mip_range), never a rectangle of pages
+        // The sprite bounds and exact word sets use MMAG. When MMIN can use more taps, keep the full
+        // level just as for mipmaps, including texels reached through REGION_CLAMP and REGION_REPEAT.
+        if (top || wider) {
             u0 = v0 = 0;
-            u1 = std::max(1 << (setup[15] & 0xFFu), static_cast<int>(setup[18] >> 16) + 1) - 1;
-            v1 = std::max(1 << (setup[15] >> 8), static_cast<int>(setup[19] >> 16) + 1) - 1;
+            u1 = tex_axis_extent((setup[7] >> 24) & 3u, setup[15] & 0xFFu, setup[18]) - 1;
+            v1 = tex_axis_extent((setup[7] >> 26) & 3u, setup[15] >> 8, setup[19]) - 1;
         } else {
-            read_rect(rec, setup, u0, v0, u1, v1);
+            int taps[4];
+            if ((rec[1] & kKindMask) == 1u && sprite_rect(rec, setup, static_cast<int>(rec[2] & 0xFFFFu), static_cast<int>(rec[2] >> 16), static_cast<int>(rec[3] & 0xFFFFu), static_cast<int>(rec[3] >> 16), taps)) {
+                u0 = taps[0];
+                v0 = taps[1];
+                u1 = taps[2];
+                v1 = taps[3];
+            } else {
+                read_rect(rec, setup, u0, v0, u1, v1);
+            }
         }
         const Range rectangle = region(setup[12], setup[13], setup[14], u0, v0, u1, v1);  // the whole texture when read_rect cannot say
         if (top) {
-            // Test each mip level's byte range individually rather than unioning disjoint levels into
-            // one convex-hull interval, which would falsely span across the frame or depth buffer.
-            bool any_hit = false;
-            for (std::uint32_t n = 0; n <= top; ++n) {
+            // Test only the mip levels this primitive can actually reach (mip_span), individually,
+            // so disjoint or unallocated mip levels do not falsely overlap the frame or depth buffer.
+            for (std::uint32_t n = mip_lo; n <= mip_hi; ++n) {
                 const Range lvl = n == 0 ? rectangle : mip_level_range(setup, mip, n);
-                if (b.zwrite && lvl.overlaps(z.lo, z.hi)) {
+                if (b.zwrite && !z_untouched && lvl.overlaps(z.lo, z.hi)) {
                     shared.add(std::max(lvl.lo, z.lo), std::min(lvl.hi, z.hi));
                     rect = false;
                     reads_z = true;
-                    any_hit = true;
                 }
-                if (lvl.overlaps(fb.lo, fb.hi)) {
+                if (!fb_untouched && lvl.overlaps(fb.lo, fb.hi)) {
                     shared.add(std::max(lvl.lo, fb.lo), std::min(lvl.hi, fb.hi));
                     rect = false;
-                    any_hit = true;
                 }
             }
-            (void)any_hit;
             continue;
         }
-        const bool repeat = (rec[1] & kKindMask) == 1 && region_repeat(setup);
+        const bool repeat = !wider && (rec[1] & kKindMask) == 1 && region_repeat(setup);
         const bool listed = repeat && g_exact.state == 1 && g_exact.reads_ok;  // the word sets know what such sprites read (exact_reads)
         const Range t = listed ? g_exact.reads : repeat ? repeat_range(rec, setup, rectangle) : rectangle;
-        if (b.zwrite && t.overlaps(z.lo, z.hi)) {
+        if (b.zwrite && !z_untouched && t.overlaps(z.lo, z.hi)) {
             shared.add(std::max(t.lo, z.lo), std::min(t.hi, z.hi));
             rect = false;
             reads_z = true;
         }
-        if (!t.overlaps(fb.lo, fb.hi)) continue;
+        if (fb_untouched || !t.overlaps(fb.lo, fb.hi)) continue;
         shared.add(std::max(t.lo, fb.lo), std::min(t.hi, fb.hi));
         std::uint32_t tpw, tph;
         page_size(setup[14], tpw, tph);
@@ -3776,11 +4549,15 @@ void reset_batch() {
     b.setups.clear();
     b.mips.clear();
     b.any_mip = false;
+    b.has_self_tex = false;
+    b.has_self_read = false;
+    b.pm_x1 = -2;
     b.setup_serial = 0;
     g_batch_reads.clear();
     b.key = ~0ull;
     b.minx = b.miny = 1 << 30;
     b.maxx = b.maxy = -1;
+    b.zpages = {};
 }
 
 // Workgroups of the raster program for a batch's lists: one per tile, or one per strip (PS2_GPU_STRIPS, STRIPS in gs.wgsl).
@@ -3840,14 +4617,19 @@ void flush_batch() {
         hw::pal_write(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);  // the palette record sees what this batch overwrites
         if (b.zwrite) hw::pal_write(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
         if (b.route == 1 && hw::live_batch(lb)) {
+            static unsigned card_batches = 0;
+            if (g_pack_debug && card_batches < 2) {
+                ++card_batches;
+                std::fprintf(stderr, "[gpu] the card path takes a batch; the pack is not consulted there\n");
+            }
             if (g_scale > 1u) {  // subsequent texture reads can see different values in the samples of each word
                 const Range color = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
                 mark_rendered(color);
-                if (g_dec_on) stamp_pages(color, true);
+                if (track_ids()) stamp_pages(color, true);
                 if (b.zwrite) {
                     const Range depth = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
                     mark_rendered(depth);
-                    if (g_dec_on) stamp_pages(depth, true);
+                    if (track_ids()) stamp_pages(depth, true);
                 }
             }
             reset_batch();
@@ -3887,8 +4669,8 @@ void flush_batch() {
     // one pixel's colour and another's depth no longer depends on which thread comes last. Its list of depths follows the copy in `scratch`.
     Range shared_depth;
     if (b.zte) {
-        const Range fbr = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), zr = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
-        if (fbr.overlaps(zr.lo, zr.hi)) shared_depth = {std::max(fbr.lo, zr.lo), std::min(fbr.hi, zr.hi)};
+        shared_depth = shared_page_range(page_mask(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy),
+                                         page_mask(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
     }
     std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
     const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run, shared_depth);
@@ -3932,7 +4714,7 @@ void flush_batch() {
     if (alias_serial && b.zwrite) dispatch_linear(kZMerge, alias_w * alias_h, push_params({setup_offset, alias_list, alias_serial, alias_x, alias_y, alias_w, alias_w * alias_h}));
     mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
     if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
-    if (g_dec_on) {  // the decode cache: this batch's decodes saw memory as it was, its draws are writers
+    if (track_ids()) {  // the decode cache / pack memo: this batch's decodes saw memory as it was, its draws are writers
         stamp_pages(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), true);
         if (b.zwrite) stamp_pages(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy), true);
     }
@@ -3973,13 +4755,36 @@ bool batch_conflict(const Range &r, bool clut) {
     Batch &b = g_batch;
     if (b.prims.empty()) return false;
     batch_ranges();
-    if (b.fb_range.overlaps(r.lo, r.hi)) return true;
-    if (b.zte && b.z_range.overlaps(r.lo, r.hi)) return true;
+    // region() starts at a base pointer within VRAM. Either range can extend past its end
+    // and overlap the other one on the first pages, in either upload order.
+    const auto conflicts = [&](const Range &t) {
+        return t.overlaps(r.lo, r.hi) || t.hi > kMemorySize + r.lo || r.hi > kMemorySize + t.lo;
+    };
+    if (conflicts(b.fb_range) || (b.zte && conflicts(b.z_range))) return true;
     if (!clut)
         for (const Range &t : g_batch_reads)
-            if (t.overlaps(r.lo, r.hi)) return true;
+            if (conflicts(t)) return true;
     return false;
 }
+
+// Distinct page coordinates inside the box must map to distinct physical pages, even across a VRAM wrap.
+bool no_wrap_alias_box(std::uint32_t bw, std::uint32_t psm, int x0, int y0, int x1, int y1) {
+    if (x0 < 0 || y0 < 0 || x1 < x0 || y1 < y0) return false;
+    std::uint32_t pw, ph;
+    page_size(psm, pw, ph);
+    const std::uint32_t per_row = std::max<std::uint32_t>(1u, (bw * 64u) / pw);
+    if (static_cast<std::uint32_t>(x1) / pw >= per_row) return false;
+    const std::uint64_t lo = static_cast<std::uint64_t>(x0) / pw + (static_cast<std::uint64_t>(y0) / ph) * per_row;
+    const std::uint64_t hi = static_cast<std::uint64_t>(x1) / pw + (static_cast<std::uint64_t>(y1) / ph) * per_row;
+    return hi - lo < 512u;
+}
+
+// The same condition, also requiring the last page to fit before the end of VRAM.
+bool injective_box(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y0, int x1, int y1) {
+    return no_wrap_alias_box(bw, psm, x0, y0, x1, y1) && pages(bp, bw, psm, x0, y0, x1, y1).hi <= kMemorySize;
+}
+
+bool g_self_tex_shader = false;
 
 // Uploads in squares (on by default; PS2_GPU_UPLOAD_BLOCKS=0 turns it off): an upload command whose records allow it runs in 8 x 8 squares of the rectangle (upload in gs.wgsl). A record allows it when no two
 // of its pixels can land on the same place of graphics memory, so that the order in which they are written cannot matter: its rows stay inside the
@@ -3991,12 +4796,7 @@ bool upload_in_squares(const std::uint32_t *q) {
     if (!rrw || !pixels || hw::enabled()) return false;
     const std::uint32_t first = done / rrw, last = (done + pixels - 1) / rrw;
     if (sax + rrw > 2048 || say + last > 2047) return false;
-    std::uint32_t pw, ph;
-    page_size(psm, pw, ph);
-    const std::uint32_t per_row = std::max<std::uint32_t>(1, bw * 64 / pw);
-    if ((sax + rrw - 1) / pw >= per_row) return false;
-    const std::uint32_t lo = sax / pw + (say + first) / ph * per_row, hi = (sax + rrw - 1) / pw + (say + last) / ph * per_row;
-    return hi - lo < 512;
+    return no_wrap_alias_box(bw, psm, sax, say + first, sax + rrw - 1, say + last);
 }
 
 void emit_pre() {
@@ -4112,7 +4912,7 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
         }
         if (cached) source = 0x80000000u;
         if (g_cache_seen.size() > 65536) g_cache_seen.clear();
-    } else if ((g_tex_overrides_enabled || g_tex_dump_enabled) && im.done == 0 && n >= 64) {
+    } else if ((g_tex_overrides_enabled || g_tex_dump_enabled || !g_tex_pack.empty()) && im.done == 0 && n >= 64) {
         upload_key = content_key(bytes, n);
     }
     if (!source) offset = arena_append(bytes, n);
@@ -4128,8 +4928,8 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     op.image = im.id;
     const Range pal_range_of_upload = op.range;
     queue_pre(op);
-    const bool upload_changed = g_dec_on ? id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id()) : true;  // after queue_pre, as hwcache below
-    if (g_tex_overrides_enabled || g_tex_dump_enabled) {
+    const bool upload_changed = track_ids() ? id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id()) : true;  // after queue_pre, as hwcache below
+    if (g_tex_overrides_enabled || g_tex_dump_enabled || !g_tex_pack.empty()) {
         if (op.range.lo < op.range.hi) {
             const std::uint32_t b0 = static_cast<std::uint32_t>(op.range.lo >> 8) & 0x3FFFu;
             const std::uint32_t b1 = static_cast<std::uint32_t>((op.range.hi - 1) >> 8) & 0x3FFFu;
@@ -4138,6 +4938,7 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
                 g_dbp_whole_upload[b].key = 0;
             }
         }
+        if (g_tex_overrides_enabled || g_tex_dump_enabled) note_upload_shape(im, pixels);
         const bool raw_match_fmt = (im.dpsm == PSMCT32 || im.dpsm == PSMCT16 || im.dpsm == PSMCT16S || im.dpsm == PSMT8 || im.dpsm == PSMT4);
         const bool single_whole = (im.done == 0 && pixels >= im.total && im.dsax == 0 && im.dsay == 0 && lead_bits == 0 && raw_match_fmt);
         if (single_whole && upload_key != 0) {
@@ -4219,6 +5020,7 @@ void pump() {
     browser_yield();
     wgpuInstanceProcessEvents(g_instance);
 #else
+    ps2::card_wait::Scope waiting;
     if (g_device) wgpuDevicePoll(g_device, true, nullptr);
     else wgpuInstanceProcessEvents(g_instance);
 #endif
@@ -4314,7 +5116,7 @@ Job &slot() {
     if (!g_state) {
         g_state = new State;
         std::thread(loop).detach();
-        std::atexit([] { drain(); });  // the last picture is submitted before the library is torn down
+        ps2::os::at_exit([] { drain(); });  // the last picture is submitted before the library is torn down
     }
     drain();
     return g_state->job;
@@ -4338,7 +5140,9 @@ WGPUBuffer make_buffer(std::uint64_t size, WGPUBufferUsage usage) {
     WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
     d.size = size;
     d.usage = usage;
-    return wgpuDeviceCreateBuffer(g_device, &d);
+    WGPUBuffer b = wgpuDeviceCreateBuffer(g_device, &d);
+    if (!b) std::fprintf(stderr, "[gpu] a buffer of %llu bytes failed to create\n", static_cast<unsigned long long>(size));
+    return b;
 }
 
 WGPUBindGroup make_group(WGPUBuffer params, WGPUBuffer data) {
@@ -4350,6 +5154,7 @@ WGPUBindGroup make_group(WGPUBuffer params, WGPUBuffer data) {
         e[i].buffer = buffers[i];
         e[i].size = i == 2 ? kParamStride : WGPU_WHOLE_SIZE;
     }
+    e[7].size = g_decoded_words * 4;  // the buffer's size: a fixed size overflows the buffer without the arena and wgpu's max binding size with it
     WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     d.layout = g_layout;
     d.entryCount = 8;
@@ -5926,9 +6731,8 @@ std::uint32_t make_mip(const State &st, std::uint64_t attr, std::uint32_t *m) {
 
 // The bytes a single mip level (1..6) of a setup spans (level 0 is the base texture in setup words 12 to 14).
 Range mip_level_range(const std::uint32_t *setup, const std::uint32_t *mip, std::uint32_t n) {
-    const std::uint32_t tw = setup[15] & 0xFFu, th = setup[15] >> 8;
-    const std::uint32_t lw = tw > n ? tw - n : 0u, lh = th > n ? th - n : 0u;
-    const int w = std::max(1 << lw, static_cast<int>((setup[18] >> 16) >> n) + 1), h = std::max(1 << lh, static_cast<int>((setup[19] >> 16) >> n) + 1);
+    const int w = tex_axis_extent((setup[7] >> 24) & 3u, setup[15] & 0xFFu, setup[18], n);
+    const int h = tex_axis_extent((setup[7] >> 26) & 3u, setup[15] >> 8, setup[19], n);
     return region(mip[n] & 0x3FFFu, (mip[n] >> 14) & 0x3Fu, setup[14], 0, 0, w - 1, h - 1);
 }
 
@@ -5962,6 +6766,7 @@ bool texel_rect(const std::uint32_t *setup, const Vertex *v, int count, std::uin
     float u0, v0, u1, v1;
     if (!texel_extent(setup, v, count, prim, fst, u0, v0, u1, v1)) return false;
     const auto axis = [](std::uint32_t mode, float lo, float hi, int size, std::uint32_t clamp, int &a, int &b) {
+        if (!(lo >= -1e8f && hi <= 1e8f)) return false;
         a = static_cast<int>(std::floor(lo)) - 1;
         b = static_cast<int>(std::ceil(hi)) + 1;
         switch (mode) {
@@ -5990,6 +6795,109 @@ bool texel_rect(const std::uint32_t *setup, const Vertex *v, int count, std::uin
     rect[1] = std::max(va, 0);
     rect[2] = std::max(ub, 0);
     rect[3] = std::max(vb, 0);
+    return true;
+}
+
+// Whether a triangle record is a 1:1 half-texel-centred flat-depth axis-aligned right-triangle copy
+// (flat && upright && level with non-zero area, matching rect_tri(), u = x + ou + 0.5, v = y + ov + 0.5 for integer
+// offsets ou, ov) with constant positive bounded Q (for STQ) and bounded texel coordinates.
+// Requiring constant Z matches gs.wgsl's `rect` pixel-centre coverage rule (avoiding left/top atlas bleed on sloped-Z
+// fractional quads), and axis-aligned right-triangle geometry avoids float32 determinant cancellation in narrow slivers.
+bool is_centred_1to1_rect_tri(const std::uint32_t *rec, const std::uint32_t *setup, bool fst) {
+    const auto rf = [&](int i) {
+        float val;
+        std::memcpy(&val, rec + i, 4);
+        return val;
+    };
+    if (rf(25) != 0.0f || rf(26) != 0.0f) return false;
+    const float x0 = rf(4), y0 = rf(5), x1 = rf(6), y1 = rf(7), x2 = rf(8), y2 = rf(9);
+    const bool flat = y0 == y1 || y1 == y2 || y2 == y0;
+    const bool upright = x0 == x1 || x1 == x2 || x2 == x0;
+    if (!flat || !upright) return false;
+    if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) == 0.0f) return false;
+    const float q0 = rf(17);
+    if (!fst && (!(q0 >= 1e-30f && q0 <= 1e30f) || rf(20) != q0 || rf(23) != q0)) return false;
+    const float sx = fst ? (1.0f / 16.0f) : (static_cast<float>(1u << (setup[15] & 0xFFu)) / q0);
+    const float sy = fst ? (1.0f / 16.0f) : (static_cast<float>(1u << (setup[15] >> 8)) / q0);
+    float du0 = 0.0f, dv0 = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        const float u = rf(15 + i * 3) * sx;
+        const float v = rf(16 + i * 3) * sy;
+        if (!std::isfinite(u) || !std::isfinite(v) || std::fabs(u) > 8192.0f || std::fabs(v) > 8192.0f) return false;
+        const float du = u - rf(4 + i * 2);
+        const float dv = v - rf(5 + i * 2);
+        if (i == 0) {
+            du0 = std::round(du - 0.5f) + 0.5f;
+            dv0 = std::round(dv - 0.5f) + 0.5f;
+        }
+        if (std::fabs(du - du0) > 1e-3f || std::fabs(dv - dv0) > 1e-3f) return false;
+    }
+    return true;
+}
+
+// Nearest, non-mipmapped triangle whose texture is the current colour buffer (same base, width, and colour format)
+// and whose interpolated texel coordinates stay strictly inside each fragment's own integer pixel (x, y).
+// Checking du = u - x and dv = v - y in [0.42, 0.58] at all three vertices (half-texel centring plus up to 1/16-pixel
+// XYZ quantization, with constant positive Q for STQ) guarantees by convexity that floor(u(x, y)) == x and
+// floor(v(x, y)) == y for every covered pixel. Because each compute thread owns one sub-sample (x, y, k) and runs
+// batch primitives sequentially, such triangles (e.g. alpha-stencil shadow volumes) can read pix_fl directly without
+// a batch cut, snapshot, or upscaled half-texel neighbour drift.
+bool is_self_read_tri(const std::uint32_t *rec, const std::uint32_t *setup, int minx, int miny, int maxx, int maxy) {
+    if ((rec[1] & kKindMask) != 0u) return false;
+    const std::uint32_t flags = setup[0];
+    if (!(flags & 2u) || (flags & 16384u)) return false;
+    const std::uint32_t fpsm = setup[3], tpsm = setup[14];
+    if (setup[12] != setup[1] || setup[13] != setup[2] || tpsm != fpsm) return false;
+    if (fpsm != PSMCT32 && fpsm != PSMCT24 && fpsm != PSMCT16 && fpsm != PSMCT16S) return false;
+    const int tw = 1 << (setup[15] & 0xFFu), th = 1 << (setup[15] >> 8);
+    if (minx < 0 || miny < 0 || maxx >= tw || maxy >= th) return false;
+    if (!injective_box(setup[1], setup[2], fpsm, minx, miny, maxx, maxy)) return false;
+    const std::uint32_t wms = (setup[7] >> 24) & 3u, wmt = (setup[7] >> 26) & 3u;
+    if (wms > 2u || wmt > 2u) return false;
+    if (wms == 2u) {
+        const int minu = static_cast<int>(setup[18] & 0x3FFu), maxu = static_cast<int>(setup[18] >> 16);
+        if (minx < minu || maxx > maxu) return false;
+    }
+    if (wmt == 2u) {
+        const int minv = static_cast<int>(setup[19] & 0x3FFu), maxv = static_cast<int>(setup[19] >> 16);
+        if (miny < minv || maxy > maxv) return false;
+    }
+    const float inv = u2f(rec[10]);
+    if (!std::isfinite(inv) || inv == 0.0f) return false;
+    const float x0 = u2f(rec[4]), y0 = u2f(rec[5]);
+    const float x1 = u2f(rec[6]), y1 = u2f(rec[7]);
+    const float x2 = u2f(rec[8]), y2 = u2f(rec[9]);
+    if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) || !std::isfinite(y2)) return false;
+    const float dx_span = std::max({x0, x1, x2}) - std::min({x0, x1, x2});
+    const float dy_span = std::max({y0, y1, y2}) - std::min({y0, y1, y2});
+    // Reject near-collinear slivers whose float32 cross2 * inv rounding can drift across a texel boundary
+    // (~2^-23 * dx_span * dy_span * max(dx_span, dy_span) * |inv| <= 0.024 px at 200000).
+    if (!(static_cast<double>(dx_span) * static_cast<double>(dy_span) * static_cast<double>(std::max(dx_span, dy_span)) *
+              std::fabs(static_cast<double>(inv)) <=
+          200000.0))
+        return false;
+    const bool fst = (flags & 16u) != 0u;
+    const float ftw = static_cast<float>(tw), fth = static_cast<float>(th);
+    float q0 = 1.0f;
+    for (int i = 0; i < 3; ++i) {
+        const float x = u2f(rec[4 + i * 2]), y = u2f(rec[5 + i * 2]);
+        float u, v;
+        if (fst) {
+            u = u2f(rec[15 + i * 3]) / 16.0f;
+            v = u2f(rec[16 + i * 3]) / 16.0f;
+        } else {
+            const float q = u2f(rec[17 + i * 3]);
+            if (!(q > 1e-6f && q < 1e6f)) return false;
+            if (i == 0) q0 = q;
+            else if (std::fabs(q - q0) > 1e-6f * q0) return false;
+            u = u2f(rec[15 + i * 3]) / q * ftw;
+            v = u2f(rec[16 + i * 3]) / q * fth;
+        }
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(u) || !std::isfinite(v)) return false;
+        if (std::fabs(x) > 4096.0f || std::fabs(y) > 4096.0f) return false;
+        const float du = u - x, dv = v - y;
+        if (!(du >= 0.42f && du <= 0.58f && dv >= 0.42f && dv <= 0.58f)) return false;
+    }
     return true;
 }
 
@@ -6213,6 +7121,7 @@ static std::string find_dxc() {
 }
 
 static const char *g_dx12_compiler = nullptr;  // "DXC" or "FXC" once Direct3D 12 is open
+static bool g_gl = false;                      // OpenGL is the open API
 
 // One try at starting a graphics API: an instance, an adapter and a device. On failure everything made is released again and false comes
 // back, so the next API can be tried. A software adapter (Direct3D's WARP) is only taken when software_ok: a real graphics chip on
@@ -6272,8 +7181,14 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
     if (wgpuAdapterGetInfo(adapter, &info) == WGPUStatus_Success) {
         selected_dx12 = info.backendType == WGPUBackendType_D3D12;
+        g_gl = info.backendType == WGPUBackendType_OpenGL || info.backendType == WGPUBackendType_OpenGLES;
         g_vendor_id = info.vendorID;
-        const char *api = info.backendType == WGPUBackendType_Vulkan ? "Vulkan" : info.backendType == WGPUBackendType_D3D12 ? "Direct3D 12" : info.backendType == WGPUBackendType_Metal ? "Metal" : "other";
+        const char *api = info.backendType == WGPUBackendType_Vulkan        ? "Vulkan"
+                          : info.backendType == WGPUBackendType_D3D12       ? "Direct3D 12"
+                          : info.backendType == WGPUBackendType_OpenGL      ? "OpenGL"
+                          : info.backendType == WGPUBackendType_OpenGLES    ? "OpenGL ES"
+                          : info.backendType == WGPUBackendType_Metal       ? "Metal"
+                                                                             : "other";
         const bool software = info.adapterType == WGPUAdapterType_CPU;
         if (software && !software_ok)
             std::fprintf(stderr, "[gpu] %s has only a software adapter (%.*s): looking for a real graphics chip on another API first\n", name, static_cast<int>(info.device.length), info.device.data);
@@ -6284,6 +7199,19 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     }
     WGPULimits supported = WGPU_LIMITS_INIT;
     wgpuAdapterGetLimits(adapter, &supported);
+    // The arena of the texture replacements takes the room the device's storage buffer limit leaves over the kept textures, up to
+    // 512 MiB (and within gs.wgsl's 28-bit dec_base word offset): 4x packs with 1024x1024 replacements (4 MiB each) exceed 128 MiB
+    // in a single area and otherwise thrash with LRU evictions and GPU wait_idle stalls.
+    {
+        const std::uint64_t limit_words = std::min<std::uint64_t>(
+            std::min(supported.maxStorageBufferBindingSize, supported.maxBufferSize) / 4,
+            0x0FFFFFFFu);
+        const std::uint64_t base_words = kCachedWords + kDecodedWords;
+        std::uint64_t cap = limit_words > base_words ? limit_words - base_words : 0;
+        if (cap > (128u << 20)) cap = 128u << 20;  // up to 512 MiB of replacements (clamped by device limits)
+        g_override_capacity = static_cast<std::uint32_t>(cap);
+        g_override_arena.configure(g_override_capacity);
+    }
     WGPULimits limits = WGPU_LIMITS_INIT;
     limits.maxStorageBufferBindingSize = supported.maxStorageBufferBindingSize;
     limits.maxBufferSize = supported.maxBufferSize;
@@ -6321,7 +7249,50 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
 
 static bool compile_pipelines();
 
-bool init(Mode m) {
+// The graphics chip's memory at the scale of now: at the start, and again after another renderer drew for a while (resume).
+static void make_memory() {
+    g_copy_words = (1u << 20) * g_scale * g_scale;
+    g_field_words = (1u << 19) * g_scale * g_scale;
+    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
+    std::vector<std::uint32_t> tables = g_swizzle;
+    tables.insert(tables.end(), std::begin(kLodSteps), std::end(kLodSteps));  // after the PSMT4 page (T_LOD in gs.wgsl)
+    g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+    wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
+    g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
+    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);   // (rawdanger-recomp: CopyDst, frame generation writes it)
+    g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+    const bool overrides_on = g_tex_overrides_enabled || !g_tex_pack.empty();
+    const std::uint64_t decoded_words = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (overrides_on ? g_override_capacity : 0);
+    const WGPUBufferUsage decoded_usage = WGPUBufferUsage_Storage | (overrides_on ? WGPUBufferUsage_CopyDst : 0);
+    g_decoded = make_buffer(decoded_words * 4, decoded_usage);  // the kept textures, then this submit's pictures, then the replacements (only with overrides or a pack)
+    g_decoded_words = decoded_words;
+    g_override_arena.reset();
+    g_pack_decoded.clear();
+    g_pack_hash_memo.clear();
+    g_pack_failed.clear();
+    g_pack_failed_keys.clear();
+    for (auto &kv : g_tex_index) {  // the live overrides pointed into the old buffer too
+        if (kv.second.cached_dec != 0xFFFFFFFFu) kv.second.dirty = true;
+        kv.second.cached_dec = 0xFFFFFFFFu;
+        kv.second.alloc = nullptr;
+    }
+    g_readback = make_buffer(static_cast<std::uint64_t>(g_copy_words) * 4, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+    if (g_timestamps) {
+        g_query_resolve = make_buffer(16, WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
+        g_query_read = make_buffer(16, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+    }
+}
+
+static bool g_hardware_only = false;  // init_hardware_only: no second round with software adapters
+
+bool init_hardware_only(Mode m) {
+    g_hardware_only = true;
+    const bool opened = init(m, 0);
+    g_hardware_only = false;
+    return opened;
+}
+
+bool init(Mode m, std::uint32_t wanted_scale) {
     if (m == Mode::off) return false;
     if (const std::string v = os::env("PS2_BATCH_LOG"); !v.empty()) {
         g_batch_log = true;
@@ -6339,9 +7310,10 @@ bool init(Mode m) {
 #ifdef __EMSCRIPTEN__
     order.push_back({0, "WebGPU"});
 #else
-    // PS2_GPU_BACKEND=vulkan, dx12 or d3d12 (any letter case) picks the graphics API and nothing else is tried. Another value is said so
-    // and ignored. Unset: Windows tries Direct3D 12 first and Vulkan if that cannot start (docs/speed.md: on the Intel laptop Direct3D 12
-    // draws the same pictures 18 to 52 % faster than Vulkan); elsewhere wgpu picks. The log line "[gpu] ... on <API>" names the API used.
+    // PS2_GPU_BACKEND=vulkan, dx12/d3d12 or gl/opengl (any letter case) picks the graphics API and nothing else is tried. Another value
+    // is said so and ignored. Unset: Windows tries Direct3D 12 and then Vulkan; elsewhere wgpu picks. OpenGL is never tried by itself: only
+    // PS2_GPU_BACKEND=gl starts it (a chip that has only OpenGL is better served by the other renderer on Direct3D 11, and the draw program
+    // links slowly there). The log line "[gpu] ... on <API>" names the API used.
     if (std::string backend = os::env("PS2_GPU_BACKEND"); !backend.empty()) {
         for (char &c : backend) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         if (backend == "vulkan") order.push_back({WGPUInstanceBackend_Vulkan, "Vulkan"}), forced = true;
@@ -6350,7 +7322,8 @@ bool init(Mode m) {
         // the other one when it cannot start, so a PC without a Vulkan driver still gets a picture
         else if (backend == "vulkan-first") order.push_back({WGPUInstanceBackend_Vulkan, "Vulkan"}), order.push_back({WGPUInstanceBackend_DX12, "Direct3D 12"});
         else if (backend == "dx12-first" || backend == "d3d12-first") order.push_back({WGPUInstanceBackend_DX12, "Direct3D 12"}), order.push_back({WGPUInstanceBackend_Vulkan, "Vulkan"});
-        else std::fprintf(stderr, "[gpu] PS2_GPU_BACKEND=%s is not vulkan, dx12, vulkan-first or dx12-first: ignored\n", os::env("PS2_GPU_BACKEND").c_str());
+        else if (backend == "gl" || backend == "opengl") order.push_back({WGPUInstanceBackend_GL, "OpenGL"}), forced = true;
+        else std::fprintf(stderr, "[gpu] PS2_GPU_BACKEND=%s is not vulkan, dx12, gl, vulkan-first or dx12-first: ignored\n", os::env("PS2_GPU_BACKEND").c_str());
 #ifndef _WIN32
         if (!forced && !order.empty()) order.clear(), order.push_back({WGPUInstanceBackend_Primary, "the best API"});   // (no Direct3D here)
 #endif
@@ -6381,17 +7354,18 @@ bool init(Mode m) {
             const bool dx12 = (t.backends & WGPUInstanceBackend_DX12) != 0;
 #endif
             // DXC where Direct3D 12 may run; if that cannot start with it, the same API is tried again with FXC before the next API.
-            bool opened = dx12 && !dxc.empty() && open_backend(t.backends, t.name, round == 1 || order.size() == 1, dxc);
+            const bool software_ok = !g_hardware_only && (round == 1 || order.size() == 1);
+            bool opened = dx12 && !dxc.empty() && open_backend(t.backends, t.name, software_ok, dxc);
             if (!opened) {
                 if (dx12 && !dxc.empty()) std::fprintf(stderr, "[gpu] Direct3D 12 could not start with DXC: trying FXC\n");
-                opened = open_backend(t.backends, t.name, round == 1 || order.size() == 1, std::string());
+                opened = open_backend(t.backends, t.name, software_ok, std::string());
             }
             if (opened) {
                 chosen = &t;
                 break;
             }
         }
-        if (order.size() == 1) break;
+        if (order.size() == 1 || g_hardware_only) break;
     }
     if (!chosen) return false;
     g_api_name = chosen->name;
@@ -6422,6 +7396,7 @@ bool init(Mode m) {
         }
     }
     if (const char *scale = std::getenv("PS2_SCALE")) g_scale = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(scale)), 1u, 8u);
+    if (wanted_scale) g_scale = std::clamp<std::uint32_t>(wanted_scale, 1u, 8u);
     ps2::set_video_scale(g_scale);
     if (g_scale > g_max_scale) {
         std::fprintf(stderr, "[gpu] inner resolution %ux is more than %s can hold (it binds %llu MB of one buffer): %ux instead%s\n", g_scale, g_api_name,
@@ -6433,7 +7408,6 @@ bool init(Mode m) {
     // default), 2 sharpest
     if (const char *sharp = std::getenv("PS2_SHARP_2D")) g_sharp_2d = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(sharp)), 0u, 2u);
     g_scale_edges = os::env("PS2_SCALE_EDGES") != "0";
-    g_copy_words = (1u << 20) * g_scale * g_scale;
     if (const int tile = std::atoi(os::env("PS2_TILE").c_str()); tile == 4 || tile == 8 || tile == 16) g_tile = tile;
     g_strips = os::env("PS2_GPU_STRIPS") == "1";
     // PS2_GPU_STRIPS_RATIO: a batch gets lists per strip when they hold at most this many times the entries of its lists per tile (4 or more: always)
@@ -6447,45 +7421,20 @@ bool init(Mode m) {
     const bool split_intel_default = strips_env.empty() && g_vendor_id == 0x8086;
     g_split = (strips_env == "2" || split_intel_default) && (g_tile == 4 || g_tile == 8) && !hw::enabled();
     g_split_why = split_intel_default ? "Intel default; PS2_GPU_STRIPS=0 turns it off" : "PS2_GPU_STRIPS=2";
-    g_field_words = (1u << 19) * g_scale * g_scale;
-    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
-    std::vector<std::uint32_t> tables;
-    swizzle_tables(tables);
-    g_swizzle = tables;
+    swizzle_tables(g_swizzle);
     if (!os::env("PS2_EXACT_SELFTEST").empty()) exact_selftest();
-    g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
-    wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
-    g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
-    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
-    g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     init_tex_overrides();
-    if (g_tex_overrides_enabled) {
-        const std::uint64_t room = g_max_binding / 4 > static_cast<std::uint64_t>(kCachedWords) + kDecodedWords ? g_max_binding / 4 - kCachedWords - kDecodedWords : 0;
-        g_override_words = static_cast<std::uint32_t>(std::min<std::uint64_t>(kDecodedOverrideWords, room));
-        if (g_override_words < (1u << 20)) {
-            std::fprintf(stderr, "[gpu] texture overrides off: the device binds only %llu MB of one buffer\n", static_cast<unsigned long long>(g_max_binding >> 20));
-            g_tex_overrides_enabled = false;
-            g_override_words = 0;
-        } else if (g_override_words < kDecodedOverrideWords) {
-            std::fprintf(stderr, "[gpu] texture overrides: %u MB for replaced textures (the device binds %llu MB of one buffer)\n", g_override_words >> 18, static_cast<unsigned long long>(g_max_binding >> 20));
-        }
-    }
-    const std::uint64_t decoded_words = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (g_tex_overrides_enabled ? g_override_words : 0);
-    const WGPUBufferUsage decoded_usage = WGPUBufferUsage_Storage | (g_tex_overrides_enabled ? WGPUBufferUsage_CopyDst : 0);
-    g_decoded = make_buffer(decoded_words * 4, decoded_usage);  // the kept textures, then this submit's pictures (plus override space only when PS2_TEX_OVERRIDES is on)
+    make_memory();
     if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
     if (const char *cache = std::getenv("PS2_DECODE_CACHE")) g_dec_on = std::atoi(cache) != 0, g_dec_small = std::atoi(cache) != 2;  // 0 off, 2 not for small batches
     g_dec_stat = !os::env("PS2_DECODE_CACHE_STAT").empty();
     dec_reset();
     g_cache_copy.assign(kCacheWords, 0);
-    g_readback = make_buffer(static_cast<std::uint64_t>(g_copy_words) * 4, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
     if (g_timestamps) {
         WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
         qd.type = WGPUQueryType_Timestamp;
         qd.count = 2;
         g_queries = wgpuDeviceCreateQuerySet(g_device, &qd);
-        g_query_resolve = make_buffer(16, WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
-        g_query_read = make_buffer(16, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
     }
 
     WGPUBindGroupLayoutEntry le[8] = {};
@@ -6515,6 +7464,9 @@ bool init(Mode m) {
         hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_scratch, g_cache, g_layout, {}, kUpload, kLoadClut, kRaster, kDecode, kSnapshot, g_scale, nullptr, bytes_of_vram(), kGsShader};
         g_live = hw::live_init(hc);
     }
+    // the driver's libraries are loaded now: on Linux the process ends before their teardown, which raced the driver's own background
+    // shader compiles (a crash or a hang after "[ee] stopped")
+    os::end_before_driver_teardown();
     g_mode = m;
     g_current_mode = m;
     return true;
@@ -6562,7 +7514,7 @@ static bool compile_pipelines() {
 #endif
     const char *trusted_why = "";
     // (PS2_GS_SHADER_TRUSTED=1 lets a shader loaded from a file go without them too, so a shader experiment is timed as the built-in one runs)
-    const bool trusted = (shader_text.empty() || os::env("PS2_GS_SHADER_TRUSTED") == "1") &&
+    const bool trusted = !g_gl && (shader_text.empty() || os::env("PS2_GS_SHADER_TRUSTED") == "1") &&
                          trusted_shader(g_vendor_id, is_windows, os::env("PS2_GPU_TRUSTED"), &trusted_why,
                                         g_dx12_compiler != nullptr);
     if (trusted) std::fprintf(stderr, "[gpu] draw program without wgpu's run-time checks (%s)\n", trusted_why);
@@ -6579,12 +7531,14 @@ static bool compile_pipelines() {
     const bool has_edges = shader_text.empty() || shader_text.find("override EDGE_CLAMP") != std::string::npos;
     const bool has_strips = shader_text.empty() || shader_text.find("override STRIPS") != std::string::npos;
     const bool has_split = shader_text.empty() || shader_text.find("override SPLIT") != std::string::npos;
+    g_shader_lod_steps = shader_text.empty() || shader_text.find("const T_LOD") != std::string::npos;
     if (g_split && !has_split) {  // a shader from a file without SPLIT: whole tiles
         std::fprintf(stderr, "[gpu] the shader has no SPLIT, so every tile is drawn by one workgroup\n");
         g_split = false;
     }
     if (g_split) std::fprintf(stderr, "[gpu] split tiles: a workgroup per two rows, lists per tile (%s)\n", g_split_why);
     g_upload_blocks = os::env("PS2_GPU_UPLOAD_BLOCKS") != "0" && (shader_text.empty() || shader_text.find("PS2_GPU_UPLOAD_BLOCKS") != std::string::npos);
+    g_self_tex_shader = shader_text.empty();
     if (g_upload_blocks) std::fprintf(stderr, "[gpu] uploads in 8 x 8 squares (PS2_GPU_UPLOAD_BLOCKS=0 turns it off)\n");
     if (g_strips && !has_strips) {  // a shader from a file that cannot read lists per strip: back to lists per tile (no list is built yet)
         std::fprintf(stderr, "[gpu] the shader has no STRIPS, so the tile lists are kept per tile\n");
@@ -6666,6 +7620,7 @@ static bool compile_pipelines() {
         delete g_raster_mip_thread;
         g_raster_mip_thread = nullptr;
     }
+    say_mip_line();
     if (g_raster_mip) wgpuComputePipelineRelease(g_raster_mip);
     if (g_raster_strips) wgpuComputePipelineRelease(g_raster_strips);
     if (g_raster_strips_mip) wgpuComputePipelineRelease(g_raster_strips_mip);
@@ -6686,13 +7641,18 @@ static bool compile_pipelines() {
         const auto start = std::chrono::steady_clock::now();
         g_raster_mip = make_pipeline(kRaster, true);
         if (strips) g_raster_strips_mip = make_pipeline(kRaster, true, true);
-        std::fprintf(stderr, "[gpu] mipmap draw program %s in %.0f ms\n", g_raster_mip ? "compiled" : "FAILED (levels are ignored)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        g_raster_mip_built.store(g_raster_mip != nullptr);
+        g_raster_mip_ms.store(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         release_module();
     };
 #ifndef __EMSCRIPTEN__
-    if (has_mip) {
+    // OpenGL has one context that wgpu locks for every call, and gives up with a panic when a second thread waits for it longer than a
+    // second (a draw program takes longer to link): there the mipmap program is built after the plain ones, on this thread, like the browser build.
+    if (has_mip && !g_gl) {
         g_raster_mip_ready.store(false, std::memory_order_release);
+        g_raster_mip_said.store(false);
         g_raster_mip_thread = new std::thread(build_mip);
+        ps2::os::at_exit(say_mip_line);  // the thread's line is said at the end of the run if no batch had to wait for it
     }
 #endif
     for (int i = 0; i < kPipelines; ++i) {
@@ -6702,10 +7662,44 @@ static bool compile_pipelines() {
     if (strips && !(g_raster_strips = make_pipeline(kRaster, false, true))) return false;
     std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", kPipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
 #ifdef __EMSCRIPTEN__
-    if (has_mip) build_mip();  // the browser build has no threads
+    if (has_mip) {  // the browser build has no threads
+        g_raster_mip_said.store(false);
+        build_mip();
+        say_mip_line();
+    }
+#else
+    if (has_mip && g_gl) {  // OpenGL: no second thread (see above)
+        g_raster_mip_said.store(false);
+        build_mip();
+        say_mip_line();
+    }
 #endif
     release_module();
     return true;
+}
+
+// What the shapes of a setup can do to the pixels they cover: write depth, and write colour where they leave the depth alone (draw, draw_strip).
+struct SetupWrites {
+    bool depth, colour_without_depth;
+};
+[[gnu::always_inline]] inline SetupWrites setup_writes(const std::uint32_t *setup, std::uint32_t flags) {
+    const bool zte = flags & 512u;
+    const std::uint32_t atst = setup[7] & 7u, afail = (setup[7] >> 4) & 3u, ztst = (setup[7] >> 8) & 3u;
+    const bool ate = flags & 64u;
+    const bool z_possible = !(zte && ztst == 0u);
+    const bool base_z = zte && !(flags & 32u);
+    const bool can_pass = !ate || atst != 0u;
+    const bool can_fail = ate && atst != 1u;
+    const auto fb_writes = [&](std::uint32_t mask) {
+        return setup[3] == PSMCT24 ? (mask & 0x00FFFFFFu) != 0x00FFFFFFu
+             : (setup[3] == PSMCT16 || setup[3] == PSMCT16S) ? (mask & 0x80F8F8F8u) != 0x80F8F8F8u
+             : mask != 0xFFFFFFFFu;
+    };
+    const bool may_write_z = z_possible && base_z && (can_pass || (can_fail && afail == 2u));
+    const bool pass_fb_no_z = can_pass && !base_z && fb_writes(setup[4]);
+    const bool fail_fb_no_z = can_fail && (afail == 1u || afail == 3u) &&
+                              fb_writes(setup[4] | (afail == 3u ? 0xFF000000u : 0u));
+    return {may_write_z, z_possible && (pass_fb_no_z || fail_fb_no_z)};
 }
 
 void draw(const State &st, const Vertex *v, int count) {
@@ -6731,9 +7725,12 @@ void draw(const State &st, const Vertex *v, int count) {
                     (static_cast<std::uint64_t>(w[5]) << 26) | (static_cast<std::uint64_t>(w[6]) << 40);
         cache.mip_top = make_mip(st, attr, cache.mip);
         if (cache.flags & 2u) {
-            const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
-            const int tex_w = std::max(1 << tw, static_cast<int>(w[18] >> 16) + 1), tex_h = std::max(1 << th, static_cast<int>(w[19] >> 16) + 1);
+            const int tex_w = tex_axis_extent((w[7] >> 24) & 3u, w[15] & 0xFFu, w[18]);
+            const int tex_h = tex_axis_extent((w[7] >> 26) & 3u, w[15] >> 8, w[19]);
             cache.tex = region(w[12], w[13], w[14], 0, 0, tex_w - 1, tex_h - 1);
+            const int full_w = std::max(tex_w, static_cast<int>(w[18] & 0x3FFu) + 1);
+            const int full_h = std::max(tex_h, static_cast<int>(w[19] & 0x3FFu) + 1);
+            cache.tex_pages = pages(w[12], w[13], w[14], 0, 0, full_w - 1, full_h - 1);
             cache.mip_levels[0] = cache.tex;
             // Store each mip level's range separately so disjoint levels (e.g. base below fb/z and mip
             // levels above fb/z in Ratchet: Deadlocked) do not form a convex hull spanning fb/z.
@@ -6786,6 +7783,7 @@ void draw(const State &st, const Vertex *v, int count) {
         break;
     }
     case 1: case 2: {
+        if (v[0].x == v[1].x && v[0].y == v[1].y) return;  // no pixel: the line's first pixel is its last, which is left out (raster.cpp, line)
         std::memset(rec, 0, sizeof rec);
         const float x0 = sx(v[0]), y0 = sy(v[0]), x1 = sx(v[1]), y1 = sy(v[1]);
         const int steps = static_cast<int>(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0)));
@@ -6836,11 +7834,24 @@ void draw(const State &st, const Vertex *v, int count) {
     }
 
     Batch &b = g_batch;
+    const auto note = [&](Why why) {
+        if (g_batch_log) note_cut(why, setup, prim, minx, miny, maxx, maxy, b.prims.size() / kPrimWords, b.fbp, b.fpsm, b.zbp, b.zpsm, b.zwrite, b.minx, b.miny, b.maxx, b.maxy);
+    };
     const bool zte = flags & 512u;
+    const auto [may_write_z, may_write_colour_without_z] = setup_writes(setup, flags);
     const std::uint64_t key = cache.key;
     if (b.key != ~0ull && b.key != key) {
         g_why = kWhyKey;
         emit_all();
+    }
+    // When frame and depth buffers alias, flush_batch defers depth writes to kZMerge after rasterisation. Flush pending depth writes
+    // before a shape that may write colour without depth into physical pages holding pending depth writes so kZMerge does not overwrite the new colour.
+    if (!b.prims.empty() && b.zwrite && may_write_colour_without_z) {
+        if (overlaps_pages(page_mask(b.fbp, b.fbw, b.fpsm, minx, miny, maxx, maxy), b.zpages)) {
+            g_why = kWhyZ;
+            note(kWhyZ);
+            emit_all();
+        }
     }
     int sroute = 0;
     if (g_live) {  // a batch is wholly card or wholly painter, cut at a switch; lines and points are the painter's, a shape the chip draws nothing for goes with the batch it is in
@@ -6851,8 +7862,63 @@ void draw(const State &st, const Vertex *v, int count) {
             emit_all();
         }
     }
+    const bool self_read_tri = cache.mip[0] == 0 && is_self_read_tri(rec, setup, minx, miny, maxx, maxy);
+    bool self_tex = g_self_tex_shader && sroute == 0 && !(hw::enabled() && !g_live) &&
+                    !(g_tex_dump_enabled || g_tex_overrides_enabled) && self_read_tri;
+    if (self_tex && zte) {
+        const PageMask cur_fb = page_mask(setup[1], setup[2], setup[3], minx, miny, maxx, maxy);
+        const PageMask cur_z = page_mask(setup[5], setup[2], setup[6], minx, miny, maxx, maxy);
+        if (overlaps_pages(cur_fb, cur_z) ||
+            (may_write_z && !no_wrap_alias_box(setup[2], setup[6], minx, miny, maxx, maxy)))
+            self_tex = false;
+    }
+    if (!b.prims.empty() && (b.has_self_read || self_read_tri)) {
+        const int cminx = std::min(b.minx, minx), cminy = std::min(b.miny, miny);
+        const int cmaxx = std::max(b.maxx, maxx), cmaxy = std::max(b.maxy, maxy);
+        if (!injective_box(b.fbp, b.fbw, b.fpsm, cminx, cminy, cmaxx, cmaxy)) {
+            g_why = kWhyOverlap;
+            note(kWhyOverlap);
+            emit_all();
+        } else if ((b.zwrite || may_write_z) && (zte || b.zte) &&
+                   !no_wrap_alias_box(b.fbw, b.zpsm, cminx, cminy, cmaxx, cmaxy)) {
+            g_why = kWhyZ;
+            note(kWhyZ);
+            emit_all();
+        } else if (zte || b.zte) {
+            const bool grew = cminx != b.minx || cminy != b.miny || cmaxx != b.maxx || cmaxy != b.maxy;
+            const PageMask comb_fb = grew ? page_mask(b.fbp, b.fbw, b.fpsm, cminx, cminy, cmaxx, cmaxy)
+                                          : (batch_page_masks(), b.fb_box_pages);
+            const PageMask comb_z = grew ? page_mask(b.zbp, b.fbw, b.zpsm, cminx, cminy, cmaxx, cmaxy)
+                                         : b.z_box_pages;
+            if (overlaps_pages(comb_fb, comb_z)) {
+                g_why = kWhyZ;
+                note(kWhyZ);
+                emit_all();
+            }
+        }
+        if (!b.prims.empty() && !g_batch_reads.empty()) {
+            bool wrap_read = (b.zwrite || may_write_z) &&
+                             pages(b.zbp, b.fbw, b.zpsm, cminx, cminy, cmaxx, cmaxy).hi > kMemorySize;
+            for (const Range &t : g_batch_reads) {
+                if (t.hi > kMemorySize) {
+                    wrap_read = true;
+                    break;
+                }
+            }
+            if (wrap_read) {
+                g_why = kWhyOverlap;
+                note(kWhyOverlap);
+                emit_all();
+            }
+        }
+    }
     const Range &tex = cache.tex;
-    if (flags & 2u) {
+    std::uint32_t mip_lo = 0, mip_hi = 0;
+    if ((flags & 2u) && cache.mip_top) {
+        shader_mip_span(cache.mip, rec, cache.mip_top, mip_lo, mip_hi);
+        if (g_live) mip_lo = 0;  // the card path reads the base level whatever the level of detail
+    }
+    if ((flags & 2u) && !self_tex) {
         if (!b.prims.empty()) {
             batch_ranges();
             // A texture made of the upper byte of 32-bit words (PSMT8H, PSMT4HL, PSMT4HH) is not changed by a 24-bit depth buffer: the drawing
@@ -6861,19 +7927,26 @@ void draw(const State &st, const Vertex *v, int count) {
             const std::uint32_t tpsm = setup[14];
             const bool upper_byte = tpsm == PSMT8H || tpsm == PSMT4HL || tpsm == PSMT4HH;
             const bool z_untouched = upper_byte && b.zpsm == PSMZ24;
-            // The same holds for a 24-bit colour buffer: write_frame (gs.wgsl) keeps bits 24 to 31 of a PSMCT24 word. Gundam vs. Zeta Gundam
-            // keeps its font in the upper byte of its 24-bit colour buffer and reads it in thousands of small draws per menu frame (docs/gvz.md).
-            const bool fb_untouched = upper_byte && b.fpsm == PSMCT24;
-            const auto written = [&](const Range &t) { return (!fb_untouched && t.overlaps(b.fb_range.lo, b.fb_range.hi)) || (b.zwrite && !z_untouched && t.overlaps(b.z_range.lo, b.z_range.hi)); };
-            int rect[4];
-            const auto note = [&](Why why) {
-                if (g_batch_log) note_cut(why, setup, prim, minx, miny, maxx, maxy, b.prims.size() / kPrimWords, b.fbp, b.fpsm, b.zbp, b.zpsm, b.zwrite, b.minx, b.miny, b.maxx, b.maxy);
+            // The same holds for a 24-bit colour buffer (PSMCT24) or a 32-bit colour buffer whose FBMSK
+            // masks out bits 24 to 31 (0xFF000000): write_frame (gs.wgsl) keeps bits 24 to 31 untouched.
+            // Gundam vs. Zeta Gundam keeps its font in PSMCT24's upper byte, and Harry Potter
+            // and the Chamber of Secrets reads a PSMT8H alpha texture from its PSMCT32 render target while
+            // writing RGB with fbmsk 0xFF000000 in 47 strips per frame.
+            const bool fb_untouched = upper_byte && !b.fb_writes_upper;
+            const auto written = [&](const Range &t) {
+                return (!fb_untouched && (t.overlaps(b.fb_range.lo, b.fb_range.hi) ||
+                                          (b.has_self_read && (t.hi > kMemorySize || b.fb_range.hi > kMemorySize)))) ||
+                       (b.zwrite && !z_untouched && (t.overlaps(b.z_range.lo, b.z_range.hi) ||
+                                                     (b.has_self_read && (t.hi > kMemorySize || b.z_range.hi > kMemorySize))));
             };
+            int rect[4];
             if (cache.mip_top) {
-                // Check each mip level individually so disjoint levels do not falsely overlap fb/z.
-                // The rectangle and word-set tests below know only the base level: a shape that reads other levels too is cut off whenever any level was drawn on.
+                // Check only the mip levels this primitive can actually reach (mip_span), individually,
+                // so disjoint or unallocated mip levels do not falsely cut batches.
+                // The rectangle and word-set tests below know only the base level and its one filter and sampling place: a setup with mip levels is cut off
+                // whenever any reachable level was drawn on, also when only the base level is reachable.
                 bool mip_hit = false;
-                for (std::uint32_t n = 0; n <= cache.mip_top; ++n) {
+                for (std::uint32_t n = mip_lo; n <= mip_hi; ++n) {
                     if (written(cache.mip_levels[n])) { mip_hit = true; break; }
                 }
                 if (mip_hit) {
@@ -6884,13 +7957,21 @@ void draw(const State &st, const Vertex *v, int count) {
             } else if (written(tex)) {
                 // The tests below are page and box tests. A sprite that reads the memory of the frame in another layout (indices of 8 bits read as the pixels of 32 bits, a
                 // texture window with wrap mode 3) is cut off by them although it often touches no word that an earlier shape wrote: exact_clear looks at the words.
-                const bool exact_ok = prim == 6 && !shares_frame(setup, b);
+                // MMAG nearest with another reduction filter: a pixel may read bilinear although the setup's flag (what sprite_taps goes by) says nearest.
+                const bool wider = cache.mip[0] && !(flags & 16384u);
+                const bool exact_ok = prim == 6 && !wider && !shares_frame(setup, b);
                 const auto exact_join = [&]() {
                     Range reads;
                     // the depth words the batch writes are in the word sets too (exact_add): a sprite whose reads only share pages with them joins
                     return exact_clear(rec, setup, minx, miny, maxx, maxy, reads, b.zwrite && !z_untouched);
                 };
-                if (!texel_rect(setup, v, count, prim, fst, rect)) {
+                // Upscaled 2D-rect triangles under EDGE_CLAMP can clamp sample positions across their diagonal,
+                // extrapolating UV/STQ outside the vertex texel_rect() (the hardware path does the same in hwdraw.cpp).
+                const bool edge_clamp_extrap = b.has_self_read && g_scale > 1 && g_scale_edges &&
+                                               (rec[1] & kKindMask) == 0 && u2f(rec[25]) == 0.0f && u2f(rec[26]) == 0.0f &&
+                                               (u2f(rec[4]) == u2f(rec[6]) || u2f(rec[6]) == u2f(rec[8]) || u2f(rec[8]) == u2f(rec[4])) &&
+                                               (u2f(rec[5]) == u2f(rec[7]) || u2f(rec[7]) == u2f(rec[9]) || u2f(rec[9]) == u2f(rec[5]));
+                if (edge_clamp_extrap || !texel_rect(setup, v, count, prim, fst, rect)) {
                     if (!exact_ok || !exact_join()) {
                         g_why = kWhyTexel;
                         note(kWhyTexel);
@@ -6899,14 +7980,44 @@ void draw(const State &st, const Vertex *v, int count) {
                 } else {
                     const Range used = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
                     const bool small = rect[2] - rect[0] < 64 && rect[3] - rect[1] < 64;
-                    const bool cached = b.texflushes == g_texflushes && small && shares_frame(setup, b);
                     const bool same = shares_frame(setup, b);
-                    bool frame = !cached && (same ? drawn_under(b, rect) : used.overlaps(b.fb_range.lo, b.fb_range.hi));
-                    // A sprite in the frame's own layout that the spare texel of texel_rect alone puts over an earlier shape: what it really reads (sprite_rect) decides.
-                    // Its reads come from the batch's snapshot (snapshot_batch takes read_rect, which still spares the texel), so a later shape writing them changes nothing.
+                    const bool cached = !b.has_self_read && !self_read_tri && b.texflushes == g_texflushes && small && same &&
+                                        !(prim == 6 && fst && !(flags & 16384u) && aligned_sprite(rec, true));
+                    const bool phys_fb = b.has_self_read && (used.hi > kMemorySize || b.fb_range.hi > kMemorySize ||
+                                                             !injective_box(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]));
+                    bool frame = false;
+                    if (!fb_untouched && !cached) {
+                        if (phys_fb) {
+                            batch_page_masks();
+                            frame = overlaps_pages(page_mask(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]), b.fb_box_pages);
+                        } else {
+                            frame = same ? drawn_under(b, rect) : used.overlaps(b.fb_range.lo, b.fb_range.hi);
+                        }
+                    }
+                    // A sprite that the spare texel of texel_rect alone puts over an earlier shape (same layout) or an adjacent frame buffer (different layout):
+                    // what it really reads (sprite_rect) decides.
                     int taps[4] = {-1, -1, -1, -1};
-                    if (frame && same && prim == 6 && sprite_rect(rec, setup, minx, miny, maxx, maxy, taps) && !drawn_under(b, taps)) frame = false;
-                    const bool zhit = b.zwrite && !z_untouched && used.overlaps(b.z_range.lo, b.z_range.hi);
+                    if (frame && prim == 6 && !wider && sprite_rect(rec, setup, minx, miny, maxx, maxy, taps)) {
+                        const Range tap_used = region(setup[12], setup[13], setup[14], taps[0], taps[1], taps[2], taps[3]);
+                        if (b.has_self_read && (tap_used.hi > kMemorySize || b.fb_range.hi > kMemorySize ||
+                                                !injective_box(setup[12], setup[13], setup[14], taps[0], taps[1], taps[2], taps[3]))) {
+                            batch_page_masks();
+                            if (!overlaps_pages(page_mask(setup[12], setup[13], setup[14], taps[0], taps[1], taps[2], taps[3]), b.fb_box_pages))
+                                frame = false;
+                        } else if (same ? !drawn_under(b, taps) : !tap_used.overlaps(b.fb_range.lo, b.fb_range.hi)) {
+                            frame = false;
+                        }
+                    }
+                    bool zhit = false;
+                    if (b.zwrite && !z_untouched) {
+                        if (b.has_self_read && (used.hi > kMemorySize || b.z_range.hi > kMemorySize ||
+                                                !injective_box(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]))) {
+                            batch_page_masks();
+                            zhit = overlaps_pages(page_mask(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]), b.z_box_pages);
+                        } else {
+                            zhit = used.overlaps(b.z_range.lo, b.z_range.hi);
+                        }
+                    }
                     if ((frame || zhit) && !(exact_ok && exact_join())) {
                         if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) {
                             int hit = -1;
@@ -6938,11 +8049,21 @@ void draw(const State &st, const Vertex *v, int count) {
         b.zpsm = setup[6];
         b.zte = false;
         b.zwrite = false;
+        b.zpages = {};
+        b.fb_writes_upper = false;
+        b.has_self_tex = false;
+        b.has_self_read = false;
         b.route = sroute;
         b.rx1 = -2;
+        b.setup_mip_mask = 0;
+        b.pm_x1 = -2;
     }
     b.zte = b.zte || zte;
-    b.zwrite = b.zwrite || (zte && !(flags & 32u));
+    if (may_write_z) {
+        b.zwrite = true;
+        add_pages(b.zpages, b.zbp, b.fbw, b.zpsm, minx, miny, maxx, maxy);
+    }
+    b.fb_writes_upper = b.fb_writes_upper || (b.fpsm != PSMCT24 && !(b.fpsm == PSMCT32 && (setup[4] & 0xFF000000u) == 0xFF000000u));
     const std::size_t setups = b.setups.size() / kSetupWords;
     std::uint32_t setup_index;
     bool new_setup = false;
@@ -6964,15 +8085,21 @@ void draw(const State &st, const Vertex *v, int count) {
             }
         }
         b.setup_serial = cache.serial;
+        b.setup_mip_mask = 0;
     }
     if (cache.mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
-    if (new_setup && (flags & 2u)) {
-        for (std::uint32_t n = 0; n <= cache.mip_top; ++n) {
-            const Range &lvl = cache.mip_levels[n];
-            if (g_batch_reads.empty() || g_batch_reads.back().lo != lvl.lo || g_batch_reads.back().hi != lvl.hi) {
-                bool known = false;
-                for (const Range &t : g_batch_reads) known = known || (t.lo <= lvl.lo && lvl.hi <= t.hi);
-                if (!known) g_batch_reads.push_back(lvl);
+    if ((flags & 2u) && !self_tex) {
+        const std::uint8_t want = static_cast<std::uint8_t>(((1u << (mip_hi + 1u)) - 1u) & ~((1u << mip_lo) - 1u));
+        if (new_setup || (want & ~b.setup_mip_mask)) {
+            for (std::uint32_t n = mip_lo; n <= mip_hi; ++n) {
+                if (!new_setup && (b.setup_mip_mask & (1u << n))) continue;
+                b.setup_mip_mask |= static_cast<std::uint8_t>(1u << n);
+                const Range &lvl = cache.mip_levels[n];
+                if (g_batch_reads.empty() || g_batch_reads.back().lo != lvl.lo || g_batch_reads.back().hi != lvl.hi) {
+                    bool known = false;
+                    for (const Range &t : g_batch_reads) known = known || (t.lo <= lvl.lo && lvl.hi <= t.hi);
+                    if (!known) g_batch_reads.push_back(lvl);
+                }
             }
         }
     }
@@ -6986,6 +8113,46 @@ void draw(const State &st, const Vertex *v, int count) {
             if (rendered(pages(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3])) ||
                 (!b.prims.empty() && used.overlaps(b.fb_range.lo, b.fb_range.hi)))
                 rec[1] |= kUpscaledSource;
+        }
+    }
+    // Upscaled, a 1:1 half-texel-centred nearest rectangular copy triangle (u = x + ou + 0.5, v = y + ov + 0.5) evaluates at
+    // sub-pixel positions px = x + sub/SCALE, so sub-samples with sub/SCALE >= 0.5 cross into texel (x + ou + 1).
+    // Shifting its vertex coordinates by (0.5/SCALE - 0.5) (the same pixel-centre offset sprites use in gs.wgsl) places every
+    // sub-sample at (x + ou) + (sub + 0.5)/SCALE, so floor() lands on texel (x + ou) across scales, edge rules, render targets,
+    // CPU-uploaded textures, indexed formats, and both the compute and hardware shaders without depending on batch cuts.
+    // For 1:1 self-reading triangles when kSelfTex cannot be used (card path, offline replay, depth aliasing, texture
+    // overrides, or an external shader without self_tex), reconstruct exact u = x + 0.5/SCALE, v = y + 0.5/SCALE at all
+    // three vertices so even EDGE_CLAMP extrapolation outside the triangle lands strictly on each pixel's own texel (x, y).
+    if (self_read_tri) b.has_self_read = true;
+    if (self_tex) {
+        rec[1] |= kSelfTex;
+        b.has_self_tex = true;
+    } else if (g_scale > 1 && (rec[1] & kKindMask) == 0 && (flags & 2u) && !(flags & 16384u) && cache.mip[0] == 0) {
+        if (self_read_tri) {
+            const float centre = 0.5f / static_cast<float>(g_scale);
+            const float ftw = static_cast<float>(1u << (setup[15] & 0xFFu));
+            const float fth = static_cast<float>(1u << (setup[15] >> 8));
+            for (int i = 0; i < 3; ++i) {
+                const float vx = u2f(rec[4 + i * 2]);
+                const float vy = u2f(rec[5 + i * 2]);
+                if (fst) {
+                    rec[15 + i * 3] = f2u((vx + centre) * 16.0f);
+                    rec[16 + i * 3] = f2u((vy + centre) * 16.0f);
+                } else {
+                    const float q = u2f(rec[17 + i * 3]);
+                    rec[15 + i * 3] = f2u(((vx + centre) / ftw) * q);
+                    rec[16 + i * 3] = f2u(((vy + centre) / fth) * q);
+                }
+            }
+        } else if (is_centred_1to1_rect_tri(rec, setup, fst)) {
+            const float delta = 0.5f / static_cast<float>(g_scale) - 0.5f;
+            const float q = fst ? 1.0f : u2f(rec[17]);
+            const float du_rec = fst ? (delta * 16.0f) : (delta * q / static_cast<float>(1u << (setup[15] & 0xFFu)));
+            const float dv_rec = fst ? (delta * 16.0f) : (delta * q / static_cast<float>(1u << (setup[15] >> 8)));
+            for (int i = 0; i < 3; ++i) {
+                rec[15 + i * 3] = f2u(u2f(rec[15 + i * 3]) + du_rec);
+                rec[16 + i * 3] = f2u(u2f(rec[16 + i * 3]) + dv_rec);
+            }
         }
     }
     rec[0] = setup_index;
@@ -7010,6 +8177,159 @@ void draw(const State &st, const Vertex *v, int count) {
         g_why = kWhySize;
         emit_all();
     }
+}
+
+// Batched triangle-strip submission: hoists strip-invariant state, setup-cache, hazard, and capacity checks
+// out of the per-triangle loop and writes triangle records directly into g_batch.prims. Falls back to
+// per-triangle draw() whenever mipmaps, the centred 1:1 copies of an upscaled picture, a smooth texture above 1x that may lie on pages
+// the GS drew (kUpscaledSource; asked once per strip, for all its pages), fb/z texture overlap, a shared fb/z page, or live/trace modes are active so output is bit-for-bit identical (tests/draw_strip.cpp).
+void draw_strip(const State &st, const Vertex *v, int verts, std::uint64_t draw_mask) {
+    if (verts < 3 || !draw_mask) return;
+    const auto fallback = [&](int start) {
+        for (int i = start; i <= verts - 3; ++i)
+            if ((draw_mask >> i) & 1ull) draw(st, v + i, 3);
+    };
+    if (g_live || stat::g_on || (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) ||
+        g_exact.pending_valid || g_exact.state == 1) [[unlikely]] {
+        fallback(0);
+        return;
+    }
+    if (g_image.active && !g_image.pending.empty()) [[unlikely]] flush_image();
+    std::uint64_t attr = st.prim;
+    if (!(st.prmodecont & 1u)) attr = (st.prim & 7u) | (st.prmode & ~7ull);
+    const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
+    if (prim != 4u) [[unlikely]] {
+        fallback(0);
+        return;
+    }
+    SetupCache &cache = g_setup_cache;
+    Batch &b = g_batch;
+    int i = 0;
+    // If the cache is stale or this strip starts/switches a batch or setup, let draw() handle the first
+    // drawn triangle(s) until the batch is open with matching key and setup_serial.
+    while (i <= verts - 3 && (cache.generation != g_setup_generation || cache.attr != attr || cache.clut != g_clut_slot ||
+                              b.prims.empty() || b.key != cache.key || b.setup_serial != cache.serial)) {
+        if ((draw_mask >> i) & 1ull) draw(st, v + i, 3);
+        ++i;
+    }
+    if (i > verts - 3) return;
+    if (b.has_self_read) {  // draw() asks for every further shape whether the grown box makes frame and depth pages meet or wrap
+        fallback(i);
+        return;
+    }
+    const std::uint32_t *setup = cache.setup;
+    const std::uint32_t flags = cache.flags;
+    if (cache.mip_top || (g_scale > 1 && (flags & 2u) && !(flags & 16384u) && !cache.mip[0])) {
+        fallback(i);
+        return;
+    }
+    const int scax0 = static_cast<int>(setup[10] & 0xFFFFu), scax1 = static_cast<int>(setup[10] >> 16);
+    const int scay0 = static_cast<int>(setup[11] & 0xFFFFu), scay1 = static_cast<int>(setup[11] >> 16);
+    const int sx0 = std::max(scax0, 0), sy0 = std::max(scay0, 0);
+    const int sx1 = std::min(scax1, 2047), sy1 = std::min(scay1, 2047);
+    const SetupWrites writes = setup_writes(setup, flags);
+    if (b.zwrite && writes.colour_without_depth) {
+        // draw() cuts the batch before a shape whose colour lands on pages that still wait for depth writes (zpages); no such page anywhere in
+        // the scissor box: no triangle of the strip needs the question.
+        PageMask depth = b.zpages;
+        if (writes.depth) add_pages(depth, b.zbp, b.fbw, b.zpsm, sx0, sy0, sx1, sy1);
+        if (overlaps_pages(page_mask(b.fbp, b.fbw, b.fpsm, sx0, sy0, sx1, sy1), depth)) {
+            fallback(i);
+            return;
+        }
+    }
+    if (flags & 2u) {
+        // Verify once that cache.tex cannot overlap either the batch's existing fb/z ranges or any
+        // pixel within the strip's scissor box; otherwise fall back to per-triangle hazard checks.
+        batch_ranges();
+        const Range fb_max = (sx0 <= sx1 && sy0 <= sy1) ? region(b.fbp, b.fbw, b.fpsm, sx0, sy0, sx1, sy1) : Range{};
+        // At scale > 1, bilinear textures only need kUpscaledSource if any reachable texel page was
+        // rendered by the GS or overlaps the current batch's fb_range (including pixels this strip may
+        // add within the scissor box). Most 3D geometry uses CPU-uploaded textures where neither holds,
+        // so checking the full texture once lets the entire strip stay batched at 2x/3x/4x.
+        if (g_scale > 1 && (flags & 16384u) &&
+            (rendered(cache.tex_pages) || cache.tex_pages.overlaps(b.fb_range.lo, b.fb_range.hi) ||
+             cache.tex_pages.overlaps(fb_max.lo, fb_max.hi))) {
+            fallback(i);
+            return;
+        }
+        const std::uint32_t tpsm = setup[14];
+        const bool upper_byte = tpsm == PSMT8H || tpsm == PSMT4HL || tpsm == PSMT4HH;
+        const bool z_untouched = upper_byte && b.zpsm == PSMZ24;
+        const bool fb_untouched = upper_byte && !b.fb_writes_upper;
+        const Range &tex = cache.tex;
+        if (sx0 <= sx1 && sy0 <= sy1) {
+            if (!fb_untouched) {
+                if (tex.overlaps(b.fb_range.lo, b.fb_range.hi) || tex.overlaps(fb_max.lo, fb_max.hi)) {
+                    fallback(i);
+                    return;
+                }
+            }
+            if (b.zwrite && !z_untouched) {
+                const Range z_max = region(b.zbp, b.fbw, b.zpsm, sx0, sy0, sx1, sy1);
+                if (tex.overlaps(b.z_range.lo, b.z_range.hi) || tex.overlaps(z_max.lo, z_max.hi)) {
+                    fallback(i);
+                    return;
+                }
+            }
+        }
+    }
+    const std::uint32_t rem = static_cast<std::uint32_t>((verts - 2) - i);
+    if (b.shape_count + rem >= 65536u) [[unlikely]] {
+        fallback(i);
+        return;
+    }
+    const Context &c = st.ctx[(attr >> 9) & 1u];
+    const bool fst = (flags & 16u) != 0, iip = (flags & 1u) != 0;
+    const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
+    const float samples = static_cast<float>(g_scale);
+    const std::uint32_t setup10 = setup[10], setup11 = setup[11];
+    const std::uint32_t setup_index = static_cast<std::uint32_t>(b.setups.size() / kSetupWords - 1);
+    std::uint32_t *dst = b.prims.reserve_back(static_cast<std::size_t>(rem) * kPrimWords);
+    std::uint32_t *const base = b.prims.words.words.get();
+    const std::uint32_t shapes_start = b.shape_count;
+    std::uint32_t shapes = shapes_start;
+    int minx_b = b.minx, miny_b = b.miny, maxx_b = b.maxx, maxy_b = b.maxy;
+    const bool stream_active = g_stream != nullptr || tiles_to_helper();
+    std::uint32_t zpage_w, zpage_h, zcells = ~0u;
+    page_size(b.zpsm, zpage_w, zpage_h);
+    const int zpage_x = std::countr_zero(zpage_w), zpage_y = std::countr_zero(zpage_h);
+    for (; i <= verts - 3; ++i) {
+        if (!((draw_mask >> i) & 1ull)) continue;
+        int box[4];
+        if (!prim_setup::triangle(dst, box, v + i, ofx, ofy, samples, setup10, setup11, fst, iip)) continue;
+        const int minx = box[0], miny = box[1], maxx = box[2], maxy = box[3];
+        if (minx > maxx || miny > maxy) continue;
+        dst[0] = setup_index;
+        dst[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
+        dst[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
+        dst += kPrimWords;
+        ++shapes;
+        if (writes.depth) {
+            // the corners' pages (at most 2048 / 32 of them each way): the next triangle of a strip mostly covers the same ones
+            const std::uint32_t cells = static_cast<std::uint32_t>(minx) >> zpage_x | (static_cast<std::uint32_t>(miny) >> zpage_y) << 8 |
+                                        (static_cast<std::uint32_t>(maxx) >> zpage_x) << 16 | (static_cast<std::uint32_t>(maxy) >> zpage_y) << 24;
+            if (cells != zcells) add_pages(b.zpages, b.zbp, b.fbw, b.zpsm, minx, miny, maxx, maxy);
+            zcells = cells;
+        }
+        if (minx < minx_b) minx_b = minx;
+        if (miny < miny_b) miny_b = miny;
+        if (maxx > maxx_b) maxx_b = maxx;
+        if (maxy > maxy_b) maxy_b = maxy;
+        if (stream_active && (shapes & (tiles::kStreamStep - 1)) == 0) [[unlikely]] {
+            b.prims.words.used = static_cast<std::size_t>(dst - base);
+            b.shape_count = shapes;
+            if (g_stream) tiles::feed(g_stream, b.prims.data(), shapes);
+            else if (tiles::backlog() < tiles::kMaxBacklog) g_stream = tiles::open(b.prims.data(), shapes);
+        }
+    }
+    b.prims.words.used = static_cast<std::size_t>(dst - base);
+    b.shape_count = shapes;
+    b.minx = minx_b;
+    b.miny = miny_b;
+    b.maxx = maxx_b;
+    b.maxy = maxy_b;
+    if (cache.mip[0]) g_filter_shapes += (shapes - shapes_start);
 }
 
 void image_begin(const State &s) {
@@ -7044,6 +8364,26 @@ void image_data(const std::uint8_t *data, std::size_t bytes) {
     im.pending.insert(im.pending.end(), data, data + bytes);
 }
 
+bool image_progress(std::uint32_t &x, std::uint32_t &y, std::uint8_t (&part)[4], std::uint32_t &part_bytes) {
+    flush_image();
+    const Image &im = g_image;
+    if (!im.active || !im.rrw) return false;
+    x = im.done % im.rrw;
+    y = im.done / im.rrw;
+    part_bytes = static_cast<std::uint32_t>(std::min<std::size_t>(im.pending.size(), sizeof part));
+    std::copy_n(im.pending.begin(), part_bytes, part);
+    return true;
+}
+
+void image_resume(const State &s, std::uint32_t x, std::uint32_t y, const std::uint8_t *part, std::uint32_t part_bytes) {
+    g_image = Image{};
+    image_begin(s);
+    Image &im = g_image;
+    im.done = std::min(y * im.rrw + x, im.total);
+    im.pending.assign(part, part + part_bytes);
+    im.active = im.done < im.total;
+}
+
 void local_copy(const State &s) {
     g_why = kWhyCopy;
     flush_all();
@@ -7069,7 +8409,7 @@ void local_copy(const State &s) {
     mark_rendered(pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
                         static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
                         (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1));
-    if (g_dec_on)
+    if (track_ids())
         stamp_pages(pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
                           static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
                           (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1),
@@ -7326,7 +8666,11 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
         submit();
     }
     const std::uint32_t psm = static_cast<std::uint32_t>(tex0 >> 20) & 0x3Fu;
-    const std::uint32_t cpsm = (static_cast<std::uint32_t>(tex0 >> 51) & 0xFu) == 0 ? PSMCT32 : static_cast<std::uint32_t>(tex0 >> 51) & 0xFu;
+    // 24-bit CPSM still reads 32-bit palette entries (see gs.cpp read_clut):
+    // normalizing here keeps rec[3] and region() on the 32-bit container;
+    // page_size(PSMCT24) == page_size(PSMCT32) so the range is unchanged.
+    const std::uint32_t cpsm_raw = static_cast<std::uint32_t>(tex0 >> 51) & 0xFu;
+    const std::uint32_t cpsm = (cpsm_raw == 0 || cpsm_raw == PSMCT24) ? PSMCT32 : cpsm_raw;
     const std::uint32_t next = (g_clut_slot + 1) % kClutSlots;
     const std::uint32_t tc = static_cast<std::uint32_t>(texclut);
     const std::uint32_t cbp = static_cast<std::uint32_t>(tex0 >> 37) & 0x3FFFu, csm = static_cast<std::uint32_t>(tex0 >> 55) & 1u;
@@ -7344,12 +8688,13 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
                    : region(cbp, 1, cpsm, 0, 0, 15, 15);
     queue_pre(op);
-    if ((g_tex_dump_enabled || g_tex_overrides_enabled) && !g_swizzle.empty() && g_state_vram_1x.size() >= kMemorySize) {
+    if ((g_tex_dump_enabled || g_tex_overrides_enabled || !g_tex_pack.empty()) && !g_swizzle.empty() &&
+        g_state_vram_1x.size() >= kMemorySize) {
         flush_pending_vram_copies_overlapping(op.range.lo, op.range.hi);
         if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
         g_dump_clut[next] = g_dump_clut[g_clut_slot];
         std::uint32_t f[5];
-        fmt_words(cpsm, cbp, csm ? cbw : 1u, f);
+        fmt_words(cpsm == PSMCT24 ? PSMCT32 : cpsm, cbp, csm ? cbw : 1u, f);
         const bool eight = rec[6] != 0;
         const std::uint32_t csa = rec[5], start = csm ? (csa * 16u) & 511u : eight ? 0u : (csa & 15u) * 16u;
         const std::uint32_t count = eight ? 256u : 16u;
@@ -7369,7 +8714,7 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
             g_dump_clut[next][(start + k) & 511u] = read_pixel_1x(f, x, y);
         }
     }
-    if (g_dec_on) id_clut(op.rec);
+    if (track_ids()) id_clut(op.rec);
     if (g_live) hw::pal_clut(g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, psm == PSMT8 || psm == PSMT8H);  // after queue_pre (a pending batch that overwrites the palette was flushed by it)
     if (hwcache::g_on) hwcache::clut_load(g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, (psm == PSMT8 || psm == PSMT8H) ? 1u : 0u, cbw, cou, cov);
     g_clut_slot = next;
@@ -7382,6 +8727,10 @@ void flush() {
     if (g_mode == Mode::off) return;
     flush_all();
     submit();
+    ++g_frame_no;
+    g_pack_wait_frame.clear();   // the files that did not fit wait for one frame only
+    g_pack_read_bytes = 0;       // the budgets are per frame
+    g_pack_decoded_bytes = 0;
     wt::frame();
     if (stat::g_on) stat::frame_end();
     dec_stat_frame();
@@ -7422,9 +8771,11 @@ void flush() {
     else if (g_vblanks + 1 == g_bench.vblank) bench_start();
 }
 
-void wait_idle() {
-    flush_all();
-    submit();
+void wait_idle(bool submit_pending) {
+    if (submit_pending) {
+        flush_all();
+        submit();
+    }
     post::drain();
     bool done = false;
     WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
@@ -7606,7 +8957,7 @@ bool trip_restore(std::uint32_t slot, std::uint32_t offset, std::uint32_t bytes)
     if (g_scale == 1)
         for (std::uint64_t at = r.lo; at < r.hi; at += 8192) g_rendered[(at >> 13) & 511u] = false;
     else mark_rendered(r);
-    if (g_dec_on) stamp_pages(r, g_scale != 1);
+    if (track_ids()) stamp_pages(r, g_scale != 1);
     return true;
 }
 
@@ -7643,19 +8994,21 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     dec_reset();  // memory and palette are new: nothing kept is valid
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;
-    if ((g_tex_overrides_enabled || g_tex_dump_enabled) && from > 0 && vram.size() >= words * from) {
+    if ((g_tex_overrides_enabled || g_tex_dump_enabled || !g_tex_pack.empty()) && from > 0 && vram.size() >= words * from) {
         std::memset(g_dbp_tex_key, 0, sizeof g_dbp_tex_key);
         std::memset(g_dbp_whole_upload, 0, sizeof g_dbp_whole_upload);
+        clear_tex_shapes();
         g_pending_vram_copies.clear();
         g_pending_vram_bytes.clear();
         g_ident_tex_key.clear();
+        g_pack_hash_memo.clear();  // the video memory the names were hashed from is replaced wholesale
         g_state_vram_1x.resize(kMemorySize);
         for (std::size_t w = 0; w < words; ++w) {
             const std::uint32_t word = vram[w * from];
             std::memcpy(&g_state_vram_1x[w * 4], &word, 4);
         }
     }
-    if ((g_tex_dump_enabled || g_tex_overrides_enabled) && clut.size() >= kClutEntries) {
+    if ((g_tex_dump_enabled || g_tex_overrides_enabled || !g_tex_pack.empty()) && clut.size() >= kClutEntries) {
         if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
         std::memcpy(g_dump_clut[g_clut_slot].data(), clut.data(), kClutEntries * 4);
     }
@@ -7749,8 +9102,9 @@ void apply_scale_request() {
             submit();
             wait_idle();
             dec_reset();
-            g_override_used = 0;
-            for (auto &kv : g_tex_index) kv.second.cached_dec = 0xFFFFFFFFu, kv.second.kept.clear(), kv.second.dirty = true;
+            g_override_arena.reset();
+            g_pack_decoded.clear();
+            for (auto &kv : g_tex_index) kv.second.cached_dec = 0xFFFFFFFFu, kv.second.alloc = nullptr, kv.second.fail_frame = 0, kv.second.dirty = true;
         }
     }
     if (const int sharp = g_sharp_request.exchange(-1); sharp >= 0 && g_make_pipeline_at && static_cast<std::uint32_t>(sharp) != g_sharp_2d) {
@@ -7907,6 +9261,12 @@ void stats() {
     std::fprintf(stderr, "[gpu] mipmaps: %llu setups (%llu shapes) read levels above 0, %llu setups (%llu shapes) only pick the filter per pixel\n",
                  static_cast<unsigned long long>(g_mip_setups), static_cast<unsigned long long>(g_mip_shapes), static_cast<unsigned long long>(g_filter_setups),
                  static_cast<unsigned long long>(g_filter_shapes));
+    if (!g_tex_pack.empty()) {
+        std::fprintf(stderr, "[gpu] texture pack (%s at exit): %u lookups, %u hits, %u misses, %zu decoded (%u / %u KiB), %u evictions",
+                     ps2::tex_pack_on() ? "on" : "off", g_pack_lookups, g_pack_hits, g_pack_misses, g_pack_decoded.size(),
+                     static_cast<unsigned>(g_override_arena.used() >> 8), static_cast<unsigned>(g_override_capacity >> 8), g_pack_evictions);
+        std::fprintf(stderr, "\n");
+    }
 }
 
 void configure_surface() {
@@ -8124,6 +9484,28 @@ void resize_surface(std::uint32_t width, std::uint32_t height) {
 
 bool has_surface() { return g_surface != nullptr; }
 
+template <typename T> static void release(T &handle, void (*drop)(T)) {
+    if (handle) drop(handle);
+    handle = nullptr;
+}
+
+void detach_surface() {
+    if (!g_surface) return;
+    wait_idle();
+    release(g_blit_group, wgpuBindGroupRelease);
+    release(g_blit_params, wgpuBufferRelease);
+    release(g_blit, wgpuRenderPipelineRelease);
+    wgpuSurfaceUnconfigure(g_surface);
+    release(g_surface, wgpuSurfaceRelease);
+#ifndef __EMSCRIPTEN__
+    wgpuDevicePoll(g_device, true, nullptr);  // the swap chain goes now: a window takes only one
+#endif
+    g_have_previous = false;
+    ++g_picture_epoch;
+}
+
+bool can_suspend() { return !hw::enabled() && !g_live && !hwcache::g_on && !g_bench.configured && !g_profile_out; }
+
 // PS2_PRESENT_LOG=1: once a second, where the window thread spent its time handing pictures to the screen (milliseconds per picture).
 // "acquire" is the wait for the next picture of the swap chain: it is long when the graphics chip is still busy with the earlier ones.
 struct PresentLog {
@@ -8255,7 +9637,7 @@ std::uint32_t scale() { return g_scale; }
 // At most kMaxSkipped in a row, so a window that lost its picture (a resize, a cover) gets one soon anyway.
 struct SamePicture {
     bool valid = false;
-    std::uint32_t key[29] = {};
+    std::uint32_t key[30] = {};
     std::uint64_t work = 0;
     unsigned skipped_in_row = 0;
     std::uint64_t skipped = 0, shown = 0, checked = 0, mismatched = 0, looked = 0, hash = 0;
@@ -8272,11 +9654,12 @@ std::uint64_t picture_work() {  // everything given to the chip that is not the 
     return total;
 }
 
-void picture_key(const DisplaySource &src, std::uint32_t (&key)[29]) {
+void picture_key(const DisplaySource &src, std::uint32_t (&key)[30]) {
     const DisplayOverlay &o = src.overlay;
-    const std::uint32_t words[29] = {src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 1u : 0u, o.active ? 1u : 0u, o.fbp, o.fbw, o.psm, o.dbx, o.dby,
+    const std::uint32_t words[30] = {src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 1u : 0u, o.active ? 1u : 0u, o.fbp, o.fbw, o.psm, o.dbx, o.dby,
                                      static_cast<std::uint32_t>(o.x), static_cast<std::uint32_t>(o.y), o.width, o.height, g_surface_width, g_surface_height,
-                                     g_options.widescreen ? 1u : 0u, ps2::video_options(), g_scale, g_overlay.on ? 1u : 0u, g_overlay.x, g_overlay.y, g_overlay.width, g_overlay.height, g_picture_epoch};
+                                     g_options.widescreen ? 1u : 0u, ps2::video_options(), g_scale, g_overlay.on ? 1u : 0u, g_overlay.x, g_overlay.y, g_overlay.width, g_overlay.height, g_picture_epoch,
+                                     static_cast<std::uint32_t>(ps2::deinterlace_mode())};
     std::memcpy(key, words, sizeof words);
 }
 
@@ -8343,7 +9726,7 @@ bool show_picture(const DisplaySource &src, bool from_store) {
         return drops != 0 || g_lens[1] > 0.01f;
     }();
     if (skip_same && !g_live && !moving) {
-        std::uint32_t key[29];
+        std::uint32_t key[30];
         picture_key(src, key);
         const std::uint64_t work = picture_work();
         const bool same = g_same.valid && g_same.work == work && g_same.skipped_in_row < kMaxSkipped && std::memcmp(key, g_same.key, sizeof key) == 0;
@@ -8377,7 +9760,7 @@ bool show_picture(const DisplaySource &src, bool from_store) {
     log.skipped(false);
     const std::uint32_t current = field_base(g_field), previous = field_base(g_field + 1);
     static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
-    const bool blend = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
+    g_blend_fields = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
     if (from_store) {
         g_copy_job = CopyJob{true, false, current, static_cast<std::uint64_t>(src.width) * g_scale * src.height * g_scale};   // (SMAA is in it)
     } else {
@@ -8391,7 +9774,7 @@ bool show_picture(const DisplaySource &src, bool from_store) {
     float vw, vh;
     picture_view(sw, sh, vw, vh);
     write_lens();
-    const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u, static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+    const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
     post::drain();  // the last picture is presented before this one's acquire
     std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
     post::g_blit_pending = true;
@@ -8409,6 +9792,7 @@ bool show_picture(const DisplaySource &src, bool from_store) {
     if (faked && fake.status) st.status = static_cast<WGPUSurfaceGetCurrentTextureStatus>(fake.status);
     else {
         wt::Scope s(wt::kAcquire);
+        ps2::card_wait::Scope waiting;
         wgpuSurfaceGetCurrentTexture(g_surface, &st);
     }
     ps2::hitch::enter_present_stage(nullptr);
@@ -8622,7 +10006,6 @@ bool make_overlay_pipeline() {
     g_overlay.pipeline = wgpuDeviceCreateRenderPipeline(g_device, &rd);
     wgpuShaderModuleRelease(module);
     wgpuPipelineLayoutRelease(pipeline_layout);
-    g_overlay.rect = make_buffer(16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
     if (!g_overlay.pipeline) std::fprintf(stderr, "[gpu] cannot make the overlay's pipeline: the quick menu is not shown\n");
     return g_overlay.pipeline != nullptr;
 }
@@ -8637,6 +10020,7 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
         return;
     }
     if (!g_overlay.pipeline && !make_overlay_pipeline()) return;
+    if (!g_overlay.rect) g_overlay.rect = make_buffer(16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
     const std::uint64_t bytes = static_cast<std::uint64_t>(width) * height * 4;
     if (bytes > g_overlay.capacity) {
         if (g_overlay.group) wgpuBindGroupRelease(g_overlay.group);
@@ -8673,13 +10057,13 @@ bool present_again() {
     apply_scale_request();   // rawdanger-recomp: our live change (1 to 8x), in place of upstream's
     if (!g_have_previous) return false;
     // the same picture as the last present (its fields are still in the scratch buffer: the game draws nothing while it waits), with the
-    // window's size and the picture look of now
+    // window's size, the picture look and the Deinterlace choice of now
     const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
     float vw, vh;
     picture_view(sw, sh, vw, vh);
     write_lens();
-    const std::uint32_t tail[3] = {static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
-    wgpuQueueWriteBuffer(g_queue, g_blit_params, 20, tail, sizeof tail);
+    const std::uint32_t tail[4] = {blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+    wgpuQueueWriteBuffer(g_queue, g_blit_params, 16, tail, sizeof tail);
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     wgpuSurfaceGetCurrentTexture(g_surface, &st);
     if (st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
@@ -8787,6 +10171,85 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
     height = src.height * g_scale;
     rgba.resize(static_cast<std::size_t>(width) * height);
     read_back(g_scratch, rgba.size() * 4, rgba.data());
+    return true;
+}
+
+static bool g_suspended = false;
+
+bool suspended() { return g_suspended; }
+
+void suspend() {
+    if (g_mode == Mode::off) return;
+    detach_surface();
+    finish_downloads();
+    wait_idle();
+    finish_tiles(false);
+    drop_stream();
+    for (bool waiting = true; waiting;) {  // pictures on their way to display_async
+        waiting = false;
+        for (Copy &c : g_copies) waiting = waiting || (c.busy && !c.ready);
+        if (waiting) pump();
+    }
+    for (Copy &c : g_copies) {
+        if (c.ready) wgpuBufferUnmap(c.buffer);
+        release(c.buffer, wgpuBufferRelease);
+        c = Copy{};
+    }
+    for (PendingDownload &p : g_pending) {
+        release(p.buffer, wgpuBufferRelease);
+        p = PendingDownload{};
+    }
+    for (TripCopy &t : g_trip) {
+        release(t.buffer, wgpuBufferRelease);
+        t = TripCopy{};
+    }
+    release(g_overlay.group, wgpuBindGroupRelease);
+    release(g_overlay.pixels, wgpuBufferRelease);
+    release(g_overlay.rect, wgpuBufferRelease);
+    g_overlay.capacity = 0;
+    g_overlay.on = false;
+    release(g_group, wgpuBindGroupRelease);
+    while (g_query_pending && !g_query_ready) pump();  // its map callback sets one of the two
+    if (g_query_ready) wgpuBufferUnmap(g_query_read);
+    g_query_ready = g_query_pending = false;
+    // Every buffer goes, small ones too: wgpu puts them into shared blocks of 64 to 256 MB, and 16 bytes keep a whole block. It always keeps the
+    // block that is emptied last, so the ones in the first and smallest block (the first that make_memory makes) go at the end.
+    for (WGPUBuffer *b : {&g_params, &g_data, &g_scratch, &g_cache, &g_decoded, &g_query_resolve, &g_query_read, &g_vram, &g_tables, &g_clut, &g_readback}) release(*b, wgpuBufferRelease);
+    g_params_size = g_data_size = 0;
+    // what the upload cache held went with its memory
+    flush_pending_vram_copies();
+    g_cache_index.clear();
+    g_cache_ring.clear();
+    g_cache_seen.clear();
+    g_cache_head = 0;
+    g_image = Image{};
+    g_last_src = {};
+    g_same.valid = false;
+    g_mode = g_current_mode = Mode::off;
+    g_suspended = true;
+#ifndef __EMSCRIPTEN__
+    wgpuDevicePoll(g_device, true, nullptr);
+#endif
+}
+
+bool resume(std::uint32_t wanted_scale) {
+    if (!g_suspended) return false;
+    wanted_scale = std::clamp<std::uint32_t>(wanted_scale, 1u, 4u);
+    const bool other_scale = wanted_scale != g_scale;
+    g_scale = wanted_scale;
+    if (other_scale) {
+        tiles::configure(static_cast<int>(g_scale), g_tile, g_strips, g_strip_ratio);
+        g_strips = tiles::strips() != 0;
+        if (!compile_pipelines()) return false;
+    }
+    make_memory();
+    if (!g_vram || !g_scratch || !g_decoded || !g_readback) return false;
+    dec_reset();
+    ensure_capacity();
+    ps2::set_video_scale(g_scale);
+    ps2::set_tex_pack_loaded(!g_tex_pack.empty());  // the other renderer may have found no file it can read
+    g_mode = g_current_mode = Mode::primary;
+    g_suspended = false;
     return true;
 }
 
