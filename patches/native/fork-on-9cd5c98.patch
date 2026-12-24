@@ -10935,10 +10935,74 @@ index 735efdf..98b4fb2 100644
              ps2::wait_render_work(4);
          }
 diff --git a/recomp/codegen.cpp b/recomp/codegen.cpp
-index 79079ee..4ef4833 100644
+index 79079ee..94a4493 100644
 --- a/recomp/codegen.cpp
 +++ b/recomp/codegen.cpp
-@@ -1087,6 +1087,14 @@ private:
+@@ -74,6 +74,9 @@ struct UnitRow {
+     std::uint32_t size;
+     std::string function;
+     std::string table;
++    // rawdanger-recomp: the boot program's units, the code words the build translated: {hash, spans, start, words, ...} (empty for
++    // modules). The runtime parks a unit whose words a patch line changed since (ps2::park_program_unit).
++    std::vector<std::uint32_t> code;
+ };
+ 
+ constexpr unsigned kMaxNesting = 8;
+@@ -96,7 +99,7 @@ public:
+         for (std::uint32_t u = 0; u < layout_.count(); ++u)
+             if (has_code_[u]) {
+                 write_unit(u);
+-                rows.push_back({layout_.base_of(u), layout_.size(), unit_name(u), table_name(u)});
++                rows.push_back({layout_.base_of(u), layout_.size(), unit_name(u), table_name(u), program_unit() ? code_words(u) : std::vector<std::uint32_t>{}});
+             }
+         if (unserved_ && !options_.quiet)
+             std::fprintf(stderr, "eerecomp: note: %zu branch targets of %s had no label in their unit and leave through the dispatcher\n", unserved_,
+@@ -108,6 +111,34 @@ public:
+     const std::map<std::uint32_t, const char *> &toggles_refused() const { return toggles_refused_; }
+ 
+ private:
++    // rawdanger-recomp: the boot program itself (not a module, not a code window)
++    bool program_unit() const { return prefix_.empty() && !relocatable_ && !fixed_base_; }
++
++    // The code words of unit u as translated (switched words left out: they change at run time by design), FNV-1a over the words,
++    // then the spans {start offset, word count}.
++    std::vector<std::uint32_t> code_words(std::uint32_t u) const {
++        std::vector<std::uint32_t> spans;
++        std::uint32_t hash = 2166136261u;
++        const std::uint32_t base = layout_.base_of(u), end = base + layout_.size();
++        std::uint32_t start = 0, count = 0;
++        for (std::uint32_t a = base; a <= end; a += 4) {
++            const bool take = a < end && p_.is_code(a) && !options_.toggles.count(a) && image_.word(a);
++            if (take) {
++                if (!count) start = a - base;
++                ++count;
++                const std::uint32_t w = *image_.word(a);
++                for (int b = 0; b < 4; ++b) hash = (hash ^ ((w >> (8 * b)) & 255u)) * 16777619u;
++            } else if (count) {
++                spans.push_back(start);
++                spans.push_back(count);
++                count = 0;
++            }
++        }
++        std::vector<std::uint32_t> out{hash, static_cast<std::uint32_t>(spans.size() / 2)};
++        out.insert(out.end(), spans.begin(), spans.end());
++        return out;
++    }
++
+     std::string unit_name(std::uint32_t u) const { return std::format("{}unit_{:04X}", prefix_, u); }
+     std::string table_name(std::uint32_t u) const { return std::format("{}entries_{:04X}", prefix_, u); }
+     std::string pc(std::uint32_t a) const { return relocatable_ ? std::format("(B + {})", hex(a)) : hex(a); }
+@@ -244,6 +275,9 @@ private:
+         } else {
+             out_ << "dispatch_entry:\n";
+         }
++        if (program_unit())   // rawdanger-recomp: a parked unit (a patch changed its code) sends the call to the dispatcher
++            out_ << "    if (g_parked_program[" << (base_ >> 12) << "u]) [[unlikely]] { parked_entry(c, " << hex(base_) << ", " << table_name(u)
++                 << ", entry); [[clang::musttail]] return dispatch(c, 0u, depth); }\n";
+         out_ << "    switch (entry) {\n";
+         for (const auto &[a, id] : ids)
+             out_ << "    case " << id << "u: goto " << (p_.local_checks.count(a) ? "checked_" : "") << label(a) << ";\n";
+@@ -1087,6 +1121,14 @@ private:
          };
          const std::string link = std::format("c.r[31].sd[0] = static_cast<std::int32_t>({});", pc(ret));
          const std::uint32_t t = i.branch_target_of();
@@ -10953,6 +11017,24 @@ index 79079ee..4ef4833 100644
          if (dynamic_jump(a)) {
              const std::string target = std::format("const std::uint32_t t = (({} + 4u) & 0xF0000000u) | ((ld32({}) & 0x03FFFFFFu) << 2);", pc(a), pc(a));
              if (i.op == Jal) {
+@@ -1775,9 +1817,16 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
+             header << "void " << r.function << "(ps2::Cpu &c, std::uint32_t entry, std::uint32_t depth);\n";
+             header << "extern const std::uint16_t " << r.table << "[];\n";
+         }
++        for (const UnitRow &r : rows) {
++            if (r.code.empty()) continue;
++            table << "const std::uint32_t code_" << r.function << "[] = {";
++            for (std::size_t k = 0; k < r.code.size(); ++k) table << (k ? ", " : "") << hex(r.code[k]);
++            table << "};\n";
++        }
+         table << "const ps2::UnitInfo " << (t.relocatable || t.fixed_module ? t.prefix + "units" : "kUnits") << "[] = {\n";
+         for (const UnitRow &r : rows)
+-            table << std::format("    {{{}, {}u, &{}, {}}},\n", hex(t.fixed_module ? r.base - t.fixed_base : r.base), r.size, r.function, r.table);
++            table << std::format("    {{{}, {}u, &{}, {}{}}},\n", hex(t.fixed_module ? r.base - t.fixed_base : r.base), r.size, r.function, r.table,
++                                 r.code.empty() ? std::string() : ", code_" + r.function);
+         table << "};\n\n";
+         if (!t.relocatable && !t.fixed_module) {
+             main_units = rows.size();
 diff --git a/runtime/include/ps2/disc.hpp b/runtime/include/ps2/disc.hpp
 index 435e31e..6241a3d 100644
 --- a/runtime/include/ps2/disc.hpp
@@ -10970,13 +11052,49 @@ index 435e31e..6241a3d 100644
  bool ready(std::uint32_t sector, std::uint32_t count);
  // Sectors read since the start: the picture pace reads it once a refresh to see that the game is loading. Not part of a
  // save state.
+diff --git a/runtime/include/ps2/ee_live.hpp b/runtime/include/ps2/ee_live.hpp
+index 3001572..37c1936 100644
+--- a/runtime/include/ps2/ee_live.hpp
++++ b/runtime/include/ps2/ee_live.hpp
+@@ -67,6 +67,13 @@ bool program_units_on();
+ // over whose code the game has put other code, and on again when the program's own is back (runtime/src/dispatch.cpp).
+ void note_program_words();
+ void check_program_units();
++// rawdanger-recomp: a patch line changed a word of the boot program after the build: the unit holding `address` is parked (its code runs
++// as memory holds it, g_parked_program). False when no unit holds it or it is parked already.
++bool park_program_unit(std::uint32_t address);
++// rawdanger-recomp: after a state is read: the program's code words back as its file has them (the state's memory may hold another
++// build's patches), every unit unparked; the patch lines then go back on and park what they change (system.cpp).
++void restore_program_code();
++bool program_code_at(std::uint32_t address);   // inside the program's units (their file copy)
+ 
+ // Is there a translated module in place for the code that sits in the window at `base` over its first `size` bytes? A question only
+ // (runtime/src/dispatch.cpp): nothing is added or dropped and the spot-check cursor stays where it is, so asking does not change what
 diff --git a/runtime/include/ps2/generated.hpp b/runtime/include/ps2/generated.hpp
-index 5134fe7..6532637 100644
+index 5134fe7..f5c0cfe 100644
 --- a/runtime/include/ps2/generated.hpp
 +++ b/runtime/include/ps2/generated.hpp
-@@ -79,6 +79,14 @@ bool view_in_place(std::uint32_t pc, UnitFn unit);
+@@ -29,6 +29,9 @@ struct UnitInfo {
+     std::uint32_t size;
+     UnitFn function;
+     const std::uint16_t *entries;
++    // rawdanger-recomp: the boot program's units, the code words as translated: {hash, spans, start, words, ...} (codegen.cpp
++    // code_words); null for modules and older builds.
++    const std::uint32_t *code = nullptr;
+ };
+ 
+ struct ModuleInfo {
+@@ -78,7 +81,22 @@ bool window_module_in_place(std::uint32_t pc);
+ bool view_in_place(std::uint32_t pc, UnitFn unit);
  
  void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth);
++
++// rawdanger-recomp: the boot program's units whose words a patch line changed after the build (system.cpp apply_patches): one byte
++// per 4 KB of memory, set for a parked unit. A parked unit's code starts by sending its caller to the dispatcher (codegen.cpp), which
++// has no unit for it, so the changed code runs in the interpreter (or live translation) as memory now holds it.
++extern std::uint8_t g_parked_program[8192];
++// The pc of `entry` in the unit at `base` (its entries table), for the dispatcher.
++void parked_entry(Cpu &c, std::uint32_t base, const std::uint16_t *entries, std::uint32_t entry);
  void call(Cpu &c, std::uint32_t target, std::uint32_t depth);
 +// rawdanger-recomp: host functions the game can call. A guest address in [kHostCallBase, kHostCallBase + 4 * kHostCalls) runs
 +// the host function registered for it (with the game's registers: arguments in a0-a3, the result goes in v0), then returns
@@ -11460,7 +11578,7 @@ index 114fea5..794412b 100644
          const double ms = hitch::ms_since(started);
          if (ms > hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] disc read of %u sectors at sector %u (%.1f MB) took %.1f ms\n", count, sector, want / 1048576.0, ms);
 diff --git a/runtime/src/dispatch.cpp b/runtime/src/dispatch.cpp
-index df9c4f8..44b6064 100644
+index df9c4f8..912762f 100644
 --- a/runtime/src/dispatch.cpp
 +++ b/runtime/src/dispatch.cpp
 @@ -5,6 +5,7 @@
@@ -11471,7 +11589,87 @@ index df9c4f8..44b6064 100644
  #include "ps2/system.hpp"
  #include "dispatch_cache.hpp"
  
-@@ -510,6 +511,12 @@ bool has_code(std::uint32_t pc) {
+@@ -247,7 +248,71 @@ void register_units(const UnitInfo *units, std::uint32_t count) {
+     g_unit_words.clear();
+ }
+ 
++std::uint8_t g_parked_program[8192] = {};
++
++void parked_entry(Cpu &c, std::uint32_t base, const std::uint16_t *entries, std::uint32_t entry) {
++    for (std::uint32_t k = 0; k < g_unit_size / 4u; ++k)
++        if (entries[k] == entry) {
++            c.pc = base + 4u * k;
++            return;
++        }
++    c.pc = base;   // not an entry of that unit (cannot happen): the dispatcher says what is missing there
++}
++
++bool park_program_unit(std::uint32_t address) {
++    if (g_units.empty() || address < g_origin) return false;
++    const std::uint32_t at = (address - g_origin) / g_unit_size;
++    const UnitInfo *u = nullptr;
++    for (const UnitInfo &x : g_units)
++        if (address - x.base < x.size) { u = &x; break; }
++    if (!u || !u->code || g_parked_program[(u->base >> 12) & 8191u]) return false;
++    // its code words now against those the build translated (codegen.cpp code_words): the same, nothing to do (a patch line the
++    // build already had)
++    std::uint32_t hash = 2166136261u;
++    for (std::uint32_t s = 0; s < u->code[1]; ++s) {
++        const std::uint32_t start = u->code[2 + 2 * s], count = u->code[3 + 2 * s];
++        for (std::uint32_t k = 0; k < count; ++k) {
++            const std::uint32_t w = ld32(u->base + start + 4u * k);
++            for (int b = 0; b < 4; ++b) hash = (hash ^ ((w >> (8 * b)) & 255u)) * 16777619u;
++        }
++    }
++    if (hash == u->code[0]) return false;
++    for (std::uint32_t a = u->base; a < u->base + u->size; a += 4096u) g_parked_program[(a >> 12) & 8191u] = 1;
++    if (at < g_index.size()) g_index[at] = nullptr;   // (another program running: set_program_units holds the slots, check_program_units parks it again)
++    return true;
++}
++
++// rawdanger-recomp: the program's code words as its file has them (at load), for restore_program_code
++std::vector<std::uint32_t> g_program_file;
++std::uint32_t g_program_file_base = 0;
++
++void restore_program_code() {
++    if (g_program_file.empty()) return;
++    std::uint32_t restored = 0;
++    for (const UnitInfo &u : g_units) {
++        if (!u.code) continue;
++        for (std::uint32_t s = 0; s < u.code[1]; ++s) {
++            const std::uint32_t start = u.base + u.code[2 + 2 * s], count = u.code[3 + 2 * s];
++            for (std::uint32_t k = 0; k < count; ++k) {
++                const std::uint32_t a = start + 4u * k, at = (a - g_program_file_base) >> 2;
++                if (at >= g_program_file.size()) continue;
++                if (ld32(a) != g_program_file[at]) st32(a, g_program_file[at]), ++restored;
++            }
++        }
++        for (std::uint32_t a = u.base; a < u.base + u.size; a += 4096u) g_parked_program[(a >> 12) & 8191u] = 0;
++    }
++    if (restored) std::fprintf(stderr, "[state] %u code words of the program differed from its file (a state from a build with other patches): put back\n", restored);
++}
++
++bool program_code_at(std::uint32_t a) { return !g_program_file.empty() && a >= g_program_file_base && (a - g_program_file_base) / 4u < g_program_file.size(); }
++
+ void note_program_words() {
++    if (!g_units.empty()) {
++        g_program_file_base = g_units.front().base;
++        const std::uint32_t end = std::min<std::uint32_t>(g_units.back().base + g_units.back().size, kRamSize);
++        g_program_file.resize((end - g_program_file_base) / 4u);
++        for (std::size_t k = 0; k < g_program_file.size(); ++k) g_program_file[k] = ld32(g_program_file_base + 4u * static_cast<std::uint32_t>(k));
++    }
+     g_unit_groups.clear();
+     g_unit_words.clear();
+     for (const UnitInfo &u : g_units) {
+@@ -273,6 +338,7 @@ void check_program_units() {
+         std::uint32_t changed = 0;
+         for (std::uint32_t k = u.first; k < u.first + u.count; ++k) changed += ld32(g_unit_words[k].first) != g_unit_words[k].second;
+         const UnitInfo *&slot = g_index[(u.unit->base - g_origin) / g_unit_size];
++        if (g_parked_program[(u.unit->base >> 12) & 8191u]) { slot = nullptr; continue; }   // a patch changed it: it stays off (park_program_unit)
+         const bool gone = changed * 2 > u.count;
+         if (gone == (slot == nullptr)) continue;
+         slot = gone ? nullptr : u.unit;
+@@ -510,6 +576,12 @@ bool has_code(std::uint32_t pc) {
      return instance_for(pc, true) != nullptr;
  }
  
@@ -11484,7 +11682,7 @@ index df9c4f8..44b6064 100644
  // Batch equivalent of has_code() for addresses inside [base, base + size).
  // Evaluates each covering fixed-base module's check words at most once instead of
  // once per address (and avoids per-address backward XFF scans), turning 20-45 s
-@@ -672,6 +679,28 @@ void missing_code(Cpu &c, std::uint32_t pc) {
+@@ -672,6 +744,28 @@ void missing_code(Cpu &c, std::uint32_t pc) {
      std::fprintf(stderr, "[ee] no translated code at 0x%08X (ra 0x%08X)\n", pc, c.r[31].w[0]);
      for (int i = 1; i < 32; i += 4)
          std::fprintf(stderr, "[ee]   r%-2d %08X %08X %08X %08X\n", i, c.r[i].w[0], c.r[i + 1].w[0], c.r[i + 2].w[0], i + 3 < 32 ? c.r[i + 3].w[0] : 0u);
@@ -11513,7 +11711,7 @@ index df9c4f8..44b6064 100644
      halt(reason);
      c.pc = pc | kUnwind;
  }
-@@ -687,6 +716,16 @@ void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
+@@ -687,6 +781,16 @@ void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
      const std::uint32_t pc = c.pc;
      if (pc & kUnwind) return;
      if (pc == kHandlerReturn || pc == kIdle) return;
@@ -11530,6 +11728,15 @@ index df9c4f8..44b6064 100644
      if (g_force_tier1 || (g_forced.on && interp_forced(pc))) [[clang::musttail]] return interpret(c, 0u, depth);
      const UnitInfo *u = unit_for(pc);
      const std::uint16_t id = u ? u->entries[(pc - u->base) >> 2] : 0;
+@@ -713,6 +817,8 @@ void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
+             if constexpr (ee::tier1::supported) break;
+             if (translated || !ee::live::translate_missing(pc)) break;
+         }
++        // rawdanger-recomp: a unit a patch line parked (park_program_unit), and no live translation: the interpreter runs it
++        if (g_parked_program[(pc >> 12) & 8191u]) [[clang::musttail]] return interpret(c, 0u, depth);
+         missing_code(c, pc);
+         return;
+     }
 diff --git a/runtime/src/dmac.cpp b/runtime/src/dmac.cpp
 index 6cb63a1..0533a80 100644
 --- a/runtime/src/dmac.cpp
@@ -18915,7 +19122,7 @@ index 9bf68c6..319d324 100644
      std::lock_guard<std::mutex> hold(quick::g_notice_lock);
      if (!quick::g_notice_fresh) return false;
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index 3199dc0..0a39d35 100644
+index 3199dc0..5142db1 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -35,6 +35,7 @@
@@ -19026,7 +19233,45 @@ index 3199dc0..0a39d35 100644
      for (int p = 0; p < pad_count(); ++p) {
          if (!(apply & (1u << p))) continue;
          iop::sio2::set_buttons(p, pads[p].buttons);
-@@ -325,6 +391,53 @@ void apply_patches(bool boot) {
+@@ -318,6 +384,37 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
+ std::atomic<int> g_wide_request{-1};             // -1 nothing asked, 0 off, 1 on
+ std::vector<std::uint64_t> g_wide_original;      // per line of wide_patches: the word at boot, before any patch
+ 
++// rawdanger-recomp: a patch line that changes the boot program's code (a word the build translated otherwise, e.g. a line added to
++// patches.txt since) parks the unit that holds it, so the change is seen without translating the program again (engine pipeline 1,
++// docs/ROADMAP.md). PS2_PATCH_PARK_MAX (default 24) caps how many units (16 KB each) go this way: past it the rest are left as built
++// and the log says the program wants translating again; PS2_PATCH_PARK=0 turns it off.
++std::vector<std::uint32_t> g_code_patches;   // the addresses of this pass's changed words (apply_patches), looked at after it
++
++void park_code_patches() {
++    if (g_code_patches.empty()) return;
++    static const int cap = [] {
++        if (const char *v = std::getenv("PS2_PATCH_PARK"); v && std::strcmp(v, "0") == 0) return 0;
++        const char *m = std::getenv("PS2_PATCH_PARK_MAX");
++        return m && *m ? std::max(0, std::atoi(m)) : 24;
++    }();
++    static int parked = 0, refused = 0;
++    for (const std::uint32_t address : g_code_patches) {
++        if (g_other_program || address < 0x100000u || address >= 0x2000000u) continue;
++        if (parked >= cap) {
++            if (cap && refused++ == 0)
++                std::fprintf(stderr, "[patch] patch lines change the program's code in more than %d units: the rest wait for the program to be translated again\n", cap);
++            continue;
++        }
++        if (!park_program_unit(address)) continue;
++        ++parked;
++        std::fprintf(stderr, "[patch] 0x%08X: a patch line changed code the build translated otherwise; its unit (16 KB) runs as memory holds it now\n", address);
++    }
++    g_code_patches.clear();
++}
++void note_code_patch(std::uint32_t address) {
++    if (g_code_patches.size() < 4096) g_code_patches.push_back(address);
++}
++
+ void apply_patches(bool boot) {
+     const int wide = snapshot::speculating() ? -1 : g_wide_request.exchange(-1);
+     if (wide >= 0 && (wide != 0) != g_options.widescreen) {
+@@ -325,14 +422,63 @@ void apply_patches(bool boot) {
          std::fprintf(stderr, "[wide] frame %llu: widescreen %s\n", static_cast<unsigned long long>(g_frames), wide ? "on" : "off");
      }
      if (g_other_program) return;   // the patches are for the boot program's memory
@@ -19080,7 +19325,17 @@ index 3199dc0..0a39d35 100644
      if (boot && g_wide_original.size() != g_options.wide_patches.size()) {
          g_wide_original.clear();
          for (const Patch &p : g_options.wide_patches) g_wide_original.push_back(read_patch_word(p.address, p.bytes));
-@@ -517,6 +630,56 @@ void vblank() {
+     }
+     for (const Patch &p : g_options.patches) {
+         if (boot ? p.place == 1 : p.place == 0) continue;
++        if (read_patch_word(p.address, p.bytes) != p.value) [[unlikely]] note_code_patch(p.address);
+         write_patch_word(p.address, p.bytes, p.value);
+     }
++    if (!g_code_patches.empty()) [[unlikely]] park_code_patches();
+     // after the plain patches, so a widescreen word wins over a plain patch of the same word (an old patches.txt with the 16:9 line)
+     if (g_wide_original.size() == g_options.wide_patches.size())
+         for (std::size_t i = 0; i < g_options.wide_patches.size(); ++i) {
+@@ -517,6 +663,56 @@ void vblank() {
      if (g_options.on_vblank) g_options.on_vblank();
      path1_vblank_hand_on();
      iop::sio2::flush_cards();
@@ -19137,7 +19392,7 @@ index 3199dc0..0a39d35 100644
      if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
      if (!g_options.frames_dir.empty() && frame_capture_requested(g_frames)) dump_frame();
      g_preview.ready = false;
-@@ -582,7 +745,7 @@ std::uint64_t hblank_cycles() { return g_options.pal ? kEeClock * 2u / (50u * 62
+@@ -582,7 +778,7 @@ std::uint64_t hblank_cycles() { return g_options.pal ? kEeClock * 2u / (50u * 62
  void set_budget(Cpu &c, std::int64_t cycles) {
      ++g_slices;
      g_base = now();
@@ -19146,7 +19401,7 @@ index 3199dc0..0a39d35 100644
      if (cycles > 0 && g_given < 1) g_given = 1;  // below 100 % a slice of one cycle must still run something
      c.budget = static_cast<std::int32_t>(g_given);
  }
-@@ -793,8 +956,23 @@ bool save_state(const std::string &path) {
+@@ -793,9 +989,31 @@ bool save_state(const std::string &path) {
  
  bool load_state(const std::uint8_t *data, std::size_t size) {
      try {
@@ -19170,9 +19425,17 @@ index 3199dc0..0a39d35 100644
 +            std::fprintf(stderr, "[state] read as a v0.10.29 state\n");
 +        }
          program_after_load();
++        // rawdanger-recomp v0.10.33: code words from the file, then every patch line again (those of the boot too): what code memory
++        // holds is the file and this run's patches, never another build's (a state from a 60-step session carried its constants)
++        if (!g_other_program) {
++            restore_program_code();
++            for (const Patch &p : g_options.patches)   // the boot's own lines over the program's code (each frame's come next)
++                if (p.place == 0 && program_code_at(p.address)) write_patch_word(p.address, p.bytes, p.value);
++        }
          // The state's memory may come from a build with other patches (a cave's data words, a table): put the patches that hold
          // every frame back now, before the first frame runs, not at its end.
-@@ -840,6 +1018,7 @@ bool replay_active() { return false; }
+         apply_patches(false);
+@@ -840,6 +1058,7 @@ bool replay_active() { return false; }
  int replay_status() { return 0; }
  void record_begin_run() {}
  void quick_request(QuickKey) {}
@@ -19180,7 +19443,7 @@ index 3199dc0..0a39d35 100644
  bool quick_notice(QuickNotice &) { return false; }
  void quick_watchdog() {}
  std::string quick_folder(const char *) { return {}; }
-@@ -974,6 +1153,14 @@ void request_iop_sync() {
+@@ -974,6 +1193,14 @@ void request_iop_sync() {
  }
  
  static void setup_ee_speed() {
@@ -19195,7 +19458,7 @@ index 3199dc0..0a39d35 100644
      const std::string setting = os::env("PS2_EE_SPEED");
      if (setting.empty()) return;
      char *end = nullptr;
-@@ -1462,9 +1649,29 @@ void init_graphics() { gs::init(); }
+@@ -1462,9 +1689,29 @@ void init_graphics() { gs::init(); }
  void start_render_thread() { gs::start_thread(); }
  void start_vu_thread() { gs::queue::vu().start(32u << 20); }
  
@@ -19226,7 +19489,7 @@ index 3199dc0..0a39d35 100644
  }
  
  std::atomic<double> g_vu_idle_ms{0.0};
-@@ -1495,7 +1702,7 @@ void run_vu_thread() {
+@@ -1495,7 +1742,7 @@ void run_vu_thread() {
          if (batch) out.hold();
          while (in.peek(h, payload)) {
              switch (h.type) {
@@ -19235,7 +19498,7 @@ index 3199dc0..0a39d35 100644
              case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
              case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
              case gs::queue::kPath3Idle: gif::vif1_idle(); break;
-@@ -1718,8 +1925,2851 @@ void set_pad_connected(int pad, bool connected) {
+@@ -1718,8 +1965,2851 @@ void set_pad_connected(int pad, bool connected) {
      if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
      g_pad_in[pad].connected = connected;
  }
@@ -22087,7 +22350,7 @@ index 3199dc0..0a39d35 100644
  std::uint16_t pad_rumble(int pad) { return iop::sio2::rumble(pad); }
  void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { iop::spu2::set_sink(std::move(sink)); }
  
-@@ -1844,6 +4894,7 @@ void enter_thread(Thread thread) {
+@@ -1844,6 +4934,7 @@ void enter_thread(Thread thread) {
  #elif defined(__APPLE__)
      pthread_setname_np(info.system);  // macOS names only the calling thread
  #endif

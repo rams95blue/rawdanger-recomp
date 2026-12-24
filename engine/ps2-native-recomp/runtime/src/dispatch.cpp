@@ -248,7 +248,71 @@ void register_units(const UnitInfo *units, std::uint32_t count) {
     g_unit_words.clear();
 }
 
+std::uint8_t g_parked_program[8192] = {};
+
+void parked_entry(Cpu &c, std::uint32_t base, const std::uint16_t *entries, std::uint32_t entry) {
+    for (std::uint32_t k = 0; k < g_unit_size / 4u; ++k)
+        if (entries[k] == entry) {
+            c.pc = base + 4u * k;
+            return;
+        }
+    c.pc = base;   // not an entry of that unit (cannot happen): the dispatcher says what is missing there
+}
+
+bool park_program_unit(std::uint32_t address) {
+    if (g_units.empty() || address < g_origin) return false;
+    const std::uint32_t at = (address - g_origin) / g_unit_size;
+    const UnitInfo *u = nullptr;
+    for (const UnitInfo &x : g_units)
+        if (address - x.base < x.size) { u = &x; break; }
+    if (!u || !u->code || g_parked_program[(u->base >> 12) & 8191u]) return false;
+    // its code words now against those the build translated (codegen.cpp code_words): the same, nothing to do (a patch line the
+    // build already had)
+    std::uint32_t hash = 2166136261u;
+    for (std::uint32_t s = 0; s < u->code[1]; ++s) {
+        const std::uint32_t start = u->code[2 + 2 * s], count = u->code[3 + 2 * s];
+        for (std::uint32_t k = 0; k < count; ++k) {
+            const std::uint32_t w = ld32(u->base + start + 4u * k);
+            for (int b = 0; b < 4; ++b) hash = (hash ^ ((w >> (8 * b)) & 255u)) * 16777619u;
+        }
+    }
+    if (hash == u->code[0]) return false;
+    for (std::uint32_t a = u->base; a < u->base + u->size; a += 4096u) g_parked_program[(a >> 12) & 8191u] = 1;
+    if (at < g_index.size()) g_index[at] = nullptr;   // (another program running: set_program_units holds the slots, check_program_units parks it again)
+    return true;
+}
+
+// rawdanger-recomp: the program's code words as its file has them (at load), for restore_program_code
+std::vector<std::uint32_t> g_program_file;
+std::uint32_t g_program_file_base = 0;
+
+void restore_program_code() {
+    if (g_program_file.empty()) return;
+    std::uint32_t restored = 0;
+    for (const UnitInfo &u : g_units) {
+        if (!u.code) continue;
+        for (std::uint32_t s = 0; s < u.code[1]; ++s) {
+            const std::uint32_t start = u.base + u.code[2 + 2 * s], count = u.code[3 + 2 * s];
+            for (std::uint32_t k = 0; k < count; ++k) {
+                const std::uint32_t a = start + 4u * k, at = (a - g_program_file_base) >> 2;
+                if (at >= g_program_file.size()) continue;
+                if (ld32(a) != g_program_file[at]) st32(a, g_program_file[at]), ++restored;
+            }
+        }
+        for (std::uint32_t a = u.base; a < u.base + u.size; a += 4096u) g_parked_program[(a >> 12) & 8191u] = 0;
+    }
+    if (restored) std::fprintf(stderr, "[state] %u code words of the program differed from its file (a state from a build with other patches): put back\n", restored);
+}
+
+bool program_code_at(std::uint32_t a) { return !g_program_file.empty() && a >= g_program_file_base && (a - g_program_file_base) / 4u < g_program_file.size(); }
+
 void note_program_words() {
+    if (!g_units.empty()) {
+        g_program_file_base = g_units.front().base;
+        const std::uint32_t end = std::min<std::uint32_t>(g_units.back().base + g_units.back().size, kRamSize);
+        g_program_file.resize((end - g_program_file_base) / 4u);
+        for (std::size_t k = 0; k < g_program_file.size(); ++k) g_program_file[k] = ld32(g_program_file_base + 4u * static_cast<std::uint32_t>(k));
+    }
     g_unit_groups.clear();
     g_unit_words.clear();
     for (const UnitInfo &u : g_units) {
@@ -274,6 +338,7 @@ void check_program_units() {
         std::uint32_t changed = 0;
         for (std::uint32_t k = u.first; k < u.first + u.count; ++k) changed += ld32(g_unit_words[k].first) != g_unit_words[k].second;
         const UnitInfo *&slot = g_index[(u.unit->base - g_origin) / g_unit_size];
+        if (g_parked_program[(u.unit->base >> 12) & 8191u]) { slot = nullptr; continue; }   // a patch changed it: it stays off (park_program_unit)
         const bool gone = changed * 2 > u.count;
         if (gone == (slot == nullptr)) continue;
         slot = gone ? nullptr : u.unit;
@@ -752,6 +817,8 @@ void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
             if constexpr (ee::tier1::supported) break;
             if (translated || !ee::live::translate_missing(pc)) break;
         }
+        // rawdanger-recomp: a unit a patch line parked (park_program_unit), and no live translation: the interpreter runs it
+        if (g_parked_program[(pc >> 12) & 8191u]) [[clang::musttail]] return interpret(c, 0u, depth);
         missing_code(c, pc);
         return;
     }

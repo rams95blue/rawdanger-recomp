@@ -67,6 +67,13 @@ bool program_units_on();
 // over whose code the game has put other code, and on again when the program's own is back (runtime/src/dispatch.cpp).
 void note_program_words();
 void check_program_units();
+// rawdanger-recomp: a patch line changed a word of the boot program after the build: the unit holding `address` is parked (its code runs
+// as memory holds it, g_parked_program). False when no unit holds it or it is parked already.
+bool park_program_unit(std::uint32_t address);
+// rawdanger-recomp: after a state is read: the program's code words back as its file has them (the state's memory may hold another
+// build's patches), every unit unparked; the patch lines then go back on and park what they change (system.cpp).
+void restore_program_code();
+bool program_code_at(std::uint32_t address);   // inside the program's units (their file copy)
 
 // Is there a translated module in place for the code that sits in the window at `base` over its first `size` bytes? A question only
 // (runtime/src/dispatch.cpp): nothing is added or dropped and the spot-check cursor stays where it is, so asking does not change what

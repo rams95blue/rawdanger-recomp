@@ -384,6 +384,37 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
 std::atomic<int> g_wide_request{-1};             // -1 nothing asked, 0 off, 1 on
 std::vector<std::uint64_t> g_wide_original;      // per line of wide_patches: the word at boot, before any patch
 
+// rawdanger-recomp: a patch line that changes the boot program's code (a word the build translated otherwise, e.g. a line added to
+// patches.txt since) parks the unit that holds it, so the change is seen without translating the program again (engine pipeline 1,
+// docs/ROADMAP.md). PS2_PATCH_PARK_MAX (default 24) caps how many units (16 KB each) go this way: past it the rest are left as built
+// and the log says the program wants translating again; PS2_PATCH_PARK=0 turns it off.
+std::vector<std::uint32_t> g_code_patches;   // the addresses of this pass's changed words (apply_patches), looked at after it
+
+void park_code_patches() {
+    if (g_code_patches.empty()) return;
+    static const int cap = [] {
+        if (const char *v = std::getenv("PS2_PATCH_PARK"); v && std::strcmp(v, "0") == 0) return 0;
+        const char *m = std::getenv("PS2_PATCH_PARK_MAX");
+        return m && *m ? std::max(0, std::atoi(m)) : 24;
+    }();
+    static int parked = 0, refused = 0;
+    for (const std::uint32_t address : g_code_patches) {
+        if (g_other_program || address < 0x100000u || address >= 0x2000000u) continue;
+        if (parked >= cap) {
+            if (cap && refused++ == 0)
+                std::fprintf(stderr, "[patch] patch lines change the program's code in more than %d units: the rest wait for the program to be translated again\n", cap);
+            continue;
+        }
+        if (!park_program_unit(address)) continue;
+        ++parked;
+        std::fprintf(stderr, "[patch] 0x%08X: a patch line changed code the build translated otherwise; its unit (16 KB) runs as memory holds it now\n", address);
+    }
+    g_code_patches.clear();
+}
+void note_code_patch(std::uint32_t address) {
+    if (g_code_patches.size() < 4096) g_code_patches.push_back(address);
+}
+
 void apply_patches(bool boot) {
     const int wide = snapshot::speculating() ? -1 : g_wide_request.exchange(-1);
     if (wide >= 0 && (wide != 0) != g_options.widescreen) {
@@ -444,8 +475,10 @@ void apply_patches(bool boot) {
     }
     for (const Patch &p : g_options.patches) {
         if (boot ? p.place == 1 : p.place == 0) continue;
+        if (read_patch_word(p.address, p.bytes) != p.value) [[unlikely]] note_code_patch(p.address);
         write_patch_word(p.address, p.bytes, p.value);
     }
+    if (!g_code_patches.empty()) [[unlikely]] park_code_patches();
     // after the plain patches, so a widescreen word wins over a plain patch of the same word (an old patches.txt with the 16:9 line)
     if (g_wide_original.size() == g_options.wide_patches.size())
         for (std::size_t i = 0; i < g_options.wide_patches.size(); ++i) {
@@ -974,6 +1007,13 @@ bool load_state(const std::uint8_t *data, std::size_t size) {
             std::fprintf(stderr, "[state] read as a v0.10.29 state\n");
         }
         program_after_load();
+        // rawdanger-recomp v0.10.33: code words from the file, then every patch line again (those of the boot too): what code memory
+        // holds is the file and this run's patches, never another build's (a state from a 60-step session carried its constants)
+        if (!g_other_program) {
+            restore_program_code();
+            for (const Patch &p : g_options.patches)   // the boot's own lines over the program's code (each frame's come next)
+                if (p.place == 0 && program_code_at(p.address)) write_patch_word(p.address, p.bytes, p.value);
+        }
         // The state's memory may come from a build with other patches (a cave's data words, a table): put the patches that hold
         // every frame back now, before the first frame runs, not at its end.
         apply_patches(false);

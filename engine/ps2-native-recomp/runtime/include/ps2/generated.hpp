@@ -29,6 +29,9 @@ struct UnitInfo {
     std::uint32_t size;
     UnitFn function;
     const std::uint16_t *entries;
+    // rawdanger-recomp: the boot program's units, the code words as translated: {hash, spans, start, words, ...} (codegen.cpp
+    // code_words); null for modules and older builds.
+    const std::uint32_t *code = nullptr;
 };
 
 struct ModuleInfo {
@@ -78,6 +81,13 @@ bool window_module_in_place(std::uint32_t pc);
 bool view_in_place(std::uint32_t pc, UnitFn unit);
 
 void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth);
+
+// rawdanger-recomp: the boot program's units whose words a patch line changed after the build (system.cpp apply_patches): one byte
+// per 4 KB of memory, set for a parked unit. A parked unit's code starts by sending its caller to the dispatcher (codegen.cpp), which
+// has no unit for it, so the changed code runs in the interpreter (or live translation) as memory now holds it.
+extern std::uint8_t g_parked_program[8192];
+// The pc of `entry` in the unit at `base` (its entries table), for the dispatcher.
+void parked_entry(Cpu &c, std::uint32_t base, const std::uint16_t *entries, std::uint32_t entry);
 void call(Cpu &c, std::uint32_t target, std::uint32_t depth);
 // rawdanger-recomp: host functions the game can call. A guest address in [kHostCallBase, kHostCallBase + 4 * kHostCalls) runs
 // the host function registered for it (with the game's registers: arguments in a0-a3, the result goes in v0), then returns

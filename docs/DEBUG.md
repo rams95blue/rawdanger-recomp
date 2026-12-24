@@ -177,6 +177,19 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.33: patch lines that change code
+
+- A patch line (patches.txt, a pnach section, a game switch) that changes a word of the program the build translated otherwise
+  parks the 16 KB unit that holds it: `[patch] 0x0026FBA0: a patch line changed code the build translated otherwise; its unit
+  (16 KB) runs as memory holds it now`. The build keeps a hash of each unit's code words (`code_unit_XXXX` in table.cpp, switched
+  words left out); the engine compares only when a patch line wrote a new value, so lines the build already had cost nothing.
+  A parked unit's code starts by handing the call to the dispatcher (`g_parked_program`, codegen.cpp), and live translation, or
+  the interpreter without it, runs it. Slower than the build's code: fine for a few functions, rebuild for many.
+- `PS2_PATCH_PARK_MAX=N` (default 24) units at most; `PS2_PATCH_PARK=0` turns it off (the old behaviour: the change is not seen).
+- A state's memory holds the code words of the session that saved it (a 60-step session's constants, older patches). After a state
+  is read, the program's code words are put back as its file has them and the patch lines go on again (`[state] 496 code words of
+  the program differed from its file ...: put back`), so the code in memory is always the file and this run's patches.
+
 ## v0.10.32: driving
 
 - `PS2_DRIVE_BACK=POINTER,MODE,VALUE` (the launcher sets `48F4E0,3EC,17`: the active camera block's pointer, its mode word, 17

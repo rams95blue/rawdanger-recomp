@@ -74,6 +74,9 @@ struct UnitRow {
     std::uint32_t size;
     std::string function;
     std::string table;
+    // rawdanger-recomp: the boot program's units, the code words the build translated: {hash, spans, start, words, ...} (empty for
+    // modules). The runtime parks a unit whose words a patch line changed since (ps2::park_program_unit).
+    std::vector<std::uint32_t> code;
 };
 
 constexpr unsigned kMaxNesting = 8;
@@ -96,7 +99,7 @@ public:
         for (std::uint32_t u = 0; u < layout_.count(); ++u)
             if (has_code_[u]) {
                 write_unit(u);
-                rows.push_back({layout_.base_of(u), layout_.size(), unit_name(u), table_name(u)});
+                rows.push_back({layout_.base_of(u), layout_.size(), unit_name(u), table_name(u), program_unit() ? code_words(u) : std::vector<std::uint32_t>{}});
             }
         if (unserved_ && !options_.quiet)
             std::fprintf(stderr, "eerecomp: note: %zu branch targets of %s had no label in their unit and leave through the dispatcher\n", unserved_,
@@ -108,6 +111,34 @@ public:
     const std::map<std::uint32_t, const char *> &toggles_refused() const { return toggles_refused_; }
 
 private:
+    // rawdanger-recomp: the boot program itself (not a module, not a code window)
+    bool program_unit() const { return prefix_.empty() && !relocatable_ && !fixed_base_; }
+
+    // The code words of unit u as translated (switched words left out: they change at run time by design), FNV-1a over the words,
+    // then the spans {start offset, word count}.
+    std::vector<std::uint32_t> code_words(std::uint32_t u) const {
+        std::vector<std::uint32_t> spans;
+        std::uint32_t hash = 2166136261u;
+        const std::uint32_t base = layout_.base_of(u), end = base + layout_.size();
+        std::uint32_t start = 0, count = 0;
+        for (std::uint32_t a = base; a <= end; a += 4) {
+            const bool take = a < end && p_.is_code(a) && !options_.toggles.count(a) && image_.word(a);
+            if (take) {
+                if (!count) start = a - base;
+                ++count;
+                const std::uint32_t w = *image_.word(a);
+                for (int b = 0; b < 4; ++b) hash = (hash ^ ((w >> (8 * b)) & 255u)) * 16777619u;
+            } else if (count) {
+                spans.push_back(start);
+                spans.push_back(count);
+                count = 0;
+            }
+        }
+        std::vector<std::uint32_t> out{hash, static_cast<std::uint32_t>(spans.size() / 2)};
+        out.insert(out.end(), spans.begin(), spans.end());
+        return out;
+    }
+
     std::string unit_name(std::uint32_t u) const { return std::format("{}unit_{:04X}", prefix_, u); }
     std::string table_name(std::uint32_t u) const { return std::format("{}entries_{:04X}", prefix_, u); }
     std::string pc(std::uint32_t a) const { return relocatable_ ? std::format("(B + {})", hex(a)) : hex(a); }
@@ -244,6 +275,9 @@ private:
         } else {
             out_ << "dispatch_entry:\n";
         }
+        if (program_unit())   // rawdanger-recomp: a parked unit (a patch changed its code) sends the call to the dispatcher
+            out_ << "    if (g_parked_program[" << (base_ >> 12) << "u]) [[unlikely]] { parked_entry(c, " << hex(base_) << ", " << table_name(u)
+                 << ", entry); [[clang::musttail]] return dispatch(c, 0u, depth); }\n";
         out_ << "    switch (entry) {\n";
         for (const auto &[a, id] : ids)
             out_ << "    case " << id << "u: goto " << (p_.local_checks.count(a) ? "checked_" : "") << label(a) << ";\n";
@@ -1783,9 +1817,16 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
             header << "void " << r.function << "(ps2::Cpu &c, std::uint32_t entry, std::uint32_t depth);\n";
             header << "extern const std::uint16_t " << r.table << "[];\n";
         }
+        for (const UnitRow &r : rows) {
+            if (r.code.empty()) continue;
+            table << "const std::uint32_t code_" << r.function << "[] = {";
+            for (std::size_t k = 0; k < r.code.size(); ++k) table << (k ? ", " : "") << hex(r.code[k]);
+            table << "};\n";
+        }
         table << "const ps2::UnitInfo " << (t.relocatable || t.fixed_module ? t.prefix + "units" : "kUnits") << "[] = {\n";
         for (const UnitRow &r : rows)
-            table << std::format("    {{{}, {}u, &{}, {}}},\n", hex(t.fixed_module ? r.base - t.fixed_base : r.base), r.size, r.function, r.table);
+            table << std::format("    {{{}, {}u, &{}, {}{}}},\n", hex(t.fixed_module ? r.base - t.fixed_base : r.base), r.size, r.function, r.table,
+                                 r.code.empty() ? std::string() : ", code_" + r.function);
         table << "};\n\n";
         if (!t.relocatable && !t.fixed_module) {
             main_units = rows.size();
