@@ -148,6 +148,15 @@ on, and the dispatcher took ra as the next pc, so the thread carried on with the
 stops at once when the pc is marked (system.cpp `guest_unwound`, dispatch.cpp), and the thread finishes the game's function when it
 resumes. The gameplay crash in the report (under the free camera's call at 0x17C9B0) is the same fault.
 
+## v0.10.32: the GS memory, written out
+
+- `PS2_GS_DUMP=FRAME,FILE`: the GS memory (4 MB, as the console holds it; the GPU's copy is taken down first) when that frame
+  starts. `PS2_GS_DUMP_AO=FRAME,FILE`: the same where the AO runs that frame, the 3D finished and its depth whole (the depth's
+  address and format are printed). Read a buffer with the GS's swizzle (PSMZ32: block table Z32, column table 32); the two
+  renderers' dumps can be compared word for word.
+- `PS2_DEBUG_VIEW=N` starts with Settings > Debug's picture view N (1 the AO alone, 2 the depth, 3 the hero's capsules), for
+  headless tests. The AO view shows in red the pixels the AO leaves out (the depth of screen effects).
+
 ## v0.10.32: finding what moves (memory diffs)
 
 To find the variable behind something that moves (a scroll, a car, a counter), dump the whole memory on consecutive frames

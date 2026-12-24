@@ -216,29 +216,25 @@ byte; off differs by at most 4 levels from the picture with fog switched off in 
 light lies between. With the fog off, what the game drops past its drawing distance can show as pop-in outdoors. `PS2_FOG=0|1|2`
 without a window.
 
-## The wet pillar and the AO (v0.10.32, open)
+## The wet pillar and the AO (v0.10.32, fixed)
 
 With Ambient occlusion *strong*, the pillar by the hotel's reception after the quake (the user's F9 recording of December 23,
-frame 13303) shows stepped dark triangles; with AO off they are gone.
+frame 13303) showed stepped dark triangles; with AO off they were gone.
 
-**What it is** (software renderer, `PS2_GS=cpu PS2_ONE_THREAD=1 PS2_TRACE_DRAWS=13320 PS2_TRACE_PIXEL=550,150`): the pillar (draws
-#2433-2445, texture 0x3DD5, 4-bit) is overlaid by several layers of running water (#4513-4540 texture 0x3926, #4681-4699 textures
-0x3A88 / 0x3A9C, 8-bit), each about 18 cm in front of it (depth 40527 against the pillar's 38450: 3.23 m and 3.41 m). The water is a
-bone-animated model (its bones' matrices at 0xBC4BB0 and the like move 0.0125 a step; their clock is the animation rate word
-0x48DC74, so it runs at the right speed at 60 steps). Every one of these draws, like nearly every draw of the game, has the alpha
-test GEQUAL 0x40 with AFAIL = RGB only and writes depth: a water texel with alpha 0x40 or more writes its depth 18 cm in front, a
-clearer one leaves the pillar's. So the depth holds the water texture's alpha mask, magnified texel by texel, and the AO darkens
-the pillar round every step of it.
+**What it was.** The GS memory taken where the AO runs (`PS2_GS_DUMP_AO`, the same depth in the GPU and the software renderer)
+has big sawtooth "teeth" on the pillar, 10 to 18 cm in front of it. The pixel trace (`PS2_GS=cpu PS2_TRACE_DRAWS=13329
+PS2_TRACE_PIXEL=505,80`) names their draw: #5171-5183, triangles textured from a 512 x 256 picture at 0x34C0 that the game drew
+this frame (a copy of the screen), blended with FIX 0x80 (so the colour is the copy's) and writing depth. That is the running
+water: the scene redrawn through a distorting mesh in front of the pillar. Its depth is the mesh's, and the AO took each
+triangle's edge for a crease. (The water's own textured layers, #4513-4540 and #4681-4699, write no depth there; its bones are
+clocked by the animation rate 0x48DC74, right at 60 steps.)
 
-**Tried, taken back:**
-1. Marks of see-through depth (a bit per depth pixel past the console's 4 MB, set by blended draws whose result is not the source
-   colour, by "depth only" alpha-test fails and by colour-masked draws; the AO skipped them): the water's kept texels are opaque
-   (alpha 0x80), so the pillar got no marks (foliage, chandeliers and the tables' shadow decals did).
-2. No darkening by what lies less than 3 to 16 cm in front: no change, the layers are 18 cm out.
-3. Marks for draws whose texture has texels the test throws away, from the least alpha of each 32-bit upload (palettes included)
-   on the CPU: most of the room (walls, floor) was marked, its textures share palettes with transparent entries, and the
-   water was not.
+**The fix.** While the AO is on, every draw carries a state number (a hash of its texture and alpha test, flag bits 18-31) and
+the raster keeps, past the console's 4 MB in the GPU's memory, the state of the draw that last wrote each depth pixel. A draw that
+samples a picture drawn this frame (gpu.cpp: the texture's pages are render targets) and writes depth marks its state as a screen
+effect. The AO neither darkens a pixel whose depth came from a screen effect nor takes it as an occluder. Settings > Debug's AO
+view shows those pixels in red. The banquet hall's AO is unchanged (no screen effect there).
 
-**What would work** (next): which draw last wrote each depth pixel (a draw number per depth pixel, past the console's memory) and,
-per draw of the frame, whether its alpha test threw any texel away while it wrote depth (set by the raster at the failing
-pixel). The AO then skips pixels whose depth came from such a draw. Until then: AO light or off there.
+**Tried first, taken back:** marks for see-through or "depth only" writes (the mesh is drawn opaque, FIX 0x80), ignoring layers
+nearer than 3-16 cm (the mesh is further out), marks from each texture's least alpha (walls and floors share palettes with
+transparent entries), and marking every state whose alpha test throws texels away (whole table cloths and people lost their AO).

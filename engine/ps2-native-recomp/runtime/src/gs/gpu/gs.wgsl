@@ -704,6 +704,49 @@ const F_FBA: u32 = 4096u;
 const F_TCC: u32 = 8192u;
 const F_BILINEAR: u32 = 16384u;
 const F_AEM: u32 = 32768u;
+// rawdanger-recomp v0.10.32: the AO's screen-effect marks (docs/GRAPHICS.md, "The wet pillar and the AO"). F_AO_MARKS: the AO is on;
+// the flags' bits 18 to 31 are then the draw's state number (a hash of its texture and alpha test, gpu.cpp, 1 to 16383).
+// Past the console's memory in vram (1M words a sample, so from 1M * SCALE^2): first a 16-bit state number per depth half word
+// (2M of them, 1M words: the state of the draw that last wrote that depth), then a bit per state number (512 words), set once a
+// draw of that state wrote depth while sampling a picture drawn this frame (F_AO_SCREEN: a screen effect, such as the hotel's
+// running water: the scene redrawn through a distorting mesh 10 to 18 cm in front of the pillars). The AO neither darkens a pixel
+// whose depth came from such a draw nor takes it as an occluder: its triangles' edges came out as stepped dark triangles.
+const F_AO_MARKS: u32 = 65536u;
+// v0.10.32: the draw samples a picture drawn this frame (gpu.cpp): a screen effect
+const F_AO_SCREEN: u32 = 131072u;
+fn ao_state(s: Setup) -> u32 {
+    return s.flags >> 18u;
+}
+fn ao_slot(l: Loc) -> u32 {
+    return (l.word << 1u) | (l.shift >> 4u);
+}
+fn ao_base() -> u32 {
+    return 1048576u * SCALE * SCALE;
+}
+fn ao_writer_set(l: Loc, state: u32) {
+    let slot = ao_slot(l);
+    let w = ao_base() + (slot >> 1u);
+    let sh = (slot & 1u) * 16u;
+    let old = (atomicLoad(&vram[w]) >> sh) & 0xFFFFu;
+    if (old != state) {
+        atomicXor(&vram[w], (old ^ state) << sh);
+    }
+}
+fn ao_screen_note(state: u32) {
+    let w = ao_base() + 1048576u + (state >> 5u);
+    let m = 1u << (state & 31u);
+    if ((atomicLoad(&vram[w]) & m) == 0u) {
+        atomicOr(&vram[w], m);
+    }
+}
+fn ao_screen_at(l: Loc) -> bool {
+    let slot = ao_slot(l);
+    let state = (atomicLoad(&vram[ao_base() + (slot >> 1u)]) >> ((slot & 1u) * 16u)) & 0xFFFFu;
+    if (state == 0u) {
+        return false;
+    }
+    return (atomicLoad(&vram[ao_base() + 1048576u + (state >> 5u)]) & (1u << (state & 31u))) != 0u;
+}
 
 fn load_setup(at: u32) -> Setup {
     var s: Setup;
@@ -1648,12 +1691,22 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
     }
     if (write_z && zte) {
+        // v0.10.32: a screen effect writing depth (F_AO_SCREEN: the hotel's running water) is no solid surface: its state is noted
+        if (has(s, F_AO_MARKS) && has(s, F_AO_SCREEN) && k == 0u) {
+            ao_screen_note(ao_state(s));
+        }
         if (alias_serial != 0u) {
             alias_z = z & zl.mask;
             alias_have = true;
             alias_written = true;
+            if (has(s, F_AO_MARKS) && k == 0u) {
+                ao_writer_set(zl, ao_state(s));   // (zmerge writes the depth itself later)
+            }
         } else {
             store(zl, k, z);
+            if (has(s, F_AO_MARKS) && k == 0u) {
+                ao_writer_set(zl, ao_state(s));
+            }
         }
     }
 }
@@ -2091,7 +2144,11 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
 fn ao_depth(x: i32, y: i32, w: u32, h: u32, k: u32) -> f32 {
     let cx = u32(clamp(x, 0, i32(w) - 1));
     let cy = u32(clamp(y, 0, i32(h) - 1));
-    return f32(read_sample(prm(5u), prm(4u), prm(1u), cx, cy, k));
+    let l = locate(prm(5u), prm(4u), prm(1u), cx, cy);
+    if (ao_screen_at(l)) {
+        return 0.0;   // v0.10.32: a screen effect's depth is no occluder (the pair is skipped)
+    }
+    return f32((atomicLoad(&vram[l.word * SCALE * SCALE + k]) >> l.shift) & l.mask);
 }
 
 @compute @workgroup_size(64)
@@ -2113,7 +2170,9 @@ fn game_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let fl = locate(0u, prm(0u), prm(1u), x, y);
     let first = f32(read_sample(prm(5u), prm(4u), prm(1u), x, y, 0u));
     var ao = 1.0;
-    if (first >= 64.0 && prm(6u) > 0u && view != 2u) {
+    // v0.10.32: none on a screen effect's depth (the AO's screen-effect marks)
+    let screen_fx = ao_screen_at(locate(prm(5u), prm(4u), prm(1u), x, y));
+    if (first >= 64.0 && prm(6u) > 0u && view != 2u && !screen_fx) {
         ao = ao_factor(x, y, w, h, 0u, first);
     }
     for (var k = 0u; k < n; k = k + 1u) {
@@ -2130,6 +2189,10 @@ fn game_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
                 store(fl, k, 0x80FFFFFFu);
             }
             continue;   // nothing drawn (sky, cleared)
+        }
+        if (view == 1u && screen_fx) {
+            store(fl, k, 0x800000FFu);   // v0.10.32: the AO view shows the screen effects' depth (left out) in red
+            continue;
         }
         if (view == 1u) {
             let g = u32(clamp(ao, 0.0, 1.0) * 255.0);

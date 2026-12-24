@@ -1035,6 +1035,19 @@ void offset_set(int ctx, std::uint64_t value) {
 
 void frame_start(std::uint64_t frame) {
     if (spec() && !snapshot::speculating()) flush();
+    // rawdanger-recomp v0.10.32: PS2_GS_DUMP=FRAME,FILE writes the GS memory (4 MB, as the console has it: the GPU's copy taken
+    // down first) when that frame starts, for reading a frame or depth buffer exactly (docs/DEBUG.md)
+    if (static const char *dump = std::getenv("PS2_GS_DUMP"); dump && std::strchr(dump, ',') && !snapshot::speculating() &&
+        frame == std::strtoull(dump, nullptr, 10)) {
+#ifdef PS2_GPU
+        if (gpu_on() && !cpu_raster()) gpu::download(g_memory);
+#endif
+        if (FILE *f = std::fopen(std::strchr(dump, ',') + 1, "wb")) {
+            std::fwrite(g_memory, 1, kMemorySize, f);
+            std::fclose(f);
+            std::fprintf(stderr, "[gs] GS memory written to %s (frame %llu)\n", std::strchr(dump, ',') + 1, static_cast<unsigned long long>(frame));
+        }
+    }
     g_frame = frame;
     g_number = 0;
     raster::g_probe.on = false;
@@ -1569,7 +1582,7 @@ std::mutex g_wet_lock;
 float g_wet_amount = 0.0f;
 std::vector<float> g_wet_caps;
 int g_wet_age = 0;
-std::atomic<int> g_debug_view{0};   // v0.9.6 (Settings > Debug): 0 the picture, 1 the AO alone, 2 the depth, 3 the hero's capsules   // pictures since they came: the capsules of a hero no longer drawn (another scene, the title) are dropped
+std::atomic<int> g_debug_view{[] { const char *v = std::getenv("PS2_DEBUG_VIEW"); return v ? std::atoi(v) : 0; }()};   // v0.10.32: PS2_DEBUG_VIEW=N starts with it (tests)   // v0.9.6 (Settings > Debug): 0 the picture, 1 the AO alone, 2 the depth, 3 the hero's capsules   // pictures since they came: the capsules of a hero no longer drawn (another scene, the title) are dropped
 std::atomic<int> g_ao{[] { const char *v = std::getenv("PS2_AO"); return v ? std::atoi(v) : 0; }()};   // 0 off, 1 light, 2 strong
 
 std::uint32_t entry(std::uint32_t cbp, std::uint32_t i) {   // palette entry i of a 256-entry 32-bit palette stored at cbp (CSM1)
@@ -1689,6 +1702,21 @@ void decide(Walk &w) {
 // ambient occlusion (and the wet look) on the 3D picture: before the game's colour filter tints it, or, in the places that have no
 // filter (the tutorial), when the finished 3D picture is first read (v0.10.1, below). Only with the GPU.
 void run_ao(std::uint32_t zbp, std::uint32_t zpsm) {
+    // v0.10.32: PS2_GS_DUMP_AO=FRAME,FILE: the GS memory where the AO runs (the 3D finished, its depth whole), like PS2_GS_DUMP
+    if (static const char *dump = std::getenv("PS2_GS_DUMP_AO"); dump && std::strchr(dump, ',') && !snapshot::speculating() &&
+        trace::g_frame == std::strtoull(dump, nullptr, 10)) {
+        static bool done = false;
+#ifdef PS2_GPU
+        if (!done && gpu_on() && !cpu_raster()) gpu::download(g_memory);
+#endif
+        if (FILE *f = !done ? std::fopen(std::strchr(dump, ',') + 1, "wb") : nullptr) {
+            std::fwrite(g_memory, 1, kMemorySize, f);
+            std::fclose(f);
+            std::fprintf(stderr, "[gs] GS memory at the AO written to %s (frame %llu, depth %X psm %02X)\n", std::strchr(dump, ',') + 1,
+                         static_cast<unsigned long long>(trace::g_frame), zbp, zpsm);
+        }
+        done = true;
+    }
 #ifdef PS2_GPU
     // v0.10.5: frame generation takes the finished 3D's depth here (gpu.cpp interp_capture)
     if (gpu_on() && g_scene_bp && g_scene_bw >= 8 && g_scene_bw <= 16 && gpu::frame_generation()) {

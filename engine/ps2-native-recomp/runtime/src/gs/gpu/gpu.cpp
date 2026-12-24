@@ -6309,6 +6309,9 @@ void bench_shot(const char *tag) {
     }
 }
 
+// rawdanger-recomp v0.10.32: the AO's screen-effect marks after the console's memory in the vram buffer (gs.wgsl F_AO_MARKS): a 16-bit
+// state number per depth half word (4 MB), then a bit per state (4 KB); bytes_of_vram() stays the console's memory (copies, states)
+constexpr std::uint64_t kAoMarkBytes = kMemorySize + 4096;
 std::uint64_t bytes_of_vram() { return static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale; }
 
 // PS2_GPU_HW_CLASS=1 (with PS2_GPU_BENCH): sorts every shape of the captured frame into the classes of hw::shape_class
@@ -6674,6 +6677,14 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w) 
     if ((c.tex0 >> 34) & 1u) flags |= 8192u;
     if ((c.tex1 >> 5) & 1u) flags |= 16384u;
     if ((st.texa >> 15) & 1u) flags |= 32768u;
+    // rawdanger-recomp v0.10.32: the AO's screen-effect marks (gs.wgsl F_AO_MARKS): the draw's state number in bits 18 to 31, a hash
+    // of its texture and palette and alpha test, the same for every draw of that state so setups still merge
+    if (ambient_occlusion() > 0) {
+        std::uint64_t h = (c.tex0 & 0x1FFFFFFFFFFFFFull) * 0x9E3779B97F4A7C15ull ^ (c.test & 0xFFFFull) * 0xC2B2AE3D27D4EB4Full;
+        h ^= h >> 29, h *= 0xBF58476D1CE4E5B9ull, h ^= h >> 32;
+        const std::uint32_t state = static_cast<std::uint32_t>(h % 16383u) + 1u;
+        flags |= 65536u | state << 18;
+    }
     const std::uint32_t zpsm = 0x30u | (static_cast<std::uint32_t>(c.zbuf >> 24) & 0xFu);
     w[0] = flags;
     w[1] = (static_cast<std::uint32_t>(c.frame) & 0x1FFu) * 32u;
@@ -6694,6 +6705,11 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w) 
     w[13] = static_cast<std::uint32_t>(c.tex0 >> 14) & 0x3Fu;
     w[14] = static_cast<std::uint32_t>(c.tex0 >> 20) & 0x3Fu;
     w[15] = std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex0 >> 26) & 0xFu, 10u) | (std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex0 >> 30) & 0xFu, 10u) << 8);
+    // rawdanger-recomp v0.10.32: a draw that samples a picture drawn this frame (a copy of the screen: the hotel's running water is
+    // the scene redrawn through a distorting mesh that writes depth) is a screen effect, not a solid surface: gs.wgsl F_AO_SCREEN
+    if ((flags & 65536u) && (flags & 2u) &&
+        rendered(pages(w[12], w[13], w[14], 0, 0, (1 << (w[15] & 0xFFu)) - 1, (1 << (w[15] >> 8)) - 1)))
+        w[0] |= 131072u;
     w[16] = static_cast<std::uint32_t>(c.tex0 >> 51) & 0xFu;
     w[17] = static_cast<std::uint32_t>(c.tex0 >> 56) & 0x1Fu;
     w[18] = (static_cast<std::uint32_t>(c.clamp >> 4) & 0x3FFu) | ((static_cast<std::uint32_t>(c.clamp >> 14) & 0x3FFu) << 16);
@@ -7253,7 +7269,7 @@ static bool compile_pipelines();
 static void make_memory() {
     g_copy_words = (1u << 20) * g_scale * g_scale;
     g_field_words = (1u << 19) * g_scale * g_scale;
-    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
+    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale + kAoMarkBytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     std::vector<std::uint32_t> tables = g_swizzle;
     tables.insert(tables.end(), std::begin(kLodSteps), std::end(kLodSteps));  // after the PSMT4 page (T_LOD in gs.wgsl)
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
@@ -9215,7 +9231,7 @@ void apply_scale_request() {
     tiles::configure(static_cast<int>(g_scale), g_tile, g_strips, g_strip_ratio);   // (rawdanger-recomp v0.10.29: as at the start)
     g_strips = tiles::strips() != 0;
     wgpuBufferRelease(g_vram);
-    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
+    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale + kAoMarkBytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     wgpuBufferRelease(g_scratch);
     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     if (g_readback) wgpuBufferRelease(g_readback);
