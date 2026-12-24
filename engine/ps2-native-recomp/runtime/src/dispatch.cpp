@@ -719,6 +719,9 @@ void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
     if (pc - kHostCallBase < kHostCalls * 4u) [[unlikely]] {
         if (const HostCall fn = g_host_calls[(pc - kHostCallBase) >> 2]) {
             fn(c);
+            // rawdanger-recomp v0.10.32: the game's code the host function ran switched threads: the marked pc stays, the thread
+            // resumes inside that code later (system.cpp, guest_unwound)
+            if (c.pc & kUnwind) return;
             c.pc = c.r[31].w[0];   // back to the caller, as a guest function's jr ra
             return;
         }

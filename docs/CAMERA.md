@@ -43,6 +43,10 @@ direction (+0x190 / +0x1A0 / +0x1B0) is turned with 0x32A990 (axis and angle) an
 angle is the stick's, so the view starts and stops at full rate. [First-person look] (v0.10.24) makes the load at 0x17694C a host
 call (205) that eases the pad's angles over about a tenth of a second and adds the mouse's turn there, as far as it moved.
 
+The hero in this view (v0.10.32): the first-person state 0x1548B0 writes 0 to his fade (character +0x10C, 1.0 drawn) every step
+(`sw zero,0x10C(v0)` at 0x1548D8, in the slot of the call to 0x15EE70), just before its camera step 0x176620; leaving the view
+(0x154658) puts 1.0 back. Mode 1's block has the follow camera's zoom factor at +0x450 (1.0: 58 degrees across at 16:9).
+
 ## What the PC version adds
 
 - Orbit camera (v0.9.0, `[Orbit camera]`, engine host call 200 at 0x177270, `PS2_CAMERA_ORBIT`): the step turns the camera round

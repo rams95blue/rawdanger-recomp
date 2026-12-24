@@ -104,6 +104,15 @@ void on_present(const gs::DisplayRegs &regs);
 std::string card_note(const std::filesystem::path &state_file);
 }
 
+// rawdanger-recomp v0.10.32: a host call that runs the game's code (call()) can find the game switching threads in it: the kernel
+// marks the pc (kUnwind) and every translated frame returns, so the scheduler can run the other thread and later resume this one
+// where it stopped. The host function must then touch nothing more: no other guest call (it would replace the marked pc), no
+// register put back (they are the next thread's, or saved already). The thread finishes the game's function when it resumes, and
+// that function returns to the host call's caller (its ra), as if the call had been plain. Before this, the host call went on, the
+// dispatcher took ra as the next pc and the thread ran on with the inner function's stack: the "missing code at 0x00000000 (ra
+// 0x00000000)" crashes (the pause box under [Engine text layer], the camera under [Free camera everywhere]).
+inline bool guest_unwound(const Cpu &c) { return (c.pc & kUnwind) != 0; }
+
 namespace {
 
 constexpr std::int64_t kMaxSlice = 20000;
@@ -1988,8 +1997,48 @@ FirstLook g_first_look;
 std::mutex g_first_look_mutex;
 double g_first_right = 0.0, g_first_up = 0.0;   // the mouse's turn not taken yet (radians: right, up)
 std::atomic<bool> g_first_ease{true};
+std::atomic<bool> g_first_body{false};   // v0.10.32: the hero's body in the first-person view
+// v0.10.32: the first-person state (0x1548B0) writes 0 to the hero's fade (character +0x10C, 1.0 shown) every step, just before its
+// camera step (0x176620) calls this; 1.0 here and he is drawn this frame. The hero: the player's number (gp-0x4A8C, 0x48F3E4) in
+// the character table (0x5EAC80), as [Head follows camera] finds him.
+constexpr std::uint32_t kFirstBodyPlayer = 0x48F3E4u, kFirstBodyTable = 0x5EAC80u, kFirstBodyFade = 0x10Cu;
+void first_body_show() {
+    if (!g_first_body.load(std::memory_order_relaxed)) return;
+    const std::uint32_t id = ld32(kFirstBodyPlayer);
+    if (id >= 8) return;
+    const std::uint32_t ch = ld32(kFirstBodyTable + 4u * id);
+    if (ch < 0x100000u || ch >= 0x2000000u) return;
+    st32(ch + kFirstBodyFade, 0x3F800000u);
+}
+// v0.10.32: with the body shown the eye is moved forward over the chest (the game's eye is at the neck: looking down showed the inside
+// of the collar). The camera's place (block +0x160, the view matrix is made from it after the camera's step) goes FIRST_BODY_AHEAD
+// along the ground direction looked in (+0x1B0 / +0x1B8) and a little down (y grows downward). PS2_FIRST_BODY_EYE="AHEAD,DOWN".
+float g_first_ahead = 0.22f, g_first_down = 0.04f;
+void first_body_eye() {
+    if (!g_first_body.load(std::memory_order_relaxed) || !first_view_now()) return;
+    static bool parsed = false;
+    if (!parsed) {
+        parsed = true;
+        if (const char *v = std::getenv("PS2_FIRST_BODY_EYE")) std::sscanf(v, "%f,%f", &g_first_ahead, &g_first_down);
+    }
+    const std::uint32_t cam = ld32(g_first_look.pointer);
+    // the game may keep the place from one step to the next: the last move is taken back first when the place is still the one
+    // written then (nothing made it again), so it never adds up
+    static std::uint32_t last_cam = 0, written[3] = {}, before[3] = {};
+    if (cam == last_cam && ld32(cam + 0x160u) == written[0] && ld32(cam + 0x164u) == written[1] && ld32(cam + 0x168u) == written[2])
+        for (std::uint32_t k = 0; k < 3; ++k) st32(cam + 0x160u + 4u * k, before[k]);
+    last_cam = cam;
+    for (std::uint32_t k = 0; k < 3; ++k) before[k] = ld32(cam + 0x160u + 4u * k);
+    const float dx = word_float(ld32(cam + 0x1B0u)), dz = word_float(ld32(cam + 0x1B8u));
+    const float len = std::sqrt(dx * dx + dz * dz);
+    if (!std::isfinite(len) || len < 0.05f) return;
+    const float px = word_float(ld32(cam + 0x160u)), py = word_float(ld32(cam + 0x164u)), pz = word_float(ld32(cam + 0x168u));
+    written[0] = float_word(px + dx / len * g_first_ahead), written[1] = float_word(py + g_first_down), written[2] = float_word(pz + dz / len * g_first_ahead);
+    for (std::uint32_t k = 0; k < 3; ++k) st32(cam + 0x160u + 4u * k, written[k]);
+}
 void first_look_call(Cpu &c) {
     c.r[3].sd[0] = static_cast<std::int32_t>(ld32(c.r[28].w[0] - 0x4990u));   // the load the call stands in for
+    first_body_show();
     const std::uint32_t sp = c.r[29].w[0];
     const float pitch = word_float(ld32(sp + 0xB0u)), yaw = word_float(ld32(sp + 0xB4u));
     if (!std::isfinite(pitch) || !std::isfinite(yaw)) return;
@@ -2033,6 +2082,12 @@ FirstLookSetup g_first_look_setup;
 bool first_look_available() {
     return g_first_look.set && ld32(g_first_look.at) == (0x0C000000u | (((kHostCallBase + 4u * g_first_look.call) >> 2) & 0x03FFFFFFu));
 }
+// v0.10.32: the first-person view is on (the active camera block's mode is 1), with or without [First-person look] in the build
+bool first_view_now() {
+    if (!g_first_look.set) return false;
+    const std::uint32_t cam = ld32(g_first_look.pointer);
+    return cam >= 0x100000u && cam < 0x2000000u && ld32(cam + g_first_look.mode) == 1u;
+}
 bool first_look_active() {
     if (!first_look_available()) return false;
     const std::uint32_t cam = ld32(g_first_look.pointer);
@@ -2044,6 +2099,8 @@ void add_first_look(double right, double up) {
     g_first_up = std::clamp(g_first_up + up, -1.0, 1.0);
 }
 void set_first_look_ease(bool on) { g_first_ease = on; }
+void set_first_person_body(bool on) { g_first_body = on; }
+bool first_person_body_on() { return g_first_body.load(std::memory_order_relaxed); }
 
 // rawdanger-recomp: the follow camera everywhere. Raw Danger keeps one camera block per camera mode (0x5FD7D0 + mode * 0x490, the
 // active one's address at POINTER, its mode at +MODE) and switches between them in one function (SETMODE, 0x17F610: a0 the mode,
@@ -2082,6 +2139,7 @@ void free_camera_check(Cpu &c) {
     c.r[4].sd[0] = 0;
     c.f[12] = 0;
     call(c, g_free_camera.setmode, 1);
+    if (guest_unwound(c)) return;   // v0.10.32: the game switched threads inside it (see guest_unwound)
     c.r[4].sd[0] = static_cast<std::int64_t>(a0);
     c.f[12] = f12;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
@@ -2089,8 +2147,10 @@ void free_camera_check(Cpu &c) {
 void free_camera_call(Cpu &c) {
     const std::uint32_t back = c.r[31].w[0];
     free_camera_check(c);
+    if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     call(c, g_free_camera.run, 1);
+    if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
 }
 // v0.10.4: the camera's frame. During play the game makes the camera once a step in 0x17DC80: its first call (at 0x17DC88) is the
@@ -2167,12 +2227,14 @@ void write() {
 // 0x32FE70(text) draws it, 0x330530() ends the batch. The text must be in the game's memory: written in the engine's area first.
 namespace gtext {
 std::uint32_t call5(Cpu &c, std::uint32_t fn, std::uint32_t a0 = 0, std::uint32_t a1 = 0, std::uint32_t a2 = 0, std::uint32_t a3 = 0, std::uint32_t t0 = 0) {
+    if (guest_unwound(c)) return 0;   // v0.10.32: an earlier call switched threads: nothing more runs here (see guest_unwound)
     Reg128 keep[8];
     for (int i = 0; i < 8; ++i) keep[i] = c.r[2 + i];
     const std::uint32_t back = c.r[31].w[0];
     c.r[4].sd[0] = static_cast<std::int32_t>(a0), c.r[5].sd[0] = static_cast<std::int32_t>(a1), c.r[6].sd[0] = static_cast<std::int32_t>(a2);
     c.r[7].sd[0] = static_cast<std::int32_t>(a3), c.r[8].sd[0] = static_cast<std::int32_t>(t0);
     call(c, fn, 1);
+    if (guest_unwound(c)) return 0;
     const std::uint32_t v0 = c.r[2].w[0];
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     for (int i = 0; i < 8; ++i) c.r[2 + i] = keep[i];
@@ -2250,11 +2312,13 @@ void layer_call(Cpu &c) {
     // the patched list unwritten, no PC rows, and EXIT (checked on the last row) did nothing
     pause_rows::write();
     call(c, g_layer.original, 1);
+    if (guest_unwound(c)) return;   // v0.10.32: the box's code switched threads (a crash: see guest_unwound)
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     g_used = 0;
     test(c);
     draw_lines(c);
     for (auto *p : g_painters) p(c);
+    if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
 }
 struct LayerInstall {
@@ -2316,6 +2380,7 @@ void step(Cpu &c) {
         const std::uint32_t back = c.r[31].w[0];
         c.r[4].sd[0] = static_cast<std::int32_t>(id);
         call(c, g_setup.close, 1);
+        if (guest_unwound(c)) { g_shown_id = 0; return; }
         c.r[31].sd[0] = static_cast<std::int32_t>(back);
         restore(r);
         std::fprintf(stderr, "[message] window %u closed after %d frames (%s)\n", id, g_shown_frames, done ? "read" : "timed out");
@@ -2356,6 +2421,7 @@ void step(Cpu &c) {
     c.r[7].sd[0] = -1;
     c.r[8].sd[0] = -1;                          // t0
     call(c, g_setup.queue, 1);
+    if (guest_unwound(c)) return;
     const std::uint32_t seq = c.r[2].w[0];
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     restore(r);
@@ -2425,10 +2491,14 @@ void camera_frame_call(Cpu &c) {
         frame_step(m.data(), static_cast<int>(m.size()));
     }
     const std::uint32_t back = c.r[31].w[0];
+    if (first_view_now()) first_body_show();   // v0.10.32: also here, for a build made before [First-person look]
     free_camera_check(c);   // v0.10.13: Fixed cameras: OFF where the camera never blends (see free_camera_check)
+    if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     call(c, g_camera_frame.step, 1);
+    if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
+    first_body_eye();   // v0.10.32
     {   // v0.10.28: the engine's messages in the game's window (the camera step's result, v0, kept)
         const Reg128 v0 = c.r[2], v1 = c.r[3];
         gmsg::test_at_frame();
@@ -4351,6 +4421,7 @@ void head_follow_call(Cpu &c) {
     const bool lively = idx >= 0 && anim_live();
     if (lively) smooth_local(idx, bone);
     call(c, g_head.fn, 1);
+    if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     if (lively && idx == 4) anim_step();
     if (lively && !hero_hair_layer(idx, bone) && (idx == 5 || idx == 6 || idx == 16 || idx == 23 || idx == 19 || idx == 20 || idx == 26 || idx == 27 || (idx >= 30 && idx < 48))) anim_layers(idx, bone);
@@ -4359,6 +4430,15 @@ void head_follow_call(Cpu &c) {
         if (it != g_other_bone.end()) other_layers(bone, it->second);
     }
     if (bone == 0 || idx < 0 || static_cast<std::uint32_t>(idx) != g_head.index) return;
+    // v0.10.32: the body in the first-person view: the eye is inside the head, so the head bone is folded to its joint (its three
+    // axes scaled to almost nothing); what hangs from it (hair, face) is made from it after this and folds with it
+    if (g_first_body.load(std::memory_order_relaxed) && first_view_now()) {
+        for (std::uint32_t r = 0; r < 3; ++r)
+            for (std::uint32_t k = 0; k < 3; ++k) {
+                const std::uint32_t a = bone + 0x10u + 0x10u * r + 4u * k;
+                st32(a, float_word(word_float(ld32(a)) * 0.001f));
+            }
+    }
     note_step();
     hero_pose_update();   // v0.10.29: the player's pose, for the wet sheen
     update_wet_look(bone);
@@ -4583,6 +4663,7 @@ void subtitle_call(Cpu &c) {
     }
     if (!japanese) {
         call(c, g_sub.original, 1);
+        if (guest_unwound(c)) return;
         c.r[31].sd[0] = static_cast<std::int32_t>(back);
         return;
     }
@@ -4592,6 +4673,7 @@ void subtitle_call(Cpu &c) {
     st8(blank + static_cast<std::uint32_t>(english.size()), 0);
     c.r[6].sd[0] = static_cast<std::int32_t>(blank);
     call(c, g_sub.original, 1);
+    if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
 }
 struct SubtitleCallSetup {

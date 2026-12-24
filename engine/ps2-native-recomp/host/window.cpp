@@ -2437,6 +2437,7 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     ps2::set_camera_orbit(g_keys.camera_orbit != 0);
     ps2::set_free_camera(g_keys.free_camera != 0);
     ps2::set_head_follow(g_keys.head_follow != 0);
+    ps2::set_first_person_body(g_keys.first_person_body != 0);
     apply_subtitles();
     ps2::set_wet_look_on(g_keys.wet_look != 0);
     ps2::set_anim_layers(g_keys.anim_layers != 0);
@@ -4158,6 +4159,14 @@ void native_option_rows() {
             const auto get_free = [] { return g_keys.free_camera ? 1 : 0; };
             pick("Fixed cameras", "Off: your camera in every place", {"ON", "OFF"}, get_free, toggle_to(Command::free_camera, get_free));
         }
+        if (ps2::first_look_available()) {   // v0.10.32
+            spin("First-person view", "How wide the view is while looking (Triangle / right mouse)", [] {
+                    const int game = keymap::game_field_of_view(ps2::g_options.widescreen);
+                    return g_keys.first_person_fov <= 0 ? std::to_string(game) + "\xC2\xB0 (PS2)" : std::to_string(g_keys.first_person_fov) + "\xC2\xB0";
+                }, command(Command::first_person_fov));
+            const auto get_body = [] { return g_keys.first_person_body ? 0 : 1; };
+            pick("Body in first person", "See the hero's own body and legs when looking down", {"ON", "OFF"}, get_body, toggle_to(Command::first_person_body, get_body));
+        }
         if (ps2::head_follow_available()) {
             const auto get_head = [] { return g_keys.head_follow ? 0 : 1; };
             pick("Head follows camera", "The hero looks where you look", {"ON", "OFF"}, get_head, toggle_to(Command::head_follow, get_head));
@@ -4587,6 +4596,25 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(v == 0 ? std::string("Master volume: muted") : "Master volume: " + std::to_string(v) + "%");
         break;
     }
+    case Command::first_person_fov: {   // v0.10.32: the same steps as the follow camera's
+        int at = 0;
+        for (int k = 0; k < keymap::kFieldsOfViewCount; ++k)
+            if (keymap::kFieldsOfView[k] == g_keys.first_person_fov) at = k;
+        at = (at + (step < 0 ? keymap::kFieldsOfViewCount - 1 : 1)) % keymap::kFieldsOfViewCount;
+        g_keys.first_person_fov = keymap::kFieldsOfView[at];
+        rewrite_keys_file([](const std::string &t) { return keymap::with_first_person_fov(t, g_keys.first_person_fov); }, "first-person field of view");
+        const int game = keymap::game_field_of_view(ps2::g_options.widescreen);
+        set_notice(g_keys.first_person_fov <= 0 ? "First-person view: " + std::to_string(game) + " degrees across (as on the PS2)"
+                                                : "First-person view: " + std::to_string(g_keys.first_person_fov) + " degrees across");
+        break;
+    }
+    case Command::first_person_body:   // v0.10.32
+        if (!ps2::first_look_available()) break;
+        g_keys.first_person_body = g_keys.first_person_body ? 0 : 1;
+        ps2::set_first_person_body(g_keys.first_person_body != 0);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_first_person_body(t, g_keys.first_person_body); }, "body in first person");
+        set_notice(g_keys.first_person_body ? "Body in first person: on" : "Body in first person: off (as on the PS2)");
+        break;
     case Command::field_of_view: {
         // v0.10.4: degrees across (the game's own first, then 45 to 110 in fives), round at the ends
         int at = 0;
@@ -5641,12 +5669,21 @@ void poll() {
             const float game_tan = ps2::g_options.widescreen ? 320.0f / 576.0f : 320.0f / 768.0f;
             const float want = g_keys.field_of_view <= 0 ? 1.0f
                                                          : game_tan / std::tan(static_cast<float>(std::clamp(g_keys.field_of_view, 30, 130)) * 0.5f * 0.0174533f);
-            const float now = get(block + zoom);
-            if ((ps2::ld32(block + state) & 0xFFu) == 0 && (now == 1.0f || now == written) && now != want) {
-                std::uint32_t w; std::memcpy(&w, &want, 4);
-                ps2::st32(block + zoom, w);
-                written = want;
-            }
+            const auto apply = [&](std::uint32_t b, float wanted, float &last) {
+                const float now = get(b + zoom);
+                if ((ps2::ld32(b + state) & 0xFFu) == 0 && (now == 1.0f || now == last) && now != wanted) {
+                    std::uint32_t w; std::memcpy(&w, &wanted, 4);
+                    ps2::st32(b + zoom, w);
+                    last = wanted;
+                }
+            };
+            apply(block, want, written);
+            // v0.10.32: the first-person view's own (keys.ini first_person_fov): its block is the next one (mode 1, 0x490 bytes on),
+            // with the same zoom factor (1.0: the same 58 degrees across as the follow camera)
+            static float written_first = 1.0f;
+            const float want_first = g_keys.first_person_fov <= 0 ? 1.0f
+                                     : game_tan / std::tan(static_cast<float>(std::clamp(g_keys.first_person_fov, 30, 130)) * 0.5f * 0.0174533f);
+            apply(block + 0x490u, want_first, written_first);
         }
     }
 

@@ -42,6 +42,8 @@ enum class Command {
     fps_limit,        // rawdanger-recomp (v0.10.7) Settings > Display: pictures a second with frame generation
     graphics_api,     // rawdanger-recomp (v0.10.4) Settings > Display: auto / Vulkan / Direct3D 12, at the next start
     field_of_view,    // Settings > Picture: the camera's field of view (80 % to 150 % of the game's)
+    first_person_fov,    // v0.10.32: Settings > Controls: the first-person view's field of view
+    first_person_body,   // v0.10.32: Settings > Controls: the hero's body in the first-person view
     ambient_occlusion, // Settings > Picture: shading in creases and corners from the game's depth (off / light / strong)
     filter_pass,      // Settings > Picture: the post processing in one GPU pass or drawn the game's way (to compare)
     keys_on_screen,   // Settings > Controls: the player's keys at the left of the screen while playing (F10)

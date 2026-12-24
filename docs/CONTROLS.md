@@ -24,6 +24,15 @@ Options, controller type A). Change any of them in the game's **Options > Contro
 
 The controller keeps the PS2's layout (A is Cross, B Circle, the right stick pressed in opens the map).
 
+## The first-person view
+
+Hold Triangle (Right Mouse, V) and the left stick or the mouse looks around. Settings > Controls has two rows for it (v0.10.32):
+
+- **First-person view**: how wide it sees, in degrees across (keys.ini `first_person_fov = 90 deg`, or `ps2`: 58 at 16:9, the
+  same as the follow camera's). The follow camera's own width is Settings > Picture > Field of view.
+- **Body in first person**: the hero's own arms, chest and legs when you look down (keys.ini `first_person_body = on`). The
+  game hides him there; with this on his head is folded away and the eye sits a little forward over his chest. Off by default.
+
 ## Older keys.ini files
 
 v0.10.28 changed the defaults (before: Left Mouse was Square, Left Shift shouted, F braced, Q put the camera behind, C opened the

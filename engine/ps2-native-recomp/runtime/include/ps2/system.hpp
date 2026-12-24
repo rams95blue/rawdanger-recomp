@@ -164,6 +164,11 @@ bool first_look_available();
 bool first_look_active();
 void add_first_look(double right, double up);   // radians
 void set_first_look_ease(bool on);
+// v0.10.32: the hero's body in the first-person view (keys.ini first_person_body): the game fades him out there (his +0x10C to 0 at
+// 0x1548D8 every step); the first-person look's host call puts him back and his head bone is folded away, so the view is not inside it
+void set_first_person_body(bool on);
+bool first_view_now();   // the first-person view is on (camera mode 1)
+bool first_person_body_on();
 void set_camera_orbit(bool on);
 void add_camera_orbit_turn(float radians);
 // rawdanger-recomp: the follow camera in the places that have a fixed one (PS2_FREE_CAMERA, system.cpp; keys.ini free_camera, off)

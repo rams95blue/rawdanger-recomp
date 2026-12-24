@@ -115,6 +115,8 @@ struct Config {
     int anim_layers = 1;       // rawdanger-recomp: the hero breathes, hunches when wet, shivers, leans into turns; snaps smoothed
     int wet_look = 1;          // rawdanger-recomp: the hero looks wet when the clothes are (PS2_HERO_WET, the GPU); 0 off
     int subtitles_jp = 0;      // rawdanger-recomp v0.10.15: the voiced lines' subtitles in Japanese (PS2_SUBTITLES_JP; keys.ini subtitles)
+    int first_person_fov = 0;  // rawdanger-recomp v0.10.32: the first-person view's field of view in degrees across (0: the game's, as the follow camera's at the PS2's)
+    int first_person_body = 0; // v0.10.32: the hero's body seen in the first-person view (his head hidden); 0: none, as on the PS2
     int head_follow = 1;       // rawdanger-recomp: the hero's head turns toward where the camera looks (PS2_HEAD_FOLLOW); 0: as on the PS2
     int camera_orbit = 1;      // rawdanger-recomp: up / down on the camera (stick or mouse) circles the hero (PS2_CAMERA_ORBIT); 0: the game's own
     double look_speed = 1.0;   // rawdanger-recomp: how far the mouse look turns (0.2 to 4; 1.0 by default since v0.8.3)
@@ -205,6 +207,8 @@ std::string with_camera_orbit(const std::string &file_text, int on);
 std::string with_anim_layers(const std::string &file_text, int on);    // the 'anim_layers' line
 std::string with_wet_look(const std::string &file_text, int on);    // the 'wet_look' line
 std::string with_head_follow(const std::string &file_text, int on);
+std::string with_first_person_fov(const std::string &file_text, int degrees);   // v0.10.32: "first_person_fov = 90 deg" or "ps2"
+std::string with_first_person_body(const std::string &file_text, int on);       // v0.10.32: "first_person_body = on" / "off"
 std::string with_subtitles(const std::string &file_text, int japanese);   // the 'subtitles' line (english / japanese)
 std::string with_free_camera(const std::string &file_text, int on);    // the 'free_camera' line  // the 'camera_orbit' line
 std::string with_mouse_speed(const std::string &file_text, double speed);

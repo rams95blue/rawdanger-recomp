@@ -129,6 +129,36 @@ optional part, for one). The whole build stays in build.log, the launcher's own 
 docs/*.md that names it; `rd.py sym camera` gives the symbols with the word and the docs' lines with an address and the word;
 `rd.py sym list` the whole map; `rd.py sym unnamed` the addresses the docs name that the map does not have yet.
 
+## v0.10.32: the "missing code at 0x00000000" crashes
+
+The game stopped now and then with `[ee] no translated code at 0x00000000 (ra 0x00000000)`, every register saved by a function
+zero. Found with a fresh boot that crashed every time at frame 717 (the build's explore run: no system data, skip intro logos,
+the title's 60-step words), then:
+
+- `PS2_INTERP_RANGE=100000,2000000` (everything in the interpreter) still crashed: not a translation fault.
+- `PS2_WATCH=1FFFD00,4` (writes to the per-frame function's saved ra) showed the slot never written with its return address in
+  that frame: the stack pointer had moved under the function.
+- A temporary check in the interpreter (a call whose callee comes back with another sp) named it: the call at 0x11E408, which
+  [Engine text layer] makes the engine's host call 206, came back with sp 0x40 lower.
+
+The cause: a host call that runs the game's code (the pause box under 206, the camera under [Free camera everywhere] 201 and
+[Orbit camera] 203, [Head follows camera] 202, the message window, the subtitles call) can meet a thread switch inside that code.
+The kernel then marks the pc (`kUnwind`) and every translated frame returns so the other thread can run; the host function went
+on, and the dispatcher took ra as the next pc, so the thread carried on with the inner function's stack. Now every host call
+stops at once when the pc is marked (system.cpp `guest_unwound`, dispatch.cpp), and the thread finishes the game's function when it
+resumes. The gameplay crash in the report (under the free camera's call at 0x17C9B0) is the same fault.
+
+## v0.10.32: the body in first person
+
+- keys.ini `first_person_body = on` (Settings > Controls > *Body in first person*): the hero is drawn in the first-person view.
+  The game fades him out there: the first-person state (0x1548B0) writes 0 to his fade (character +0x10C) every step; the engine
+  puts 1.0 back from the first-person look's call (205) and from the camera's step (203), folds his head bone to its joint (the
+  eye is inside the head) and moves the eye over the chest.
+- `PS2_FIRST_BODY_EYE=AHEAD,DOWN`: how far the eye moves forward along the ground direction looked in and down (game units,
+  default 0.22,0.04; 0,0 the game's own place, which looks down into the collar).
+- keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
+  (block 0x5FDC60 + 0x450), written like the follow camera's.
+
 ## v0.10.29: the resolution switch after the merge
 
 - **`PS2_SCALE_AT=FRAME:SCALE,FRAME:SCALE`** (a test aid, no window needed): the inner resolution changes at those frames, as the
