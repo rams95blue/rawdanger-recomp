@@ -26,6 +26,8 @@ The controller keeps the PS2's layout (A is Cross, B Circle, the right stick pre
 
 ## The first-person view
 
+v0.10.33: the body is on by default.
+
 Hold Triangle (Right Mouse, V) and the left stick or the mouse looks around. Settings > Controls has two rows for it (v0.10.32):
 
 - **First-person view**: how wide it sees, in degrees across (keys.ini `first_person_fov = 90 deg`, or `ps2`: 58 at 16:9, the
@@ -42,6 +44,21 @@ back turns the car round; its brake and reverse is Square (F): held, the car bra
   the stick pulled back (S) is Square, so W drives and S brakes and backs up; the stick's sideways stays (steering while
   backing). `off` gives the PS2's turn-round back. The brake lights come on by themselves while braking and backing up
   (the game's own glow over the lamps), with S as with Square.
+- **Car steering** (Settings > Controls, keys.ini `drive_steer = on`, on by default, v0.10.33): W is the gas (the game's
+  Cross), A / D turn from where the car points (it keeps turning while held), S brakes and reverses; neither A nor D: straight
+  on. `off`: the PS2's way, the stick picks the way to go seen from the camera.
+
+## The pause box and the mouse
+
+v0.10.33: the pointer shows over the game's pause box; over a row it moves the box's cursor there, a left click chooses it
+(CONTINUE, SETTINGS, CONTROLS, DEBUG, EXIT).
+
+## Noclip
+
+Settings > Debug or Ctrl+N. While playing, the left stick moves the hero along the camera through anything (R1 / L1 up and
+down, L2 held faster, R2 held slower, Page Up / Page Down the speed). v0.10.33: while a scene plays the hero is the scene's,
+so noclip flies the camera instead, with the same keys, the right stick turning it; when the scene ends the camera is the
+game's again.
 
 ## Older keys.ini files
 

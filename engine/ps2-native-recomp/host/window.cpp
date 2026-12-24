@@ -259,7 +259,9 @@ bool native_pause() {
             if (std::sscanf(w, "%lx=%lu", &a, &v) == 2) address = static_cast<std::uint32_t>(a), value = static_cast<std::uint32_t>(v), set = true;
         }
     }
-    return set && ps2::ld32(address) == value;
+    // v0.10.33: unset (the launcher never gave it), Raw Danger US's own when its pause box has the PC rows (pnach [Pause menu: PC rows])
+    if (!set) return ps2::ld32(0x182AC0u) == 0x24C64040u && ps2::ld32(0x48F4ECu) == 1u;
+    return ps2::ld32(address) == value;
 }
 // rawdanger-recomp v0.10.28: the PC rows in the game's own pause box (pnach [Pause menu: PC rows], docs/UI.md). The box draws a
 // list of (row, help line) records and takes its count from two words; the pnach points it at the list written here (CONTINUE,
@@ -269,6 +271,30 @@ constexpr std::uint32_t kObject = 0x48F504u, kPatched = 0x182AC0u, kPatchedWord 
 constexpr int kRows = 3;
 // the PC row the box's cursor is on (1 to 3), -1 when the box is not on its list (the box's step, +0x10, is its list's: 0x183380; the
 // tutorial's box has another and keeps its two rows)
+// v0.10.33: the box's cursor on its list (0 CONTINUE ... 4 EXIT), -1 when the box is not on it
+int cursor() {
+    if (ps2::ld32(kPatched) != kPatchedWord) return -1;
+    const std::uint32_t box = ps2::ld32(kObject);
+    if (box < 0x100000u || box >= 0x2000000u || ps2::ld32(box + 0x8C) != 1u || ps2::ld32(box + 0x10) != kListStep) return -1;
+    const int c = static_cast<int>(ps2::ld32(box + 0x84));
+    return c >= 0 && c <= kRows + 1 ? c : -1;
+}
+void set_cursor(int c) {
+    const std::uint32_t box = ps2::ld32(kObject);
+    if (box >= 0x100000u && box < 0x2000000u) ps2::st32(box + 0x84, static_cast<std::uint32_t>(c));
+}
+// v0.10.33: the row under the pointer (window pixels), -1 none. The box draws its rows in the game's 640 x 448 picture from
+// x 241 to 401, the first (CONTINUE) at y 243.5 and one every 17.9 (measured at 2x)
+int row_at(int x, int y, int w, int h, bool wide) {
+    const float aspect = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
+    const float vw = std::min(static_cast<float>(w), h * aspect), vh = vw / aspect;
+    const float ox = (w - vw) * 0.5f, oy = (h - vh) * 0.5f;
+    const float gx = (x - ox) * 640.0f / vw, gy = (y - oy) * 448.0f / vh;
+    if (gx < 241.0f || gx > 401.0f) return -1;
+    const float k = (gy - 243.5f) / 17.9f;
+    const int r = static_cast<int>(std::lround(k));
+    return r >= 0 && r <= kRows + 1 && std::fabs(k - r) < 0.5f ? r : -1;
+}
 int row() {
     if (ps2::ld32(kPatched) != kPatchedWord) return -1;
     const std::uint32_t box = ps2::ld32(kObject);
@@ -456,11 +482,13 @@ const Noclip &noclip_config() {
 }
 std::atomic<bool> g_noclip{false};
 std::atomic<int> g_noclip_x{0}, g_noclip_y{0}, g_noclip_rise{0};   // the stick (-127..127) and up / down (-1, 0, 1)
+std::atomic<int> g_noclip_rx{0}, g_noclip_ry{0};   // v0.10.33: the right stick (-127..127): the flying camera's turn in scenes
 std::atomic<bool> g_noclip_fast{false};
 std::atomic<bool> g_noclip_slow{false};   // v0.10.29: R2 held: a third of the speed (to place him precisely)
 std::atomic<int> g_noclip_speed{2};       // v0.10.29: the base speed's step (PageUp / PageDown while noclip is on): 0..5
 const float kNoclipSpeeds[] = {1.0f, 2.5f, 5.0f, 8.0f, 12.0f, 20.0f};   // metres a second
 std::uint32_t hero_address();
+namespace dynhud { bool scene_playing(); }   // below
 void noclip_step() {
     static bool held = false;
     static float at[3] = {};
@@ -472,13 +500,19 @@ void noclip_step() {
     }
     if (!g_noclip.load() || !n.set) {
         held = false;
+        ps2::set_fly_camera(false, 0, 0, 0, 0, 0, 0);
         return;
     }
     const std::uint32_t hero = hero_address();
-    if (!hero) {
+    // v0.10.33: while a scene plays the hero is the scene's: the camera flies instead (system.cpp fly_camera), the same keys
+    if (dynhud::scene_playing() || !hero) {
         held = false;
+        const float base = kNoclipSpeeds[std::clamp(g_noclip_speed.load(), 0, 5)] * (g_noclip_fast.load() ? 3.0f : 1.0f) * (g_noclip_slow.load() ? 1.0f / 3.0f : 1.0f);
+        ps2::set_fly_camera(true, g_noclip_x.load() / 127.0f, g_noclip_y.load() / 127.0f, static_cast<float>(g_noclip_rise.load()), base,
+                            g_noclip_rx.load() / 127.0f, g_noclip_ry.load() / 127.0f);
         return;
     }
+    ps2::set_fly_camera(false, 0, 0, 0, 0, 0, 0);
     const auto getf = [](std::uint32_t a) { const std::uint32_t w = ps2::ld32(a); float f; std::memcpy(&f, &w, 4); return f; };
     const auto putf = [](std::uint32_t a, float f) { std::uint32_t w; std::memcpy(&w, &f, 4); ps2::st32(a, w); };
     // the game's own time: its frames (60 a second), so the speed is the same at any pace the game runs
@@ -781,7 +815,7 @@ std::string g_recomp_note;  // the Recomp options page's message line
 // v0.10.29: noclip on or off (Settings > Debug, or Ctrl+N while playing)
 void toggle_noclip() {
     g_noclip = !g_noclip.load();
-    if (g_noclip.load() && !hero_address()) g_noclip = false, g_recomp_note = "Noclip: only while playing";
+    if (g_noclip.load() && !hero_address() && ps2::ld32(0x48F488u) != 21u) g_noclip = false, g_recomp_note = "Noclip: only in the game (playing or in its scenes)";
     else g_recomp_note = g_noclip.load() ? "Noclip on: the left stick moves the hero along the camera through anything, R1 up, L1 down, L2 faster, R2 slower, "
                                            "PageUp / PageDown the speed (Ctrl+N switches it off where he should stand)"
                                          : "Noclip off: the game moves the hero again";
@@ -1938,9 +1972,11 @@ void play_pad_script() {
 // --- the key file and the key card ---
 
 bool mouse_look_on();
+void window_pixels(int &w, int &h);   // below
+bool g_pause_click = false;   // v0.10.33: a left click came while the game's pause box was open (poll_port takes it)
 void apply_mouse_mode() {
     // a mouse that pushes a stick needs the pointer locked in the window, else it runs into the window's edge
-    const bool want = g_window && (g_keys.mouse_stick != 0 || mouse_look_on()) && !g_menu.is_open() && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
+    const bool want = g_window && (g_keys.mouse_stick != 0 || mouse_look_on()) && !g_menu.is_open() && !native_pause() && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
     if ((SDL_GetRelativeMouseMode() == SDL_TRUE) != want) SDL_SetRelativeMouseMode(want ? SDL_TRUE : SDL_FALSE);
     g_mouse_sum_x = g_mouse_sum_y = 0;
     g_mouse_vx = g_mouse_vy = 0.0;
@@ -2265,6 +2301,7 @@ void parse_mouse_look() {
 bool mouse_look_on() {
     parse_mouse_look();
     if (!g_look_yaw.set || !g_keys.mouse_look || g_menu.is_open() || !g_window || !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS)) return false;
+    if (native_pause()) return false;   // v0.10.33: the pause box takes the pointer (its rows are clicked)
     return !g_look_when_set || ps2::ld32(g_look_when_address) == g_look_when_value;
 }
 
@@ -2439,6 +2476,7 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     ps2::set_head_follow(g_keys.head_follow != 0);
     ps2::set_first_person_body(g_keys.first_person_body != 0);
     ps2::set_drive_back(g_keys.drive_back != 0);
+    ps2::set_drive_steer(g_keys.drive_steer != 0);
     apply_subtitles();
     ps2::set_wet_look_on(g_keys.wet_look != 0);
     ps2::set_anim_layers(g_keys.anim_layers != 0);
@@ -2448,15 +2486,28 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     }
     if (g_keep_hero || g_noclip.load()) heal_hero();
     noclip_step();
+    {   // v0.10.33: once a session, when play first begins: where the debug switches are
+        static bool told = false;
+        static std::uint64_t playing_since = 0;
+        const bool playing = debug_info().set && ps2::ld32(debug_info().scene) == 21u && hero_address() != 0;
+        if (!playing) playing_since = 0;
+        else if (!playing_since) playing_since = ps2::frames_run();
+        if (!told && playing_since && ps2::frames_run() - playing_since > 180 && !g_menu.is_open()) {
+            told = true;
+            set_notice("Tip: F1 opens the settings; its Debug tab has noclip, heal, map select and the developers' menus");
+        }
+    }
     debug_models_step();   // v0.10.29
     debug_text_step();     // v0.10.29
     {
-        static bool was = false;
-        const bool on = mouse_look_on();
-        if (on != was) {
+        static bool was = false, paused_was = false;
+        const bool on = mouse_look_on(), paused = native_pause() && !g_menu.is_open();
+        if (on != was || paused != paused_was) {
             was = on;
             mouse_look_reset();
             apply_mouse_mode();
+            if (paused != paused_was) SDL_ShowCursor(paused ? SDL_ENABLE : SDL_DISABLE);   // v0.10.33: the pointer over the pause box
+            paused_was = paused;
         }
         if (on) {
             // the modern way round by default: the mouse to the right turns the view right, the mouse up looks up (the game's own
@@ -2589,6 +2640,26 @@ void poll_port(int port) {
         stick(pad, SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, lx, ly);
         stick(pad, SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, rx, ry);
     }
+    // v0.10.33: the pointer on the game's pause box: over a row moves its cursor there, a left click chooses it (Cross)
+    if (port == 0 && !g_menu.is_open() && native_pause() && pause_rows::cursor() >= 0) {
+        static int last_x = -1, last_y = -1;
+        static bool left_was = false;
+        int mx = 0, my = 0, ww = 1, wh = 1, pw = 0, ph = 0;
+        const Uint32 buttons = SDL_GetMouseState(&mx, &my);
+        SDL_GetWindowSize(g_window, &ww, &wh);
+        window_pixels(pw, ph);
+        const int px = mx * pw / std::max(ww, 1), py = my * ph / std::max(wh, 1);
+        const int r = pause_rows::row_at(px, py, pw, ph, ps2::g_options.widescreen);
+        const bool left = (buttons & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0, click = (left && !left_was) || g_pause_click;
+        left_was = left;
+        g_pause_click = false;
+        if (r >= 0 && (px != last_x || py != last_y || click) && r != pause_rows::cursor()) pause_rows::set_cursor(r);
+        last_x = px, last_y = py;
+        static Uint32 chosen_at = 0;   // Cross held a tenth of a second, so the game's next frame sees it
+        if (click && r >= 0) chosen_at = SDL_GetTicks() | 1u;
+        if (chosen_at && SDL_GetTicks() - chosen_at < 100) pressed |= kCross;
+        else chosen_at = 0;
+    }
     // rawdanger-recomp v0.10.28: the game's pause box: its PC rows (pause_rows), Cross opens the page (the game does not get it)
     if (port == 0) {
         static bool cross_was = false;
@@ -2627,6 +2698,13 @@ void poll_port(int port) {
         if (std::abs(g_noclip_x.load()) < 24) g_noclip_x = 0;
         if (std::abs(g_noclip_y.load()) < 24) g_noclip_y = 0;
         lx = ly = 0x80;
+        if (dynhud::scene_playing() || !hero_address()) {   // v0.10.33: in a scene the right stick turns the flying camera
+            g_noclip_rx = std::abs(static_cast<int>(rx) - 128) < 24 ? 0 : static_cast<int>(rx) - 128;
+            g_noclip_ry = std::abs(static_cast<int>(ry) - 128) < 24 ? 0 : static_cast<int>(ry) - 128;
+            rx = ry = 0x80;
+        } else {
+            g_noclip_rx = g_noclip_ry = 0;
+        }
         pressed &= ~(kL1 | kR1 | kL2);
         l2 = 0xFF;
     }
@@ -2787,11 +2865,22 @@ std::vector<std::pair<std::string, std::string>> debug_tip_rows(std::string &tit
                 {both("L2 held", {keymap::L2}), "three times as fast"},
                 {both("R2 held", {keymap::R2}), "a third of the speed"},
                 {"PageUp / PageDown", "speed: " + std::to_string(static_cast<int>(kNoclipSpeeds[std::clamp(g_noclip_speed.load(), 0, 5)] + 0.5f)) + " m/s"},
-                {"Off", "where he should stand (in the air he falls)"}};
+                {"Off", "where he should stand (in the air he falls)"},
+                {"In a scene", "the camera flies instead; the right stick turns it"},
+                {"F1", "Settings > Debug: more switches"}};
+    }
+    // v0.10.33: the developers' map select (F7): its keys, and what it does not do
+    if (title.empty() && debug_scenes().set && debug_scenes().mapsel && ps2::ld32(debug_scenes().address - 4) == debug_scenes().mapsel) {
+        title = "MAP SELECT   (the developers', on the disc)";
+        rows = {{"Up / Down", "the line"},
+                {"Left / Right", "its value (area, map, gate)"},
+                {"Cross", "go there"},
+                {"Note", "it loads the place only: the story's scenes start from a save or a new game"},
+                {"F1", "Settings > Debug: noclip, heal, the debug menu"}};
     }
     const bool capsules = ps2::wet_show(), big = ps2::anim_gain() > 1.5f;
     if (capsules || big || g_force_vblanks > 0 || ps2::head_test() != 0.0f) {
-        if (title.empty()) title = "DEBUG   (Settings > Debug)";
+        if (title.empty()) title = "DEBUG   (F1, Settings > Debug)";
         if (capsules) rows.push_back({"Capsules", "the wet look's limbs, drawn plainly"});
         if (big) rows.push_back({"Body language", "the layers four times bigger"});
         if (g_force_vblanks > 0) rows.push_back({"Game steps", "forced to " + std::to_string(60 / g_force_vblanks) + " a second"});
@@ -2810,6 +2899,7 @@ bool g_values_painted = false;
 void menu_paint(bool show_again) {
     if (show_again) g_menu_redraw = true;
     g_values_painted = false;
+    bool note_over = false;   // v0.10.33: a note to lay over the game screen's PC words (below)
     const bool base_on = g_menu.is_open() || !g_note_text.empty() || g_native_hint || keys_on_screen_now() || g_stats_on ||
                          g_debug_menu_on.load(std::memory_order_relaxed) || !nopt::g_value_text.empty() || debug_tips_now() || livemap::showing();
     g_overlay_on = base_on || !g_sub_shown.empty();
@@ -3082,7 +3172,8 @@ void menu_paint(bool show_again) {
                 v.recomp_note = v.recomp_rows.empty() ? "No test switches in this game" : "Test switches, kept in every build for reports";
         }
         g_menu.draw(w, h, v, g_menu_picture);
-    } else if (g_note_text.empty() && !nopt::g_value_text.empty()) {
+    } else if (!nopt::g_value_text.empty()) {
+        note_over = !g_note_text.empty();   // v0.10.33: a note (REC, a setting changed) goes over them, not in their place
         // v0.10.3: the PC rows' spinner values, where the game's list puts them (the game's picture in the window: its shape fitted)
         const float aspect = ps2::g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
         const float vw = std::min(static_cast<float>(w), h * aspect), vh = vw / aspect;
@@ -3093,7 +3184,8 @@ void menu_paint(bool show_again) {
                               static_cast<int>(v.max_w * kx)});
         quickmenu::Menu::draw_native_values(values, g_menu_picture);
         g_values_painted = w > 0 && h > 0;
-    } else if (g_note_text.empty() && g_native_hint && g_native_label) {
+    } else if (g_native_hint && g_native_label) {
+        note_over = !g_note_text.empty();
         // the label of the game's line, where the game draws its words (the game's picture in the window: its shape fitted)
         const float aspect = ps2::g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
         const float vw = std::min(static_cast<float>(w), h * aspect), vh = vw / aspect;
@@ -3101,7 +3193,8 @@ void menu_paint(bool show_again) {
         quickmenu::Menu::draw_native_label(static_cast<int>(ox + g_native_row.x0 * kx), static_cast<int>(oy + g_native_row.y0 * ky),
                                            static_cast<int>((g_native_row.x1 - g_native_row.x0) * kx), static_cast<int>((g_native_row.y1 - g_native_row.y0) * ky),
                                            g_native_label_selected, "PC settings", g_menu_picture);
-    } else if (g_note_text.empty() && g_native_hint) {
+    } else if (g_native_hint) {
+        note_over = !g_note_text.empty();
         std::string key = "SELECT";
         if (!g_keys.inputs[keymap::Select].empty()) key += " / " + keymap::input_name(g_keys.inputs[keymap::Select].front());
         quickmenu::Menu::draw_native_hint(w, h, key + "   PC settings", g_menu_picture);
@@ -3126,6 +3219,12 @@ void menu_paint(bool show_again) {
             quickmenu::Menu::draw_live_map(w, h, livemap::g_view, map);
             merge_picture(g_menu_picture, map);
         }
+    }
+    if (note_over) {   // v0.10.33: the game's own screens' PC words stay while a note shows (they vanished while F9 recorded)
+        quickmenu::Picture note;
+        quickmenu::Menu::draw_note(w, h, g_note_text, note);
+        merge_picture(note, g_menu_picture);
+        g_menu_picture = std::move(note);
     }
     add_subtitle_picture(w, h, g_menu_picture);
     const quickmenu::Picture &p = g_menu_picture;
@@ -4168,6 +4267,10 @@ void native_option_rows() {
             const auto get_body = [] { return g_keys.first_person_body ? 0 : 1; };
             pick("Body in first person", "See the hero's own body and legs when looking down", {"ON", "OFF"}, get_body, toggle_to(Command::first_person_body, get_body));
         }
+        if (ps2::drive_steer_available()) {   // v0.10.33
+            const auto get_steer = [] { return g_keys.drive_steer ? 0 : 1; };
+            pick("Car steering", "W drives where the car points, A / D turn it; off: the stick picks the way from the camera (PS2)", {"CAR", "CAMERA"}, get_steer, toggle_to(Command::drive_steer, get_steer));
+        }
         if (ps2::drive_back_available()) {   // v0.10.32
             const auto get_back = [] { return g_keys.drive_back ? 0 : 1; };
             pick("Stick back reverses the car", "Pulling the stick back brakes and backs the car up (the game's Square); off: it turns the car round", {"ON", "OFF"}, get_back, toggle_to(Command::drive_back, get_back));
@@ -4613,6 +4716,13 @@ void menu_command(quickmenu::Command c, int step) {
                                                 : "First-person view: " + std::to_string(g_keys.first_person_fov) + " degrees across");
         break;
     }
+    case Command::drive_steer:   // v0.10.33
+        if (!ps2::drive_steer_available()) break;
+        g_keys.drive_steer = g_keys.drive_steer ? 0 : 1;
+        ps2::set_drive_steer(g_keys.drive_steer != 0);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_drive_steer(t, g_keys.drive_steer); }, "car steering");
+        set_notice(g_keys.drive_steer ? "Car steering: W drives where the car points, A / D turn it" : "Car steering: the stick picks the way from the camera (as on the PS2)");
+        break;
     case Command::drive_back:   // v0.10.32
         if (!ps2::drive_back_available()) break;
         g_keys.drive_back = g_keys.drive_back ? 0 : 1;
@@ -5496,6 +5606,7 @@ void poll() {
         {
             int pad_now = -1;
             if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN) pad_now = 0;
+            if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT && !g_menu.is_open() && native_pause()) g_pause_click = true;   // v0.10.33
             if (e.type == SDL_CONTROLLERBUTTONDOWN || (e.type == SDL_CONTROLLERAXISMOTION && std::abs(static_cast<int>(e.caxis.value)) > 20000)) pad_now = 1;
             if (pad_now >= 0 && (pad_now == 1) != g_using_pad) {
                 g_using_pad = pad_now == 1;

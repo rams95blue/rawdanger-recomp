@@ -122,6 +122,7 @@ void track_exposure(float seconds) {
     const int before = g_exposed;
     if (n <= 0) {
         g_exposed = playing() ? -2 : -1, g_wet_n = 0;
+        if (g_exposed == -2 && before != -2) std::fprintf(stderr, "[lens] the hero wears nothing the game wets: the drops follow the map's weather alone\n");
     } else if (n != g_wet_n) {
         std::copy(now, now + n, g_wet_prev), g_wet_n = n, g_exposed = -1, g_wet_quiet = 0.0f;   // a new outfit, or the hero just came in
     } else {

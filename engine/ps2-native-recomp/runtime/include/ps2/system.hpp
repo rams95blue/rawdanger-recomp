@@ -170,6 +170,11 @@ void set_first_person_body(bool on);
 // v0.10.32: the stick pulled back reverses the car (keys.ini drive_back, PS2_DRIVE_BACK; system.cpp latch_pads)
 void set_drive_back(bool on);
 bool drive_back_available();
+// v0.10.33: W drives where the car points, A / D turn it (keys.ini drive_steer, PS2_DRIVE_CAR; system.cpp latch_pads)
+void set_drive_steer(bool on);
+// v0.10.33: noclip's camera while a scene plays: the sticks (-1..1), rise (-1, 0, 1), metres a second (system.cpp fly_camera)
+void set_fly_camera(bool on, float lx, float ly, float rise, float speed, float rx, float ry);
+bool drive_steer_available();
 bool first_view_now();   // the first-person view is on (camera mode 1)
 bool first_person_body_on();
 void set_camera_orbit(bool on);

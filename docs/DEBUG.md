@@ -177,6 +177,30 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.33: from the December 24 recordings
+
+- **Noclip in scenes**: while a scene plays (the game's HUD away, scene 21) noclip flies the camera: system.cpp `fly_camera`,
+  after the camera's step (host call 203), adds an offset to the camera's place (+0x160) and turns its direction (+0x1B0),
+  taking its own last write back first when nothing made them again. The left stick moves it along where it looks, R1 / L1
+  up / down, the right stick turns it; the offset goes when noclip goes off. `PS2_NOCLIP_TEST="X,Y,RISE"` drives it in tests.
+- **The developers' map select** shows its keys (a box on the left) and that it loads the place only: the story's scenes
+  start from a save or a new game (the recordings "the script won't start" were maps loaded from it).
+- **A tip once a session**, when play first begins: F1 opens the settings, whose Debug tab has noclip, heal, map select and
+  the developers' menus.
+- **The pause box**: `native_pause()` knows Raw Danger's box without `PS2_NATIVE_PAUSE` (the launcher never gave it, so
+  Cross on its PC rows and Select did nothing there); the launcher gives `48F4EC=1` too. The pointer is free over it and its
+  rows take clicks (rows from y 243.5, one every 17.9, x 241 to 401 in the 640 x 448 picture).
+- **Notes over the game's own screens**: a note (the recording's REC, a setting changed) took the overlay's place, so the PC
+  rows' words on the game's Options screen vanished while F9 recorded; the note is now laid over them.
+- **Lens rain indoors**: the taxi driver's six things are none marked worn (+0x1C 0), so the lens rain never learnt he was
+  under a roof and followed the map's weather (3, rain) inside the convenience store. With none marked worn every thing of the
+  hero's set is watched (`hero_wet_each`), and the log says when the game tells nothing.
+- **The compass menu's other views** (the equip page's model) widened in 16:9 like its first: words 0x739E74, 0x739ED8,
+  0x739F3C (`lui v0,0x3F80` -> `0x3F40`, CMPSMENU at 0x738600).
+- **Car steering**: `PS2_DRIVE_CAR="VEHICLE,MATRIX"` (`48FC3C,5FD690`): the car being driven (0x48FC3C) has its side at +0x30,
+  front at +0x50 (it drives along +Z) and place at +0x60. The game's gas is Cross; the stick only gives the heading, seen from
+  the camera. keys.ini `drive_steer`.
+
 ## v0.10.33: patch lines that change code
 
 - A patch line (patches.txt, a pnach section, a game switch) that changes a word of the program the build translated otherwise

@@ -45,6 +45,7 @@ enum class Command {
     first_person_fov,    // v0.10.32: Settings > Controls: the first-person view's field of view
     first_person_body,   // v0.10.32: Settings > Controls: the hero's body in the first-person view
     drive_back,          // v0.10.32: Settings > Controls: the stick pulled back reverses the car
+    drive_steer,         // v0.10.33: Settings > Controls: car steering
     ambient_occlusion, // Settings > Picture: shading in creases and corners from the game's depth (off / light / strong)
     filter_pass,      // Settings > Picture: the post processing in one GPU pass or drawn the game's way (to compare)
     keys_on_screen,   // Settings > Controls: the player's keys at the left of the screen while playing (F10)
