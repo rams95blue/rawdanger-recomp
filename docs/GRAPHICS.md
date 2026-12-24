@@ -215,3 +215,14 @@ half the fog (`255 - (255 - F) / 2`), **off** none (255). Measured in the banque
 byte; off differs by at most 4 levels from the picture with fog switched off in PRIM (the GS gives 255/256 of the colour at F = 255);
 light lies between. With the fog off, what the game drops past its drawing distance can show as pop-in outdoors. `PS2_FOG=0|1|2`
 without a window.
+
+## The wet pillar and the AO (v0.10.32, open)
+
+With Ambient occlusion *strong*, the pillar by the hotel's reception after the quake (the user's F9 recording of December 23,
+frame 13303) shows stepped dark triangles; with AO off they are gone. Its depth (Settings > Debug, the depth view) has the same
+steps: the pillar is drawn as layers of triangles at slightly different depths, and the AO takes each layer's edge for a crease.
+Tried and taken back, as neither changed the pillar: (1) marks of see-through depth (a bit per depth pixel past the console's 4 MB,
+set by blended draws, by alpha-test "depth only" draws and by colour-masked ones; the AO skipped them): the pillar's layers are
+drawn opaque, so none was marked, while foliage, the chandeliers and the tables' shadow decals were; (2) no darkening by what lies
+less than 3 to 16 cm in front: no visible change on the pillar, so its layers are further apart than that. Next: the pillar's
+draws in a GS dump (which layer writes the stepped depth), then either a per-draw exception or a smoother AO along depth steps.
