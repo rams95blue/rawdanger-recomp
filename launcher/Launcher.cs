@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.33";
+        public const string Version = "0.10.34";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 
@@ -187,6 +187,7 @@ namespace RawDangerLauncher
         public string CastPictures = "";   // another folder with the cast pictures and music; empty = the art folder
         public string Unofficial = "0";    // also RetroAchievements' unofficial (experimental) achievements, 1 / 0
         public string MusicOn = "1";       // launcher music (a music file in the art folder), 1 on / 0 off
+        public string BuildSound = "1";   // v0.10.34: 1 a chime from the game when a build ends well, 0 quiet
         public string ExtraVoices = "1";  // v0.10.28: 1 Extra voices are fetched quietly when the Enhanced Edition is built, 0 never (VoicePack before v0.10.29)
         public string MusicVolume = "0.25";  // launcher music volume, 0 ... 1
         public string BuildGentle = "1";   // builds leave the PC usable: fewer compiler jobs, below-normal priority (0 = all cores)
@@ -222,6 +223,7 @@ namespace RawDangerLauncher
                     else if (key == "CastPictures") s.CastPictures = value;
                     else if (key == "Music") s.MusicOn = value;
                     else if (key == "ExtraVoices" || key == "VoicePack") s.ExtraVoices = value;
+                    else if (key == "BuildSound") s.BuildSound = value;
                     else if (key == "MusicVolume") s.MusicVolume = value;
                     else if (key == "Window") s.Window = value;
                     else if (key == "EngineCheck2") s.EngineCheck = value;   // (v0.7.4: a new name, so the old "on" of earlier versions is not kept)
@@ -332,6 +334,7 @@ namespace RawDangerLauncher
             sb.AppendLine("CastPictures=" + CastPictures);
             sb.AppendLine("Music=" + MusicOn);
             sb.AppendLine("ExtraVoices=" + ExtraVoices);
+            sb.AppendLine("BuildSound=" + BuildSound);
             sb.AppendLine("MusicVolume=" + MusicVolume);
             sb.AppendLine("Window=" + Window);
             sb.AppendLine("EngineCheck2=" + EngineCheck);

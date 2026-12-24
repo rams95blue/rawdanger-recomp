@@ -1325,17 +1325,35 @@ int g_held_n = 0;            // what was collected up to the last blank, waiting
 int g_held[kMax][4];
 int g_blanks_without_strips = 0;
 
+// v0.10.34: joined with any box it touches, not only the last one, and with a full list joined with the nearest on its line instead
+// of left out. A message window's outlined text is drawn word by word several times over (the outline, then the letters): its
+// words made more boxes than the list holds, the later ones were dropped, and generated pictures showed the window's text with
+// words missing for a frame (a recording: "subtitles blinking", the start of each line cut away).
 void push(int x0, int y0, int x1, int y1) {
-    if (g_n > 0) {
-        int *l = g_box[g_n - 1];
+    const auto join = [&](int *l) {
+        const int nx0 = std::min(l[0], x0), ny0 = std::min(l[1], y0), nx1 = std::max(l[2], x1), ny1 = std::max(l[3], y1);
+        if ((nx1 - nx0) * (ny1 - ny0) > 640 * 448 / 4) return false;   // joined it would cover too much: not the HUD
+        l[0] = nx0, l[1] = ny0, l[2] = nx1, l[3] = ny1;
+        return true;
+    };
+    for (int i = g_n - 1; i >= 0; --i) {
+        int *l = g_box[i];
         if (x0 <= l[2] + 6 && x1 >= l[0] - 6 && y0 <= l[3] + 6 && y1 >= l[1] - 6) {
-            const int nx0 = std::min(l[0], x0), ny0 = std::min(l[1], y0), nx1 = std::max(l[2], x1), ny1 = std::max(l[3], y1);
-            if ((nx1 - nx0) * (ny1 - ny0) > 640 * 448 / 4) return;   // joined it would cover too much: not the HUD
-            l[0] = nx0, l[1] = ny0, l[2] = nx1, l[3] = ny1;
-            return;
+            if (join(l)) return;
+            if (i == g_n - 1) return;
         }
     }
-    if (g_n == kMax) return;
+    if (g_n == kMax) {
+        int best = -1, best_d = 1 << 30;
+        for (int i = 0; i < g_n; ++i) {
+            const int *l = g_box[i];
+            if (y0 > l[3] + 6 || y1 < l[1] - 6) continue;   // another line
+            const int d = std::max(0, std::max(l[0] - x1, x0 - l[2]));
+            if (d < best_d) best_d = d, best = i;
+        }
+        if (best >= 0) join(g_box[best]);
+        return;
+    }
     g_box[g_n][0] = x0, g_box[g_n][1] = y0, g_box[g_n][2] = x1, g_box[g_n][3] = y1;
     ++g_n;
 }
@@ -2297,11 +2315,30 @@ void interp_step(const float *data, int n) {
             else if (bar == 2 && opacity < 50) draw = false;
         }
     }
+    std::uint32_t hud_z[3];
+    bool hud_z_moved = false;
     if (draw && hudfade::known()) [[unlikely]] {
         // v0.10.29: the game drew a piece of its HUD (counted for the host: no HUD for a while while playing = a scene is playing)
         int hx0, hx1, hofx;
         std::uint64_t hattr;
-        if (hudfade::is_hud(s, needed, hx0, hx1, hofx, hattr)) hudfade::g_drawn.fetch_add(1, std::memory_order_relaxed);
+        if (hudfade::is_hud(s, needed, hx0, hx1, hofx, hattr)) {
+            hudfade::g_drawn.fetch_add(1, std::memory_order_relaxed);
+            // v0.10.34: the compass is a small 3D model projected with the camera and depth-tested (GEQUAL) against the scene's
+            // depth: with the wider up / down range (window.cpp, PS2_CAMERA_PITCH) the floor came nearer than parts of the dial,
+            // which were cut away (a recording: half a dial, or the needle alone). Its pieces get their depth raised above anything
+            // the scene can hold (their order among themselves kept), put back after the draw. PS2_HUD_DEPTH=0: as drawn.
+            static const bool raise = [] { const char *e = std::getenv("PS2_HUD_DEPTH"); return !(e && *e == '0'); }();
+            const Context &c = s.ctx[(hattr >> 9) & 1u];
+            const std::uint32_t ztst = static_cast<std::uint32_t>((c.test >> 17) & 3u);
+            if (raise && hx0 > 460 && (c.test & 0x10000u) && ztst >= 2u) {
+                bool ok = true;
+                for (int i = 0; i < needed; ++i) ok = ok && s.queue[i].z < 0x80000000u;
+                if (ok) {
+                    for (int i = 0; i < needed; ++i) hud_z[i] = s.queue[i].z, s.queue[i].z += 0x80000000u;
+                    hud_z_moved = true;
+                }
+            }
+        }
     }
     if (draw && hudfade::active()) [[unlikely]] draw = hudfade::step(s, needed);
     std::uint32_t hud_x[3];
@@ -2328,6 +2365,8 @@ void interp_step(const float *data, int n) {
     }
     if (hud_moved) [[unlikely]]
         for (int i = 0; i < needed; ++i) s.queue[i].x = hud_x[i];
+    if (hud_z_moved) [[unlikely]]
+        for (int i = 0; i < needed; ++i) s.queue[i].z = hud_z[i];
     switch (prim) {
     case 2:
         s.queue[0] = s.queue[1];

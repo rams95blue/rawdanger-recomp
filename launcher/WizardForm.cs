@@ -357,16 +357,16 @@ namespace RawDangerLauncher
             modernPane.Controls.Add(badge);
             modernPane.Controls.Add(MakeLabel(Lang.L(
                 "The PC port with everything this project adds, all switched in the game (F1):\n"
-                + "   - both voice tracks, English and the original Japanese (48 kHz), shouts and calls included\n"
-                + "   - the US or the original Japanese textures, logo and opening film (the US release by default)\n"
-                + "   - widescreen, higher resolution, anti-aliasing, the PS2's colour filter on the GPU, ambient occlusion, rain on the lens\n"
-                + "   - mouse and keyboard, a wider camera, achievements, fast loading, the debug menus\n"
+                + "   - both voice tracks (English, Japanese 48 kHz), Extra voices, US or Japanese textures, logo and cut films\n"
+                + "   - mouse look, your own camera or the fixed ones, first person with your body, the taxi driven with the keys\n"
+                + "   - any resolution, 16:9 with the HUD in shape, frame generation, ambient occlusion, wet clothes, lens rain, fog\n"
+                + "   - live map, a HUD that steps aside, achievements, Japanese subtitles, fast loading, the developers' menus\n"
                 + "Built from five discs: your US, European and Japanese game discs and the two Japanese demos. They are only read.",
                 "このプロジェクトのすべての機能を入れたPC版。すべてゲーム内（F1）で切り替えられます：\n"
-                + "   - 英語と日本語オリジナル（48 kHz）の両方の音声（叫び声や呼び声も）\n"
-                + "   - 北米版または日本版のテクスチャ・ロゴ・オープニング映像（初期設定は北米版）\n"
-                + "   - ワイド画面、高解像度、アンチエイリアス、GPUによるPS2の色フィルター、アンビエントオクルージョン、レンズの雨\n"
-                + "   - マウスとキーボード、広いカメラ、実績、高速ロード、デバッグメニュー\n"
+                + "   - 両方の音声（英語、日本語オリジナル 48 kHz）、追加ボイス、北米版または日本版のテクスチャ・ロゴ・カットされた映像\n"
+                + "   - マウス視点、固定カメラの代わりに自由なカメラ、体が見える一人称視点、キーで運転できるタクシー\n"
+                + "   - 自由な解像度、HUDの形を保つ16:9、フレーム生成、アンビエントオクルージョン、濡れる服、レンズの雨、霧\n"
+                + "   - ライブマップ、邪魔にならないHUD、実績、日本語字幕、高速ロード、ノークリップ、開発者メニュー\n"
                 + "北米版・欧州版・日本版のゲームディスクと日本の体験版2枚の計5枚から作ります。ディスクは読み込むだけです。"),
                 28, 48, 840, 118, new Font(Lang.UiFont, 9.5f), Text1));
             modernDiscs = MakeLabel("", 28, 170, 520, 94, new Font(Lang.UiFont, 9.5f), Text1);
@@ -1612,7 +1612,11 @@ namespace RawDangerLauncher
                                  : Lang.L("almost done (it can take a little longer than last time)", "まもなく完了（前回より少し長くかかる場合があります）"));
             }
             List<string> lines = new List<string>();
-            lock (job.Lines) while (job.Lines.Count > 0) lines.Add(job.Lines.Dequeue());
+            // v0.10.34: at most 300 lines a tick (the pump runs several times a second): a burst of output (the disc tool's file
+            // list, a compiler's thousands of lines) was put into the log all at once, the window stopped answering for a while and
+            // Windows showed it as "not responding", with a blank white icon on the taskbar
+            lock (job.Lines) while (job.Lines.Count > 0 && lines.Count < 300) lines.Add(job.Lines.Dequeue());
+            StringBuilder block = new StringBuilder();   // put into the log in one go (each line on its own scrolled and painted the box)
             foreach (string raw in lines)
             {
                 string line = raw.TrimEnd();
@@ -1639,7 +1643,12 @@ namespace RawDangerLauncher
                     }
                 }
                 if (line.StartsWith("Play it natively:") && line.Contains("--widescreen")) job.Wide = true;
-                Log(line);
+                block.Append(line).Append("\r\n");
+            }
+            if (block.Length > 0)
+            {
+                if (log.TextLength > 300000) log.Text = log.Text.Substring(150000);
+                log.AppendText(block.ToString());
             }
             if (job.Done && (job.Process == null || job.Process.HasExited))
             {
@@ -1663,7 +1672,23 @@ namespace RawDangerLauncher
             if (job.Problem == null && job.Shortcut) ShortcutFor(job.Disc, false);
             finished.Add(job);
             current = null;
+            if (queue.Count == 0 && job.Problem == null) Ding();
             StartNext();
+        }
+
+        // v0.10.34: a chime when the last build of the queue ends well: one of the game's own menu sounds (SE\SYSTEM.BD, its 9th
+        // sample, a two-note chime), built into the launcher (art\build_done.wav). launcher.ini BuildSound=0 keeps it quiet.
+        void Ding()
+        {
+            if (settings.BuildSound == "0") return;
+            try
+            {
+                Stream st = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("RawDangerLauncher.build_done.wav");
+                if (st == null) return;
+                System.Media.SoundPlayer player = new System.Media.SoundPlayer(st);
+                player.Play();   // plays from its own thread; the stream stays with the player
+            }
+            catch (Exception e) { Program.Trace("build sound: " + e.Message); }
         }
 
         // After a good build: the translated C++, the compiler's objects and the test-run leftovers go; the game program

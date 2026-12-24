@@ -127,8 +127,9 @@ namespace RawDangerLauncher
         public static string Describe(DiscInfo d)
         {
             StringBuilder sb = new StringBuilder();
-            sb.AppendLine(Lang.L("Built from a new disc made from your US, EU and JP images: the US game (English text, with the European release's corrections: the \"Survived\" stamp, the Capitol Newspaper document, the dialogue typos) with both voice tracks, Japanese (original 48 kHz recordings) and English, switched in the game (F1 -> Game options). The heroes' shouts and calls (the sound banks with voices in them) are Japanese too, and switch with the voices. The 137 JP-only lines are on the disc too, but the US script does not ask for them. Also from the JP disc: the 151 textures the US release redrew, in both versions, switched in the game (F1 -> Game options): the characters' original faces, hair and clothes colours, and the writing in the world in Japanese. Also: fast-loading fix, widescreen 16:9, no intro logos, offline achievements, internal resolution and modern filters (F1 -> Graphics and sound).",
-                                 "北米版・欧州版・日本版のイメージから新しいディスクを作ってビルドします：英語テキストの北米版（欧州版での修正入り：「Survived」の印、新聞の資料、台詞の誤字）に日本語と英語の両方の音声を収録し、ゲーム内（F1 →「Game options」）で切り替えられます。日本版のみの台詞（主人公の名前を呼ぶ声）もディスクに入れますが、北米版のスクリプトはまだ再生しません。日本版ディスクからは、北米版で描き直された151枚のテクスチャも両方収録し、ゲーム内（F1 →「Game options」）で切り替えられます：キャラクター本来の顔・髪・服の色、街の文字（日本語）。さらに高速ロード修正、ワイド画面 16:9、起動ロゴのスキップ、オフライン実績、内部解像度と最新のフィルター（F1 →「Graphics and sound」）。"));
+            // v0.10.34: in short (the MODERN tab and the docs folder say the rest)
+            sb.AppendLine(Lang.L("One disc made from your US, EU and JP images, with both voice tracks, the JP textures and films and every PC feature, all switched in the game (F1).",
+                                 "北米版・欧州版・日本版のイメージから作る1枚のディスク。両方の音声、日本版のテクスチャと映像、すべてのPC機能を収録し、ゲーム内（F1）で切り替えられます。"));
             if (d.Error != "") sb.Append(d.Error);
             return sb.ToString();
         }

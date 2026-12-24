@@ -2978,6 +2978,15 @@ void menu_paint(bool show_again) {
         v.mouse_speed = g_keys.look_speed;
         v.mouse_invert_y = (g_keys.mouse_invert & 2) != 0;
         v.mouse_invert_x = (g_keys.mouse_invert & 1) != 0;
+        // v0.10.33: the rows that were on the game's Options screen only
+        v.game_fov = keymap::game_field_of_view(ps2::g_options.widescreen);
+        v.first_person_fov = ps2::first_view_available() ? std::max(0, g_keys.first_person_fov) : -1;
+        v.first_person_body = ps2::first_view_available() ? g_keys.first_person_body : -1;
+        v.drive_steer = ps2::drive_steer_available() ? g_keys.drive_steer : -1;
+        v.drive_back = ps2::drive_back_available() ? g_keys.drive_back : -1;
+        v.fog = g_keys.fog;
+        v.wet_sheen = g_keys.wet_sheen ? 1 : 0;
+        v.sound_quality = g_keys.sound_quality ? 1 : 0;
         if (g_menu.on_keys_page()) {
             for (int a = 0; a < keymap::kChangeableCount; ++a) {
                 std::string keys = keymap::keys_text(g_keys, a);
@@ -4259,7 +4268,7 @@ void native_option_rows() {
             const auto get_free = [] { return g_keys.free_camera ? 1 : 0; };
             pick("Fixed cameras", "Off: your camera in every place", {"ON", "OFF"}, get_free, toggle_to(Command::free_camera, get_free));
         }
-        if (ps2::first_look_available()) {   // v0.10.32
+        if (ps2::first_view_available()) {   // v0.10.32 (v0.10.33: the camera's words are enough, the host call is not needed)
             spin("First-person view", "How wide the view is while looking (Triangle / right mouse)", [] {
                     const int game = keymap::game_field_of_view(ps2::g_options.widescreen);
                     return g_keys.first_person_fov <= 0 ? std::to_string(game) + "\xC2\xB0 (PS2)" : std::to_string(g_keys.first_person_fov) + "\xC2\xB0";
@@ -4716,6 +4725,18 @@ void menu_command(quickmenu::Command c, int step) {
                                                 : "First-person view: " + std::to_string(g_keys.first_person_fov) + " degrees across");
         break;
     }
+    case Command::fog:   // v0.10.33: the F1 rows of the game's Options screen ones
+        set_fog_mode((g_keys.fog + (step < 0 ? 2 : 1)) % 3);
+        break;
+    case Command::wet_sheen:
+        set_wet_sheen(!g_keys.wet_sheen);
+        break;
+    case Command::sound_quality:
+        g_keys.sound_quality = !g_keys.sound_quality;
+        ps2::set_sound_quality(g_keys.sound_quality);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_sound_quality(t, g_keys.sound_quality); }, "sound quality");
+        set_notice(g_keys.sound_quality ? "Sound quality: high (cubic interpolation)" : "Sound quality: original (linear interpolation)");
+        break;
     case Command::drive_steer:   // v0.10.33
         if (!ps2::drive_steer_available()) break;
         g_keys.drive_steer = g_keys.drive_steer ? 0 : 1;
@@ -4731,7 +4752,7 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(g_keys.drive_back ? "Stick back reverses the car: on" : "Stick back reverses the car: off (it turns the car round, as on the PS2)");
         break;
     case Command::first_person_body:   // v0.10.32
-        if (!ps2::first_look_available()) break;
+        if (!ps2::first_view_available()) break;
         g_keys.first_person_body = g_keys.first_person_body ? 0 : 1;
         ps2::set_first_person_body(g_keys.first_person_body != 0);
         rewrite_keys_file([](const std::string &t) { return keymap::with_first_person_body(t, g_keys.first_person_body); }, "body in first person");

@@ -2133,6 +2133,23 @@ void first_body_show() {
 // of the collar). The camera's place (block +0x160, the view matrix is made from it after the camera's step) goes FIRST_BODY_AHEAD
 // along the ground direction looked in (+0x1B0 / +0x1B8) and a little down (y grows downward). PS2_FIRST_BODY_EYE="AHEAD,DOWN".
 float g_first_ahead = 0.22f, g_first_down = 0.04f;
+// v0.10.34: the head is folded only once the camera has reached the eye (a recording: switching to first person hid the head while
+// the camera still blended from behind the shoulder, a headless body for a moment). Counted in camera steps since the mode became 1;
+// the blend (block +0x400 = 1 while it runs, 4 steps in a recording, the place reaching the eye on the 5th) must also be over.
+// Leaving, the head stays folded for 2 steps while the camera pulls out of it. PS2_FIRST_HEAD_DELAY = steps (default 5).
+std::atomic<std::uint32_t> g_first_steps{0}, g_first_after{0};
+bool first_head_folded() {
+    if (!first_view_now()) return g_first_after.load(std::memory_order_relaxed) > 0;
+    static std::uint32_t delay = 0xFFFFFFFFu;
+    if (delay == 0xFFFFFFFFu) {
+        delay = 5;
+        if (const char *v = std::getenv("PS2_FIRST_HEAD_DELAY")) delay = static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10));
+    }
+    const std::uint32_t cam = ld32(g_first_look.pointer);
+    const std::uint32_t n = g_first_steps.load(std::memory_order_relaxed);
+    if (n >= 60) return true;   // never wait longer than about a second
+    return n >= delay && ld32(cam + 0x400u) != 1u;
+}
 void first_body_eye() {
     if (!g_first_body.load(std::memory_order_relaxed) || !first_view_now()) return;
     static bool parsed = false;
@@ -2258,6 +2275,7 @@ FirstLookSetup g_first_look_setup;
 bool first_look_available() {
     return g_first_look.set && ld32(g_first_look.at) == (0x0C000000u | (((kHostCallBase + 4u * g_first_look.call) >> 2) & 0x03FFFFFFu));
 }
+bool first_view_available() { return g_first_look.set; }
 // v0.10.32: the first-person view is on (the active camera block's mode is 1), with or without [First-person look] in the build
 bool first_view_now() {
     if (!g_first_look.set) return false;
@@ -2297,9 +2315,36 @@ std::atomic<bool> g_free_camera_on{false};
 // mode to another (0x17C960 leaves at once unless +0x400 is 1): a place already on a fixed camera, a loaded state or the scene the
 // game starts in, never blended, so "Fixed cameras: OFF" did nothing there (a recording in scene 21 stayed on mode 10 for minutes).
 // The check now also runs from the camera's step every step (the call at 0x17DC88, camera_frame_call), and from the blend as before.
+// v0.10.34: the fixed camera this switch left (its mode), so that turning Fixed cameras back on returns to it at once instead of
+// at the next place's camera (a recording: "fixed cameras not working" after switching them on). Forgotten when the game blends
+// to another camera itself (free_camera_call runs during its blends) or another camera mode takes over.
+std::atomic<bool> g_left_fixed{false};
 void free_camera_check(Cpu &c) {
+    if (g_free_camera.set && g_left_fixed.load(std::memory_order_relaxed) && !g_free_camera_on.load(std::memory_order_relaxed) &&
+        ld32(g_free_camera.when) == g_free_camera.when_value) {
+        const std::uint32_t cam = ld32(g_free_camera.pointer);
+        g_left_fixed = false;
+        if (cam >= 0x100000u && cam < 0x2000000u && ld32(cam + g_free_camera.mode) == 0u) {   // (a scene's bars too: its shot was this one)
+            std::fprintf(stderr, "[camera] Fixed cameras on: back to the fixed camera of this place\n");
+            const std::uint32_t back = c.r[31].w[0];
+            const std::uint64_t a0 = c.r[4].sd[0];
+            const float f12 = c.f[12];
+            c.r[4].sd[0] = static_cast<std::int64_t>(g_free_camera.fixed);
+            c.f[12] = 0;
+            call(c, g_free_camera.setmode, 1);
+            if (guest_unwound(c)) return;
+            c.r[4].sd[0] = static_cast<std::int64_t>(a0);
+            c.f[12] = f12;
+            c.r[31].sd[0] = static_cast<std::int32_t>(back);
+        }
+        return;
+    }
     if (!g_free_camera.set || !g_free_camera_on.load(std::memory_order_relaxed) || ld32(g_free_camera.when) != g_free_camera.when_value) return;
     const std::uint32_t cam = ld32(g_free_camera.pointer);
+    if (cam >= 0x100000u && cam < 0x2000000u && g_left_fixed.load(std::memory_order_relaxed)) {
+        const std::uint32_t m = ld32(cam + g_free_camera.mode);
+        if (m != 0u && m != g_free_camera.fixed) g_left_fixed = false;   // another camera since (first person, the car): the one left is old
+    }
     if (cam < 0x100000u || cam >= 0x2000000u || ld32(cam + g_free_camera.mode) != g_free_camera.fixed) return;
     const std::int64_t bars = ms_since_cinema_bars();
     if (bars <= 1000) {   // said why a fixed camera stays (a few times), for reports
@@ -2314,6 +2359,7 @@ void free_camera_check(Cpu &c) {
     const float f12 = c.f[12];
     c.r[4].sd[0] = 0;
     c.f[12] = 0;
+    g_left_fixed = true;
     call(c, g_free_camera.setmode, 1);
     if (guest_unwound(c)) return;   // v0.10.32: the game switched threads inside it (see guest_unwound)
     c.r[4].sd[0] = static_cast<std::int64_t>(a0);
@@ -2671,7 +2717,16 @@ void camera_frame_call(Cpu &c) {
         frame_step(m.data(), static_cast<int>(m.size()));
     }
     const std::uint32_t back = c.r[31].w[0];
-    if (first_view_now()) first_body_show();   // v0.10.32: also here, for a build made before [First-person look]
+    if (first_view_now()) {
+        first_body_show();   // v0.10.32: also here, for a build made before [First-person look]
+        const std::uint32_t n = g_first_steps.load(std::memory_order_relaxed);
+        if (n < 1000) g_first_steps = n + 1;
+        g_first_after = n >= 5 ? 2u : 0u;
+    } else {
+        g_first_steps = 0;
+        const std::uint32_t a = g_first_after.load(std::memory_order_relaxed);
+        if (a) g_first_after = a - 1;
+    }
     free_camera_check(c);   // v0.10.13: Fixed cameras: OFF where the camera never blends (see free_camera_check)
     if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
@@ -4613,7 +4668,7 @@ void head_follow_call(Cpu &c) {
     if (bone == 0 || idx < 0 || static_cast<std::uint32_t>(idx) != g_head.index) return;
     // v0.10.32: the body in the first-person view: the eye is inside the head, so the head bone is folded to its joint (its three
     // axes scaled to almost nothing); what hangs from it (hair, face) is made from it after this and folds with it
-    if (g_first_body.load(std::memory_order_relaxed) && first_view_now()) {
+    if (g_first_body.load(std::memory_order_relaxed) && first_head_folded()) {
         for (std::uint32_t r = 0; r < 3; ++r)
             for (std::uint32_t k = 0; k < 3; ++k) {
                 const std::uint32_t a = bone + 0x10u + 0x10u * r + 4u * k;

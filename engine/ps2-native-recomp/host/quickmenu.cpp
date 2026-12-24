@@ -116,26 +116,31 @@ constexpr Command kCommands[kEntries] = {Command::resume, Command::save, Command
 // the program's key for the same thing, shown dim at the right end of the entry
 constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F3", "F4", "", ""};
 // Settings: one page, six tabs (the Game and Debug tabs list rows the window fills: the game's own options, the test switches)
-constexpr const char *kTabNames[Menu::kTabs] = {"DISPLAY", "PICTURE", "SOUND", "CONTROLS", "GAME", "DEBUG"};
+constexpr const char *kTabNames[Menu::kTabs] = {"DISPLAY", "PICTURE", "SOUND", "CAMERA", "CONTROLS", "GAME", "DEBUG"};
 constexpr int kAchievementRows = 7;   // rawdanger-recomp: achievements lines shown at a time (bigger panel)
 constexpr Command kDisplay[] = {Command::scale, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::popup_size, Command::back};
 constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "F11", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
-constexpr Command kPicture[] = {Command::field_of_view, Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::wet_look, Command::black_bars, Command::lens_rain, Command::back};
-constexpr const char *kPictureKeys[] = {"", "F2", "", "", "", "", "", "", "", "", "", "Esc"};
-constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::subtitles, Command::ai_voices, Command::back};
-constexpr const char *kSoundKeys[] = {"", "", "", "", "Esc"};
-constexpr Command kControls[] = {Command::change_keys, Command::keys_on_screen, Command::mouse_look, Command::camera_orbit, Command::free_camera, Command::head_follow, Command::anim_layers, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::key_prompts, Command::back};
-constexpr const char *kControlsKeys[] = {"", "F10", "", "", "", "", "", "", "", "", "", "Esc"};
+// v0.10.33: grouped by use: the picture's look, the sound, the camera (both views and the mouse), then the controls (keys, driving)
+constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::fog, Command::wet_look, Command::wet_sheen, Command::anim_layers, Command::black_bars, Command::lens_rain, Command::back};
+constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::subtitles, Command::ai_voices, Command::back};
+constexpr const char *kSoundKeys[] = {"", "", "", "", "", "Esc"};
+constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::back};
+constexpr const char *kCameraKeys[] = {"", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kControls[] = {Command::change_keys, Command::keys_on_screen, Command::drive_steer, Command::drive_back, Command::key_prompts, Command::back};
+constexpr const char *kControlsKeys[] = {"", "F10", "", "", "", "Esc"};
 // rawdanger-recomp (v0.10.29): each page's labels line up with its rows (the upstream merge shifted the Display page's by one)
 static_assert(std::size(kDisplay) == std::size(kDisplayKeys), "kDisplay: a key label for each row");
 static_assert(std::size(kPicture) == std::size(kPictureKeys), "kPicture: a key label for each row");
 static_assert(std::size(kSound) == std::size(kSoundKeys), "kSound: a key label for each row");
 static_assert(std::size(kControls) == std::size(kControlsKeys), "kControls: a key label for each row");
+static_assert(std::size(kCamera) == std::size(kCameraKeys), "kCamera: a key label for each row");
 struct TabList { const Command *commands; const char *const *keys; int n; };
 static_assert(std::size(kDisplay) == std::size(kDisplayKeys) && std::size(kPicture) == std::size(kPictureKeys) && std::size(kSound) == std::size(kSoundKeys) &&
               std::size(kControls) == std::size(kControlsKeys), "one key text per line");
 constexpr TabList kTabLists[Menu::kGameTab] = {{kDisplay, kDisplayKeys, static_cast<int>(std::size(kDisplay))}, {kPicture, kPictureKeys, static_cast<int>(std::size(kPicture))},
-                                                {kSound, kSoundKeys, static_cast<int>(std::size(kSound))}, {kControls, kControlsKeys, static_cast<int>(std::size(kControls))}};
+                                                {kSound, kSoundKeys, static_cast<int>(std::size(kSound))}, {kCamera, kCameraKeys, static_cast<int>(std::size(kCamera))},
+                                                {kControls, kControlsKeys, static_cast<int>(std::size(kControls))}};
 constexpr int kVisibleRows = 11;  // lines of the keys page shown at once; the page scrolls
 constexpr int kKeysPageChars = 58;
 
@@ -383,6 +388,45 @@ int popup_size() { return g_popup; }
 
 namespace {
 
+// v0.10.33: what the highlighted Settings row does, on the line under the list (the labels stay short so their values show)
+const char *entry_hint(Command c) {
+    switch (c) {
+    case Command::scale: return "How sharp the 3D picture is drawn (used at the next start)";
+    case Command::frame_generation: return "Pictures made between the game's own, for a smoother picture";
+    case Command::fps_limit: return "How many pictures a second, with frame generation";
+    case Command::menu_game_runs: return "Off: the game waits while this menu is open";
+    case Command::pause_unfocused: return "The game waits while its window is in the background";
+    case Command::popup_size: return "Achievements, notes and the keys on screen";
+    case Command::look: return "How the picture is enlarged to the window (F2)";
+    case Command::sharp_2d: return "The filter of the game's 2D art and text";
+    case Command::game_blur: return "The game's own glow, tint and haze, as on the console";
+    case Command::filter_pass: return "How the PS2 filter is drawn: one fast pass, or the game's own draws to compare";
+    case Command::ambient_occlusion: return "Soft shading in creases and corners";
+    case Command::fog: return "The game's haze far away: as made, half, or none";
+    case Command::wet_look: return "The hero darkens when his clothes are soaked";
+    case Command::wet_sheen: return "Soaked clothes glisten in the light";
+    case Command::anim_layers: return "Breath, shivers, leans, glances and a softer swing on the hero";
+    case Command::black_bars: return "The cutscenes' black bars: how opaque";
+    case Command::lens_rain: return "Rain drops on the camera when it rains";
+    case Command::reverb: return "The echo of rooms and tunnels";
+    case Command::sound_quality: return "High: voices read on a curve (clearer); original: the PS2's straight line";
+    case Command::subtitles: return "The voiced lines' text (the Japanese ones come with the Enhanced Edition)";
+    case Command::ai_voices: return "Lines the game leaves silent (the launcher gets them with the Enhanced Edition)";
+    case Command::field_of_view: return "How wide the follow camera sees, in degrees across";
+    case Command::first_person_fov: return "How wide the first-person view is (Triangle / right mouse held)";
+    case Command::first_person_body: return "See the hero's own body and legs when looking down in first person";
+    case Command::free_camera: return "On: the game's fixed cameras in their places; off: your camera everywhere";
+    case Command::camera_orbit: return "Up / down circles the hero, or tilts as on the PS2";
+    case Command::head_follow: return "The hero's head turns toward where the camera looks";
+    case Command::mouse_look: return "The mouse turns the camera while playing";
+    case Command::drive_steer: return "Car: W is the gas, A / D turn from where the car points; PS2: the stick picks the way";
+    case Command::drive_back: return "While driving, the stick pulled back (S) brakes and backs the car up";
+    case Command::keys_on_screen: return "Your keys at the left of the screen while playing (F10)";
+    case Command::key_prompts: return "The game's texts show your keys or the PlayStation symbols";
+    default: return "";
+    }
+}
+
 std::string entry_text(Command c, const Values &v, bool quit_armed) {
     switch (c) {
     case Command::resume: return "Resume";
@@ -396,14 +440,14 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
         return std::string("PS2 post-processing filter:  < ") + (v.game_blur ? "on" : "off") + " >";
     case Command::mouse_look:
         if (v.mouse_look < 0) return "Mouse look: not in this game";
-        return std::string("Mouse look (camera):  < ") + (v.mouse_look ? "on" : "off") + " >";
+        return std::string("Mouse look:  < ") + (v.mouse_look ? "on" : "off") + " >";
     case Command::free_camera:
         if (v.free_camera < 0) return "Fixed cameras: not in this game";
-        return std::string("Fixed cameras:  < ") + (v.free_camera ? "off (follow camera)" : "on (as on the PS2)") + " >";
+        return std::string("Fixed cameras:  < ") + (v.free_camera ? "off" : "on") + " >";
     case Command::anim_layers:
         if (v.anim_layers < 0) return "Body language: not in this game";
-        return std::string("Body language (breath, shivers, leans, glances, soft swing):  < ") + (v.anim_layers ? "on" : "off") + " >";
-    case Command::wet_look: return std::string("Wet look (the hero darkens when soaked):  < ") + (v.wet_look ? "on" : "off") + " >";
+        return std::string("Body language:  < ") + (v.anim_layers ? "on" : "off") + " >";
+    case Command::wet_look: return std::string("Wet look:  < ") + (v.wet_look ? "on" : "off") + " >";
     case Command::head_follow:
         if (v.head_follow < 0) return "Head follows camera: not in this game";
         return std::string("Head follows camera:  < ") + (v.head_follow ? "on" : "off") + " >";
@@ -418,31 +462,31 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::mouse_invert_x: return std::string("Mouse left and right:  < ") + (v.mouse_invert_x ? "inverted" : "normal") + " >";
     case Command::mouse_invert: return std::string("Mouse up and down:  < ") + (v.mouse_invert_y ? "inverted" : "normal") + " >";
     case Command::key_prompts:
-        if (v.key_prompts < 0) return "Buttons in the game's texts: PlayStation (no key pictures here)";
-        return std::string("Buttons in the game's texts:  < ") + (v.key_prompts ? "your keys" : "PlayStation symbols") + " >";
+        if (v.key_prompts < 0) return "Buttons in texts: PlayStation";
+        return std::string("Buttons in texts:  < ") + (v.key_prompts ? "your keys" : "PlayStation symbols") + " >";
     case Command::sharpen: {
         static const char *const kLevels[] = {"off", "low", "medium", "high"};
         return std::string("Sharpen the picture:  < ") + kLevels[std::clamp(v.sharpen, 0, 3)] + " >";
     }
     case Command::black_bars: return "Cutscene black bars:  < " + (v.black_bars <= 0 ? std::string("removed") : std::to_string(v.black_bars) + " % opaque") + " >";
-    case Command::reverb: return std::string("Reverb (rooms, tunnels):  < ") + (v.reverb ? "on" : "off") + " >";
+    case Command::reverb: return std::string("Reverb:  < ") + (v.reverb ? "on" : "off") + " >";
     case Command::ai_voices:
-        if (v.ai_voices < 0) return "Extra voices: not installed (the launcher gets them when it builds the Enhanced Edition)";
-        return std::string("Extra voices (lines the game leaves silent):  < ") + (v.ai_voices ? "on" : "off") + " >";
+        if (v.ai_voices < 0) return "Extra voices: not installed";
+        return std::string("Extra voices:  < ") + (v.ai_voices ? "on" : "off") + " >";
     case Command::subtitles:
-        if (v.subtitles < 0) return "Subtitles: English (the Japanese ones are made with the Enhanced Edition)";
+        if (v.subtitles < 0) return "Subtitles: English";
         return std::string("Subtitles:  < ") + (v.subtitles ? "Japanese" : "English") + " >";
     case Command::widescreen: return v.widescreen < 0 ? "Widescreen: not in this game" : std::string("Widescreen 16:9:  < ") + (v.widescreen ? "on" : "off") + " >";
     case Command::field_of_view:
-        return std::string("Field of view:  < ") + (v.field_of_view <= 0 ? std::string("as on the PS2") : std::to_string(v.field_of_view) + " deg across") + " >";
+        return std::string("Field of view:  < ") + (v.field_of_view <= 0 ? std::string("game's (") + std::to_string(v.game_fov) + ")" : std::to_string(v.field_of_view) + " deg across") + " >";
     case Command::ambient_occlusion: {
         static const char *const kLevels[] = {"off", "light", "strong"};
-        return std::string("Ambient occlusion (shading in corners):  < ") + kLevels[std::clamp(v.ambient_occlusion, 0, 2)] + " >";
+        return std::string("Ambient occlusion:  < ") + kLevels[std::clamp(v.ambient_occlusion, 0, 2)] + " >";
     }
-    case Command::filter_pass: return std::string("  drawn:  < ") + (v.filter_pass ? "one GPU pass (fast)" : "the game's own draws (slow, to compare)") + " >";
+    case Command::filter_pass: return std::string("  drawn:  < ") + (v.filter_pass ? "one GPU pass" : "the game's draws (slow)") + " >";
     case Command::popup_size: {
         static const char *const kSizes[] = {"small", "normal", "large", "huge"};
-        return std::string("Pop-up size (achievements, notes, keys):  < ") + kSizes[std::clamp(v.popup_size, 0, 3)] + " >";
+        return std::string("Pop-up size:  < ") + kSizes[std::clamp(v.popup_size, 0, 3)] + " >";
     }
     case Command::keys_on_screen: return std::string("Keys on screen while playing:  < ") + (v.keys_on_screen ? "on" : "off") + " >";
     case Command::menu_game_runs: return std::string("Game runs behind this menu:  < ") + (v.menu_game_runs ? "on" : "off") + " >";
@@ -452,6 +496,25 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
         return "Master volume:  < " + (pct == 0 ? std::string("muted") : std::to_string(pct) + "%") + " >  " + std::string(static_cast<std::size_t>(pct / 10), '|') +
                std::string(static_cast<std::size_t>(10 - pct / 10), '.');
     }
+    case Command::first_person_fov:   // v0.10.33
+        if (v.first_person_fov < 0) return "First-person view: not in this game";
+        return "First-person view:  < " + (v.first_person_fov == 0 ? "game's (" + std::to_string(v.game_fov) + ")" : std::to_string(v.first_person_fov) + " deg across") + " >";
+    case Command::first_person_body:
+        if (v.first_person_body < 0) return "Body in first person: not in this game";
+        return std::string("Body in first person:  < ") + (v.first_person_body ? "on" : "off") + " >";
+    case Command::drive_steer:
+        if (v.drive_steer < 0) return "Car steering: not in this game";
+        return std::string("Car steering:  < ") + (v.drive_steer ? "car (A / D turn)" : "PS2 (from the camera)") + " >";
+    case Command::drive_back:
+        if (v.drive_back < 0) return "Stick back reverses the car: not in this game";
+        return std::string("Stick back reverses the car:  < ") + (v.drive_back ? "on" : "off") + " >";
+    case Command::fog:
+        if (v.fog < 0) return "Distance fog: not in this game";
+        return std::string("Distance fog:  < ") + (v.fog == 2 ? "off" : v.fog == 1 ? "light" : "as made") + " >";
+    case Command::wet_sheen:
+        if (v.wet_sheen < 0) return "Wet sheen: not in this game";
+        return std::string("Wet sheen:  < ") + (v.wet_sheen ? "on" : "off") + " >";
+    case Command::sound_quality: return std::string("Sound quality:  < ") + (v.sound_quality ? "high" : "original") + " >";
     case Command::back: return "Back";
     case Command::achievements: return "Achievements";
     case Command::look: return "Upscale filter:  < " + (v.filter.empty() ? v.look : v.filter) + " >";
@@ -688,7 +751,8 @@ Command Menu::side() const {
     return c == Command::look || c == Command::scale || c == Command::graphics_api || c == Command::frame_generation || c == Command::fps_limit || c == Command::sharp_2d || c == Command::fullscreen || c == Command::widescreen || c == Command::pause_unfocused || c == Command::menu_game_runs ||
                    c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::antialias || c == Command::menu_skin ||
                    c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
-                   c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view
+                   c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
+                   c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::sound_quality
                ? c : Command::none;
 }
 
@@ -980,7 +1044,9 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
     for (char &ch : game) ch = static_cast<char>(ch >= 'a' && ch <= 'z' ? ch - 32 : ch);
     const std::string kTitleText = gfx ? (native_ ? "PC SETTINGS" : "SETTINGS") : (values.game_waits || values.title.empty() ? game + (values.title.empty() ? "" : " - PAUSED") : game);
     const std::string kHint = gfx ? "Left / Right: change   Tab / Q / E / L1 / R1: tabs   Esc: back" : "Enter / Cross: OK     F1 / Esc / Circle: resume";
-    const std::string kNote = gfx ? (values.scale_next != values.scale_now || values.sharp_next != values.sharp_now ? "Resolution and text filter: used at the next start" : "Changes apply at once and are kept")
+    const char *hint = gfx && selected_ >= 0 && selected_ < n ? entry_hint(commands[selected_]) : "";
+    const std::string kNote = gfx ? (values.scale_next != values.scale_now || values.sharp_next != values.sharp_now ? "Resolution and text filter: used at the next start"
+                                     : *hint ? std::string(hint) : "Changes apply at once and are kept")
                                   : "";
     std::vector<std::string> lines(n);
     std::size_t chars = std::max({kTitleText.size(), kHint.size(), kNote.size()});
@@ -990,7 +1056,6 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
     }
     // everything in font pixels first; one font pixel is `s` window pixels, as big as fits in about 80 % of the window
     const int pad = 8, bar_h = 14, bar_pad = 5, tape_h = 6;
-    const int units_w = 2 * pad + 2 * bar_pad + static_cast<int>(chars) * 6;
     // Settings: every tab's panel as big as the biggest, so switching tabs does not make it jump
     int rows = n;
     if (gfx) {
@@ -998,8 +1063,12 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
         for (const TabList &t : kTabLists) rows = std::max(rows, t.n);
         for (const TabList &t : kTabLists)
             for (int i = 0; i < t.n; ++i) chars = std::max(chars, entry_text(t.commands[i], values, false).size() + 5);
+        for (const TabList &t : kTabLists)
+            for (int i = 0; i < t.n; ++i) chars = std::max(chars, std::string(entry_hint(t.commands[i])).size());
         chars = std::max<std::size_t>(chars, 62);   // as wide as the Game tab (its list is 62 letters)
     }
+    // v0.10.33: the width after every tab's widest row (it was taken before, so long rows and their values ran off the panel)
+    const int units_w = 2 * pad + 2 * bar_pad + static_cast<int>(chars) * 6;
     const int units_h = tape_h + pad + 8 + 12 + (gfx ? 16 : 0) + rows * bar_h + 11 + 8 + 4 + 8 + pad;
     const int s = std::clamp(std::min(window_height * 4 / 5 / units_h, window_width * 23 / 25 / units_w), 1, 6);
     out.width = units_w * s;
@@ -1047,7 +1116,10 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
         const bool unusable = (commands[i] == Command::widescreen && values.widescreen < 0) || (commands[i] == Command::language && values.language_other.empty()) ||
                               (commands[i] == Command::game_blur && values.game_blur < 0) || (commands[i] == Command::key_prompts && values.key_prompts < 0) ||
                               (commands[i] == Command::mouse_look && values.mouse_look < 0) || (commands[i] == Command::camera_orbit && values.camera_orbit < 0) ||
-                              (commands[i] == Command::free_camera && values.free_camera < 0) || (commands[i] == Command::subtitles && values.subtitles < 0) || (commands[i] == Command::ai_voices && values.ai_voices < 0) || (commands[i] == Command::head_follow && values.head_follow < 0) || (commands[i] == Command::anim_layers && values.anim_layers < 0);
+                              (commands[i] == Command::free_camera && values.free_camera < 0) || (commands[i] == Command::subtitles && values.subtitles < 0) || (commands[i] == Command::ai_voices && values.ai_voices < 0) || (commands[i] == Command::head_follow && values.head_follow < 0) || (commands[i] == Command::anim_layers && values.anim_layers < 0) ||
+                              (commands[i] == Command::first_person_fov && values.first_person_fov < 0) || (commands[i] == Command::first_person_body && values.first_person_body < 0) ||
+                              (commands[i] == Command::drive_steer && values.drive_steer < 0) || (commands[i] == Command::drive_back && values.drive_back < 0) ||
+                              (commands[i] == Command::fog && values.fog < 0) || (commands[i] == Command::wet_sheen && values.wet_sheen < 0);
         c.text((pad + bar_pad) * s, y + 3 * s, s, lines[i], lit ? (quit ? kText : kBarText) : unusable ? kDim : kText);
         const std::string key = keys[i];
         c.text(out.width - (pad + bar_pad) * s - static_cast<int>(key.size()) * 6 * s + s, y + 3 * s, s, key, lit ? (quit ? kText : kBarDim) : kDim);

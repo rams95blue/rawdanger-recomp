@@ -175,7 +175,8 @@ void set_drive_steer(bool on);
 // v0.10.33: noclip's camera while a scene plays: the sticks (-1..1), rise (-1, 0, 1), metres a second (system.cpp fly_camera)
 void set_fly_camera(bool on, float lx, float ly, float rise, float speed, float rx, float ry);
 bool drive_steer_available();
-bool first_view_now();   // the first-person view is on (camera mode 1)
+bool first_view_now();
+bool first_view_available();   // v0.10.33: the first-person camera's words are known (PS2_FIRST_LOOK), host call or not   // the first-person view is on (camera mode 1)
 bool first_person_body_on();
 void set_camera_orbit(bool on);
 void add_camera_orbit_turn(float radians);

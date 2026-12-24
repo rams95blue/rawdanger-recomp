@@ -1169,7 +1169,9 @@ if(PS2_GENERATED)
         # without either still makes a working program, just without the icon.
         include(CheckLanguage)
         check_language(RC)
-        if(CMAKE_RC_COMPILER AND EXISTS "${CMAKE_SOURCE_DIR}/assets/icon.ico")
+        # v0.10.34: not with a game's own icon (PS2_EXE_ICON, above): both were resource 1 and the crab won (Task Manager showed
+        # the red crab for Raw Danger)
+        if(CMAKE_RC_COMPILER AND EXISTS "${CMAKE_SOURCE_DIR}/assets/icon.ico" AND NOT (PS2_EXE_ICON AND EXISTS "${PS2_EXE_ICON}"))
             enable_language(RC)
             target_sources(ps2run PRIVATE host/ps2run.rc)
         endif()

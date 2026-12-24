@@ -46,6 +46,9 @@ enum class Command {
     first_person_body,   // v0.10.32: Settings > Controls: the hero's body in the first-person view
     drive_back,          // v0.10.32: Settings > Controls: the stick pulled back reverses the car
     drive_steer,         // v0.10.33: Settings > Controls: car steering
+    fog,                 // v0.10.33: Settings > Picture: the distance fog (game / light / off)
+    wet_sheen,           // v0.10.33: Settings > Picture: soaked clothes glisten
+    sound_quality,       // v0.10.33: Settings > Sound: the voices read on a curve or the PS2's line
     ambient_occlusion, // Settings > Picture: shading in creases and corners from the game's depth (off / light / strong)
     filter_pass,      // Settings > Picture: the post processing in one GPU pass or drawn the game's way (to compare)
     keys_on_screen,   // Settings > Controls: the player's keys at the left of the screen while playing (F10)
@@ -97,6 +100,11 @@ struct Values {
     int popup_size = 1;            // 0 small, 1 normal, 2 large, 3 huge
     int field_of_view = 100;       // % of the game's
     int ambient_occlusion = 1;     // 0 off, 1 light, 2 strong
+    // v0.10.33: rows the F1 menu lacked (they were on the game's Options screen only); -1: not in this game
+    int first_person_fov = -1;     // degrees across, 0 the game's
+    int first_person_body = -1, drive_steer = -1, drive_back = -1, wet_sheen = -1, fog = -1;   // fog: 0 game, 1 light, 2 off
+    int sound_quality = 1;         // 1 high, 0 original
+    int game_fov = 0;              // the game's own degrees across (for "as on the PS2")
     int filter_pass = 1;           // 1 one GPU pass, 0 the game's own draws
     bool keys_on_screen = false;   // the keys at the left of the screen while playing
     bool game_waits = true;        // the game waits while this menu is open now (the title says PAUSED)
@@ -195,7 +203,7 @@ public:
     void show_recomp() { main_selected_ = 3; page_ = Page::graphics; tab_ = kGameTab; selected_ = 0; top_ = 0; }  // F3: Settings > Game
     // rawdanger-recomp: Settings is one page with tabs (Display, Picture, Sound, Controls, Game, Debug); Tab / Q / E / Page Up / Page Down
     // / L1 / R1 or a click on a tab switch them
-    static constexpr int kTabs = 6, kGameTab = 4, kDebugTab = 5;
+    static constexpr int kTabs = 7, kGameTab = 5, kDebugTab = 6;   // v0.10.33: a Camera tab (Display, Picture, Sound, Camera, Controls, Game, Debug)
     void tab(int delta);
     int tab_index() const { return tab_; }
     bool on_settings_page() const { return page_ == Page::graphics; }

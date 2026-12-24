@@ -26,7 +26,9 @@ The controller keeps the PS2's layout (A is Cross, B Circle, the right stick pre
 
 ## The first-person view
 
-v0.10.33: the body is on by default.
+v0.10.33: the body is on by default. v0.10.34: the head is hidden only once the camera has reached the eye (the camera blends
+there in 4 steps; the head went at once, a headless body for a moment), and comes back 2 steps after leaving first person, while
+the camera pulls out (`PS2_FIRST_HEAD_DELAY`, steps, default 5).
 
 Hold Triangle (Right Mouse, V) and the left stick or the mouse looks around. Settings > Controls has two rows for it (v0.10.32):
 
@@ -59,6 +61,27 @@ Settings > Debug or Ctrl+N. While playing, the left stick moves the hero along t
 down, L2 held faster, R2 held slower, Page Up / Page Down the speed). v0.10.33: while a scene plays the hero is the scene's,
 so noclip flies the camera instead, with the same keys, the right stick turning it; when the scene ends the camera is the
 game's again.
+
+## The quick menu (F1) (v0.10.34)
+
+Seven pages, by what you change:
+
+| Page | Rows |
+|---|---|
+| Display | resolution, window, frame rate and the other picture size rows |
+| Picture | look, anti-aliasing, sharpening (3D and 2D), the game's blur and colour pass, ambient occlusion, fog, wet look, wet sheen, livelier animation, black bars, lens rain |
+| Sound | volume, reverb, sound quality (HIGH: cubic, ORIGINAL: the PS2's linear), subtitles, extra voices |
+| Camera | field of view, **first-person view** (its own field of view) and **body in first person**, fixed cameras, camera orbit, head follows camera, mouse look, mouse speed and inversion |
+| Controls | change keys, keys on screen, car steering, stick back reverses, key prompts |
+| Game | the game's switches (voices, textures, films, HUD, live map) |
+| Debug | noclip, heal, map select, the developers' menus (docs/DEBUG.md) |
+
+The selected row's line under the list says what it does. v0.10.34: the rows that only the game's own Options screen had (first-person
+view and body, car steering, stick back reverses, fog, wet sheen, sound quality) are in F1 too, and the panel is as wide as its
+longest row (values were cut off at the right, so some rows looked as if they could not be changed).
+
+**Fixed cameras** (Camera page): ON keeps the game's fixed shots, OFF gives the follow camera everywhere. v0.10.34: switched back
+ON in a place whose fixed camera OFF took away, the fixed shot comes back at once (it waited for the next place's camera).
 
 ## Older keys.ini files
 

@@ -177,6 +177,34 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.34: from the second December 24 recordings
+
+- **Fixed cameras did not come back** when switched ON again (F1 > Camera): the engine now remembers that it took the place's fixed
+  camera away and switches back to it at once (log: `[camera] Fixed cameras on: back to the fixed camera of this place`). Checked
+  in the relief center's lobby: the follow camera, F1, Fixed cameras ON, the lobby's fixed shot.
+- **The F1 settings**: values ran off the panel's right edge (they looked unchangeable); the first-person view's field of view and
+  body, the car rows, fog, wet sheen and sound quality were only on the game's Options screen. F1 has seven pages now (Display,
+  Picture, Sound, Camera, Controls, Game, Debug; docs/CONTROLS.md, "The quick menu"), shorter labels, and a line saying what the
+  selected row does.
+- **The head in first person** is folded only after the camera's blend into the eye (docs/CONTROLS.md, "The first-person view").
+- **The compass cut away at some angles** (half a dial, the needle alone): it is a small 3D model projected with the game's camera
+  and depth-tested against the scene, and with the wider up / down range the floor came nearer than parts of it. Its pieces are now
+  drawn with their depth raised above anything the scene holds (gs.cpp, `PS2_HUD_DEPTH=0` turns it off). With the camera very low
+  the dial still turns almost edge-on: it follows the camera's pitch, which goes further than the game's own range.
+- **The message window's text blinking** with frame generation (the start of each line missing in some pictures): the boxes that
+  keep the game's 2D still in generated pictures were 32 at most, joined only with the last one; a window's outlined text is drawn
+  word by word several times over, and the words past the limit were warped with the scene. Boxes now join with any box they touch,
+  and with a full list with the nearest on their line.
+- **Translucent people near the camera** showing their inner polygons: the game fades a character that comes very close to the
+  camera, and draws it see-through without sorting its triangles; the PS2 does the same. More often seen with the wider camera range
+  and first person. Not changed.
+- **The game window's icon** (Task Manager, the taskbar) was the engine's red crab: the build put both icons in as resource 1. With
+  the launcher's game icon the crab is left out (CMakeLists.txt); the next build of the game shows the launcher's Enhanced Edition sign.
+- **The launcher**: the window no longer stops answering while the disc tool and the compiler write thousands of lines (the log
+  takes at most 300 lines a tick, in one go; Windows showed "not responding" with a blank icon), a chime from the game's own menu
+  sounds when the builds are done (`SE\SYSTEM.BD`, launcher.ini `BuildSound=0` for none), and the MODERN tab lists what the
+  Enhanced Edition has now.
+
 ## v0.10.33: from the December 24 recordings
 
 - **Noclip in scenes**: while a scene plays (the game's HUD away, scene 21) noclip flies the camera: system.cpp `fly_camera`,
