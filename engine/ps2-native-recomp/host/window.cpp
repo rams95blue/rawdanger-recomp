@@ -2438,6 +2438,7 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     ps2::set_free_camera(g_keys.free_camera != 0);
     ps2::set_head_follow(g_keys.head_follow != 0);
     ps2::set_first_person_body(g_keys.first_person_body != 0);
+    ps2::set_drive_back(g_keys.drive_back != 0);
     apply_subtitles();
     ps2::set_wet_look_on(g_keys.wet_look != 0);
     ps2::set_anim_layers(g_keys.anim_layers != 0);
@@ -4167,6 +4168,10 @@ void native_option_rows() {
             const auto get_body = [] { return g_keys.first_person_body ? 0 : 1; };
             pick("Body in first person", "See the hero's own body and legs when looking down", {"ON", "OFF"}, get_body, toggle_to(Command::first_person_body, get_body));
         }
+        if (ps2::drive_back_available()) {   // v0.10.32
+            const auto get_back = [] { return g_keys.drive_back ? 0 : 1; };
+            pick("Stick back reverses the car", "Pulling the stick back brakes and backs the car up (the game's Square); off: it turns the car round", {"ON", "OFF"}, get_back, toggle_to(Command::drive_back, get_back));
+        }
         if (ps2::head_follow_available()) {
             const auto get_head = [] { return g_keys.head_follow ? 0 : 1; };
             pick("Head follows camera", "The hero looks where you look", {"ON", "OFF"}, get_head, toggle_to(Command::head_follow, get_head));
@@ -4608,6 +4613,13 @@ void menu_command(quickmenu::Command c, int step) {
                                                 : "First-person view: " + std::to_string(g_keys.first_person_fov) + " degrees across");
         break;
     }
+    case Command::drive_back:   // v0.10.32
+        if (!ps2::drive_back_available()) break;
+        g_keys.drive_back = g_keys.drive_back ? 0 : 1;
+        ps2::set_drive_back(g_keys.drive_back != 0);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_drive_back(t, g_keys.drive_back); }, "stick back reverses the car");
+        set_notice(g_keys.drive_back ? "Stick back reverses the car: on" : "Stick back reverses the car: off (it turns the car round, as on the PS2)");
+        break;
     case Command::first_person_body:   // v0.10.32
         if (!ps2::first_look_available()) break;
         g_keys.first_person_body = g_keys.first_person_body ? 0 : 1;

@@ -170,6 +170,7 @@ std::string with_subtitles(const std::string &file_text, int japanese) { return 
 std::string with_first_person_fov(const std::string &file_text, int degrees) {
     return with_line(file_text, "firstpersonfov", degrees <= 0 ? std::string("first_person_fov = ps2") : "first_person_fov = " + std::to_string(std::clamp(degrees, 30, 130)) + " deg");
 }
+std::string with_drive_back(const std::string &file_text, int on) { return with_line(file_text, "driveback", std::string("drive_back = ") + (on ? "on" : "off")); }
 std::string with_first_person_body(const std::string &file_text, int on) { return with_line(file_text, "firstpersonbody", std::string("first_person_body = ") + (on ? "on" : "off")); }
 std::string with_head_follow(const std::string &file_text, int on) { return with_line(file_text, "headfollow", std::string("head_follow = ") + (on ? "on" : "off")); }
 std::string with_camera_orbit(const std::string &file_text, int on) { return with_line(file_text, "cameraorbit", std::string("camera_orbit = ") + (on ? "on" : "off")); }
@@ -1121,6 +1122,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             const long v = std::strtol(value.c_str(), &end, 10);
             if (end != value.c_str() && v >= 30 && v <= 130) config.first_person_fov = static_cast<int>(v);
             else bad("first_person_fov is ps2 or degrees across, from 30 to 130 (\"90 deg\"), ignored");
+            continue;
+        }
+        if (name == "driveback") {   // v0.10.32
+            const std::string v = squash(value);
+            if (v == "on" || v == "1") config.drive_back = 1;
+            else if (v == "off" || v == "0") config.drive_back = 0;
+            else bad("drive_back is on or off, ignored");
             continue;
         }
         if (name == "firstpersonbody") {   // v0.10.32

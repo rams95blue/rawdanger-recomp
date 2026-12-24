@@ -177,6 +177,16 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.32: driving
+
+- `PS2_DRIVE_BACK=POINTER,MODE,VALUE` (the launcher sets `48F4E0,3EC,17`: the active camera block's pointer, its mode word, 17
+  while driving): with keys.ini `drive_back = on` (Settings > Controls > *Stick back reverses the car*) the stick pulled back
+  is Square (the game's brake and reverse) with its back-and-forth at rest, in the pad latch (runtime system.cpp latch_pads),
+  so it works with `--press` / `--axis` tests too. Unset: no row in Settings.
+- The taxi's work area (0x1BD5740 in the test state): speed +0xAB48 (0 to 1, worked out from how far it moved), the brake and
+  reverse code 0x2772D0 (Square, mask 0x80, through 0x24DF80), +0xABDC set while backing up (read at 0x27BF94 to pick the car's
+  motion, 3 to 8).
+
 ## v0.10.29: the resolution switch after the merge
 
 - **`PS2_SCALE_AT=FRAME:SCALE,FRAME:SCALE`** (a test aid, no window needed): the inner resolution changes at those frames, as the

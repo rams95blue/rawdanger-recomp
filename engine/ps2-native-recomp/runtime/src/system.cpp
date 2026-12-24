@@ -255,6 +255,7 @@ void pad_init() {
     (void)once;
 }
 
+std::atomic<bool> g_drive_back{true};   // v0.10.32: keys.ini drive_back (latch_pads)
 void latch_pads() {
     PadSample pads[kPads];
     unsigned apply;
@@ -289,6 +290,35 @@ void latch_pads() {
             pads[0].buttons = want;
             was_on = down;
         }
+    }
+    // rawdanger-recomp v0.10.32: the stick pulled back reverses the car. The game steers its taxi the way the hero walks (the stick
+    // gives the heading to go, from the camera), so pulling back turns the car round; its own brake and reverse is Square (held:
+    // the car brakes, then backs up). PS2_DRIVE_BACK="POINTER,MODE,VALUE" (Raw Danger: the active camera block's pointer 0x48F4E0,
+    // its mode word +0x3EC, 17 while driving): while driving and keys.ini drive_back is on, a stick pulled back (more back than
+    // sideways) is Square with the stick's back-and-forth at rest, its sideways kept (steering while backing up).
+    {
+        static const auto spec = [] {
+            std::array<std::uint32_t, 3> r{0, 0, 0};
+            if (const char *v = std::getenv("PS2_DRIVE_BACK"); v && *v) {
+                unsigned long a = 0, b = 0, c = 0;
+                if (std::sscanf(v, "%lx,%lx,%lu", &a, &b, &c) == 3) r = {static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b), static_cast<std::uint32_t>(c)};
+            }
+            return r;
+        }();
+        static bool was_back = false;
+        bool back = false;
+        if (spec[0] && g_drive_back.load(std::memory_order_relaxed)) {
+            const std::uint32_t cam = ld32(spec[0]);
+            const bool driving = cam >= 0x100000u && cam < 0x2000000u && ld32(cam + spec[1]) == spec[2];
+            const int sx = static_cast<int>(pads[0].axes[2]) - 128, sy = static_cast<int>(pads[0].axes[3]) - 128;
+            back = driving && sy > 64 && std::abs(sx) < sy;
+        }
+        if (back) {
+            pads[0].buttons = static_cast<std::uint16_t>(pads[0].buttons | (1u << 15));
+            pads[0].axes[3] = 0x80;
+        }
+        if (back || back != was_back) apply |= 1u;
+        was_back = back;
     }
     for (int p = 0; p < pad_count(); ++p) {
         if (!(apply & (1u << p))) continue;
@@ -4738,6 +4768,8 @@ void add_camera_orbit_turn(float radians) {
 
 // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
 void latch_pads_now() { latch_pads(); }
+void set_drive_back(bool on) { g_drive_back = on; }   // v0.10.32 (latch_pads)
+bool drive_back_available() { const char *v = std::getenv("PS2_DRIVE_BACK"); return v && *v; }
 std::uint16_t pad_rumble(int pad) { return iop::sio2::rumble(pad); }
 void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { iop::spu2::set_sink(std::move(sink)); }
 

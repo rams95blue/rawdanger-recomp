@@ -167,6 +167,9 @@ void set_first_look_ease(bool on);
 // v0.10.32: the hero's body in the first-person view (keys.ini first_person_body): the game fades him out there (his +0x10C to 0 at
 // 0x1548D8 every step); the first-person look's host call puts him back and his head bone is folded away, so the view is not inside it
 void set_first_person_body(bool on);
+// v0.10.32: the stick pulled back reverses the car (keys.ini drive_back, PS2_DRIVE_BACK; system.cpp latch_pads)
+void set_drive_back(bool on);
+bool drive_back_available();
 bool first_view_now();   // the first-person view is on (camera mode 1)
 bool first_person_body_on();
 void set_camera_orbit(bool on);

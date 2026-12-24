@@ -33,6 +33,16 @@ Hold Triangle (Right Mouse, V) and the left stick or the mouse looks around. Set
 - **Body in first person**: the hero's own arms, chest and legs when you look down (keys.ini `first_person_body = on`). The
   game hides him there; with this on his head is folded away and the eye sits a little forward over his chest. Off by default.
 
+## Driving
+
+The taxi steers the way the hero walks: the stick gives the way to go, seen from the camera. On the PS2, pulling the stick
+back turns the car round; its brake and reverse is Square (F): held, the car brakes, stops, then backs up.
+
+- **Stick back reverses the car** (Settings > Controls, keys.ini `drive_back = on`, on by default, v0.10.32): while driving,
+  the stick pulled back (S) is Square, so W drives and S brakes and backs up; the stick's sideways stays (steering while
+  backing). `off` gives the PS2's turn-round back. The brake lights come on by themselves while braking and backing up
+  (the game's own glow over the lamps), with S as with Square.
+
 ## Older keys.ini files
 
 v0.10.28 changed the defaults (before: Left Mouse was Square, Left Shift shouted, F braced, Q put the camera behind, C opened the
