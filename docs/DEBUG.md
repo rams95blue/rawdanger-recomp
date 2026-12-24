@@ -148,6 +148,15 @@ on, and the dispatcher took ra as the next pc, so the thread carried on with the
 stops at once when the pc is marked (system.cpp `guest_unwound`, dispatch.cpp), and the thread finishes the game's function when it
 resumes. The gameplay crash in the report (under the free camera's call at 0x17C9B0) is the same fault.
 
+## v0.10.32: finding what moves (memory diffs)
+
+To find the variable behind something that moves (a scroll, a car, a counter), dump the whole memory on consecutive frames
+from the same state and compare: `PS2_DUMP=ram_N.bin ps2run ... --load-state X --frames N` for N, N+1, N+2, then look for floats
+whose change is the same from one frame to the next (numpy: `b-a` against `c-b`). Then `PS2_WATCH=ADDR,LEN` names the code that
+writes it (a 128-bit store shows as a write of its first word: watch the whole quadword). Two runs from a state differ in the
+heap (render lists, garbage), so compare only what changes steadily. The software renderer (`PS2_GS=cpu`, slow) adds
+`PS2_TRACE_PIXEL=x,y` to `PS2_TRACE_DRAWS`: every draw that reaches one pixel, what became of it and the depth before and after.
+
 ## v0.10.32: the body in first person
 
 - keys.ini `first_person_body = on` (Settings > Controls > *Body in first person*): the hero is drawn in the first-person view.
