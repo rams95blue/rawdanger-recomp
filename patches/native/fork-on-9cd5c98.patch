@@ -11912,7 +11912,7 @@ index 13d4b99..98448d4 100644
      return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
  }
 diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
-index 6bdd710..68f4fef 100644
+index 6bdd710..f06f054 100644
 --- a/runtime/src/gs/gpu/gpu.cpp
 +++ b/runtime/src/gs/gpu/gpu.cpp
 @@ -24,6 +24,7 @@
@@ -13480,7 +13480,17 @@ index 6bdd710..68f4fef 100644
      for (WGPUCommandBuffer c : cmds) wgpuCommandBufferRelease(c);
      return ms / reps;
  }
-@@ -5295,10 +6528,18 @@ void bench_run() {
+@@ -5076,6 +6309,9 @@ void bench_shot(const char *tag) {
+     }
+ }
+ 
++// rawdanger-recomp v0.10.32: the AO's screen-effect marks after the console's memory in the vram buffer (gs.wgsl F_AO_MARKS): a 16-bit
++// state number per depth half word (4 MB), then a bit per state (4 KB); bytes_of_vram() stays the console's memory (copies, states)
++constexpr std::uint64_t kAoMarkBytes = kMemorySize + 4096;
+ std::uint64_t bytes_of_vram() { return static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale; }
+ 
+ // PS2_GPU_HW_CLASS=1 (with PS2_GPU_BENCH): sorts every shape of the captured frame into the classes of hw::shape_class
+@@ -5295,10 +6531,18 @@ void bench_run() {
                                  {"everything but the sprite-only runs, raster only", all & ~(1u << kRaster), true, 3},
                                  {"raster, sprite-only runs (glow) only", all & ~(1u << kRaster), true, 4}};
      bench_time(bufs, 0, 3, true);  // warm up
@@ -13501,7 +13511,34 @@ index 6bdd710..68f4fef 100644
      }
      if (hw::class_enabled()) bench_classes(bufs, reps);
      // what one dispatch costs when it does next to nothing: 64 words copied by a snapshot
-@@ -5974,6 +7215,8 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
+@@ -5433,6 +6677,14 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w)
+     if ((c.tex0 >> 34) & 1u) flags |= 8192u;
+     if ((c.tex1 >> 5) & 1u) flags |= 16384u;
+     if ((st.texa >> 15) & 1u) flags |= 32768u;
++    // rawdanger-recomp v0.10.32: the AO's screen-effect marks (gs.wgsl F_AO_MARKS): the draw's state number in bits 18 to 31, a hash
++    // of its texture and palette and alpha test, the same for every draw of that state so setups still merge
++    if (ambient_occlusion() > 0) {
++        std::uint64_t h = (c.tex0 & 0x1FFFFFFFFFFFFFull) * 0x9E3779B97F4A7C15ull ^ (c.test & 0xFFFFull) * 0xC2B2AE3D27D4EB4Full;
++        h ^= h >> 29, h *= 0xBF58476D1CE4E5B9ull, h ^= h >> 32;
++        const std::uint32_t state = static_cast<std::uint32_t>(h % 16383u) + 1u;
++        flags |= 65536u | state << 18;
++    }
+     const std::uint32_t zpsm = 0x30u | (static_cast<std::uint32_t>(c.zbuf >> 24) & 0xFu);
+     w[0] = flags;
+     w[1] = (static_cast<std::uint32_t>(c.frame) & 0x1FFu) * 32u;
+@@ -5453,6 +6705,11 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w)
+     w[13] = static_cast<std::uint32_t>(c.tex0 >> 14) & 0x3Fu;
+     w[14] = static_cast<std::uint32_t>(c.tex0 >> 20) & 0x3Fu;
+     w[15] = std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex0 >> 26) & 0xFu, 10u) | (std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex0 >> 30) & 0xFu, 10u) << 8);
++    // rawdanger-recomp v0.10.32: a draw that samples a picture drawn this frame (a copy of the screen: the hotel's running water is
++    // the scene redrawn through a distorting mesh that writes depth) is a screen effect, not a solid surface: gs.wgsl F_AO_SCREEN
++    if ((flags & 65536u) && (flags & 2u) &&
++        rendered(pages(w[12], w[13], w[14], 0, 0, (1 << (w[15] & 0xFFu)) - 1, (1 << (w[15] >> 8)) - 1)))
++        w[0] |= 131072u;
+     w[16] = static_cast<std::uint32_t>(c.tex0 >> 51) & 0xFu;
+     w[17] = static_cast<std::uint32_t>(c.tex0 >> 56) & 0x1Fu;
+     w[18] = (static_cast<std::uint32_t>(c.clamp >> 4) & 0x3FFu) | ((static_cast<std::uint32_t>(c.clamp >> 14) & 0x3FFu) << 16);
+@@ -5974,6 +7231,8 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
      WGPULimits limits = WGPU_LIMITS_INIT;
      limits.maxStorageBufferBindingSize = supported.maxStorageBufferBindingSize;
      limits.maxBufferSize = supported.maxBufferSize;
@@ -13510,7 +13547,14 @@ index 6bdd710..68f4fef 100644
      WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
      dd.requiredLimits = &limits;
      WGPUFeatureName features[2];
-@@ -6016,7 +7259,7 @@ static void make_memory() {
+@@ -6010,13 +7269,13 @@ static bool compile_pipelines();
+ static void make_memory() {
+     g_copy_words = (1u << 20) * g_scale * g_scale;
+     g_field_words = (1u << 19) * g_scale * g_scale;
+-    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
++    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale + kAoMarkBytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
+     std::vector<std::uint32_t> tables = g_swizzle;
+     tables.insert(tables.end(), std::begin(kLodSteps), std::end(kLodSteps));  // after the PSMT4 page (T_LOD in gs.wgsl)
      g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
      wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
      g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
@@ -13519,7 +13563,7 @@ index 6bdd710..68f4fef 100644
      g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
      const bool overrides_on = g_tex_overrides_enabled || !g_tex_pack.empty();
      const std::uint64_t decoded_words = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (overrides_on ? g_override_capacity : 0);
-@@ -6075,8 +7318,15 @@ bool init(Mode m, std::uint32_t wanted_scale) {
+@@ -6075,8 +7334,15 @@ bool init(Mode m, std::uint32_t wanted_scale) {
          for (char &c : backend) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
          if (backend == "vulkan") order.push_back({WGPUInstanceBackend_Vulkan, "Vulkan"}), forced = true;
          else if (backend == "dx12" || backend == "d3d12") order.push_back({WGPUInstanceBackend_DX12, "Direct3D 12"}), forced = true;
@@ -13536,7 +13580,7 @@ index 6bdd710..68f4fef 100644
      }
      if (order.empty()) {
  #ifdef _WIN32
-@@ -6118,8 +7368,10 @@ bool init(Mode m, std::uint32_t wanted_scale) {
+@@ -6118,8 +7384,10 @@ bool init(Mode m, std::uint32_t wanted_scale) {
          if (order.size() == 1 || g_hardware_only) break;
      }
      if (!chosen) return false;
@@ -13548,7 +13592,7 @@ index 6bdd710..68f4fef 100644
                   hw::enabled() ? " with PS2_GPU_HW=1" :
                   "");
      else if (order.size() > 1) std::fprintf(stderr, "[gpu] graphics API: %s (%s could not be used, see above)\n", chosen->name, order[0].name);
-@@ -6143,9 +7395,15 @@ bool init(Mode m, std::uint32_t wanted_scale) {
+@@ -6143,9 +7411,15 @@ bool init(Mode m, std::uint32_t wanted_scale) {
              g_bench.reps = std::clamp<unsigned long long>(reps, 1, 500);
          }
      }
@@ -13566,7 +13610,7 @@ index 6bdd710..68f4fef 100644
      // PS2_SHARP_2D: how upscaled 2D art (text, icons, menus) is filtered, see SHARP in gs.wgsl: 0 plain bilinear, 1 sharp (the
      // default), 2 sharpest
      if (const char *sharp = std::getenv("PS2_SHARP_2D")) g_sharp_2d = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(sharp)), 0u, 2u);
-@@ -6238,7 +7496,8 @@ static bool compile_pipelines() {
+@@ -6238,7 +7512,8 @@ static bool compile_pipelines() {
      WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
      md.nextInChain = &source.chain;
      // DXC and the other compilers fuse a*b+c differently; with DXC the shader spells the fused sums out (EXPLICIT_FMA in gs.wgsl).
@@ -13576,7 +13620,7 @@ index 6bdd710..68f4fef 100644
      if (explicit_fma) std::fprintf(stderr, "[gpu] shader sums written as fma() (DXC)\n");
      const auto compile_start = std::chrono::steady_clock::now();
  #ifdef __EMSCRIPTEN__
-@@ -6266,6 +7525,9 @@ static bool compile_pipelines() {
+@@ -6266,6 +7541,9 @@ static bool compile_pipelines() {
      const bool has_fma = shader_text.empty() || shader_text.find("override EXPLICIT_FMA") != std::string::npos;
      const bool has_mip = shader_text.empty() || shader_text.find("override HAS_MIP") != std::string::npos;
      const bool has_sharp = shader_text.empty() || shader_text.find("override SHARP") != std::string::npos;
@@ -13586,7 +13630,7 @@ index 6bdd710..68f4fef 100644
      const bool has_edges = shader_text.empty() || shader_text.find("override EDGE_CLAMP") != std::string::npos;
      const bool has_strips = shader_text.empty() || shader_text.find("override STRIPS") != std::string::npos;
      const bool has_split = shader_text.empty() || shader_text.find("override SPLIT") != std::string::npos;
-@@ -6285,7 +7547,7 @@ static bool compile_pipelines() {
+@@ -6285,7 +7563,7 @@ static bool compile_pipelines() {
      }
      const int scale = static_cast<int>(g_scale), tile = g_tile;
      const std::uint32_t sharp = g_sharp_2d;
@@ -13595,7 +13639,7 @@ index 6bdd710..68f4fef 100644
      // `mip`: the draw program that reads mipmap levels (HAS_MIP in gs.wgsl); without it the program is the plain one. `strips`: the draw program for
      // lists per strip (STRIPS in gs.wgsl, PS2_GPU_STRIPS)
      auto make_pipeline = [=](int entry, bool mip, bool strips = false) {
-@@ -6294,7 +7556,7 @@ static bool compile_pipelines() {
+@@ -6294,7 +7572,7 @@ static bool compile_pipelines() {
          cd.compute.module = module;
          cd.compute.entryPoint = view(kEntryPoints[entry]);
          // a shader loaded with PS2_GS_SHADER may lack the later constants; each is listed only when the shader declares it
@@ -13604,7 +13648,7 @@ index 6bdd710..68f4fef 100644
          std::size_t count = 0;
          const auto set = [&](bool declared, const char *key, double value) {
              if (!declared) return;
-@@ -6309,6 +7571,7 @@ static bool compile_pipelines() {
+@@ -6309,6 +7587,7 @@ static bool compile_pipelines() {
          set(has_sharp, "SHARP", static_cast<double>(sharp));
          set(has_edges, "EDGE_CLAMP", edges ? 1.0 : 0.0);
          set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
@@ -13612,7 +13656,7 @@ index 6bdd710..68f4fef 100644
          set(has_strips, "STRIPS", strips && !g_split ? 1.0 : 0.0);  // (the plain programs get false and TILE rows)
          set(has_split, "SPLIT", strips && g_split ? 1.0 : 0.0);       // the strip programs of split tiles (PS2_GPU_STRIPS=2)
          set(has_strips, "ROWS", strips ? 2.0 : static_cast<double>(tile));
-@@ -6316,6 +7579,39 @@ static bool compile_pipelines() {
+@@ -6316,6 +7595,39 @@ static bool compile_pipelines() {
          cd.compute.constants = constants;
          return wgpuDeviceCreateComputePipeline(g_device, &cd);
      };
@@ -13652,7 +13696,7 @@ index 6bdd710..68f4fef 100644
      // The mipmap variant of the draw program: most games never use it, and on FXC it would double the start. Built in a thread beside the
      // plain programs and the game's own start (the browser build has none and does it after them); a batch with a mipmap table waits for
      // it (pipeline_of).
-@@ -7127,6 +8423,242 @@ void local_copy(const State &s) {
+@@ -7127,6 +8439,242 @@ void local_copy(const State &s) {
      dispatch_linear(kCopyWrite, w * h * g_scale * g_scale, write);
  }
  
@@ -13895,7 +13939,7 @@ index 6bdd710..68f4fef 100644
  void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
      flush_image();
      if (g_clut_loads + 2 >= kClutSlots) {
-@@ -7228,6 +8760,11 @@ void flush() {
+@@ -7228,6 +8776,11 @@ void flush() {
          g_exact.tests = g_exact.merged = g_exact.hazards = g_exact.refused = g_exact.zhazards = 0;
          g_exact.ns[0] = g_exact.ns[1] = 0;
      }
@@ -13907,7 +13951,7 @@ index 6bdd710..68f4fef 100644
      if (!g_bench.configured || g_bench.done) return;
      ++g_vblanks;
      if (g_bench.capturing) bench_run();
-@@ -7478,20 +9015,36 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
+@@ -7478,20 +9031,36 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
      // A page counts as drawn by the GS when its samples differ within a texel; one that is the same in all of them was uploaded (or
      // is flat, which reads the same either way).
      std::fill(std::begin(g_rendered), std::end(g_rendered), false);
@@ -13949,7 +13993,7 @@ index 6bdd710..68f4fef 100644
          wgpuQueueWriteBuffer(g_queue, g_vram, 0, layers.data(), layers.size() * 4);
      }
      if (clut.size() >= kClutEntries) wgpuQueueWriteBuffer(g_queue, g_clut, static_cast<std::uint64_t>(g_clut_slot) * kClutEntries * 4, clut.data(), kClutEntries * 4);
-@@ -7500,6 +9053,200 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
+@@ -7500,6 +9069,200 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
      wait_idle();
  }
  
@@ -14115,7 +14159,7 @@ index 6bdd710..68f4fef 100644
 +    tiles::configure(static_cast<int>(g_scale), g_tile, g_strips, g_strip_ratio);   // (rawdanger-recomp v0.10.29: as at the start)
 +    g_strips = tiles::strips() != 0;
 +    wgpuBufferRelease(g_vram);
-+    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
++    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale + kAoMarkBytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
 +    wgpuBufferRelease(g_scratch);
 +    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
 +    if (g_readback) wgpuBufferRelease(g_readback);
@@ -14150,7 +14194,7 @@ index 6bdd710..68f4fef 100644
  void stats() {
      if (g_mode == Mode::off) return;
      if (g_live) hw::live_stats();
-@@ -7655,15 +9402,18 @@ bool attach_surface(const SurfaceTarget &target) {
+@@ -7655,15 +9418,18 @@ bool attach_surface(const SurfaceTarget &target) {
          return wgpuDeviceCreateShaderModule(g_device, &md);
      };
      WGPUShaderModule module = make_module(blit_text.empty() ? view(kBlitShader) : WGPUStringView{blit_text.data(), blit_text.size()});
@@ -14171,7 +14215,7 @@ index 6bdd710..68f4fef 100644
      ld.entries = le;
      WGPUBindGroupLayout layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
      if (g_blit_layout) wgpuBindGroupLayoutRelease(g_blit_layout);
-@@ -7704,16 +9454,22 @@ bool attach_surface(const SurfaceTarget &target) {
+@@ -7704,16 +9470,22 @@ bool attach_surface(const SurfaceTarget &target) {
      }
      wgpuPipelineLayoutRelease(pipeline_layout);
      g_blit_params = make_buffer(32, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
@@ -14197,7 +14241,7 @@ index 6bdd710..68f4fef 100644
      bd.entries = be;
      g_blit_group = wgpuDeviceCreateBindGroup(g_device, &bd);
      return g_blit != nullptr;
-@@ -7876,88 +9632,6 @@ std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at)
+@@ -7876,88 +9648,6 @@ std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at)
  
  std::uint32_t scale() { return g_scale; }
  
@@ -14286,7 +14330,7 @@ index 6bdd710..68f4fef 100644
  // A picture the game has not changed since the last present (nothing drawn, uploaded or copied, the same read circuits, the same
  // window and picture look) is not handed to the screen again: the screen already shows it. PS2_PRESENT_SKIP=1 turns this on, 0 off.
  // At most kMaxSkipped in a row, so a window that lost its picture (a resize, a cover) gets one soon anyway.
-@@ -7970,7 +9644,8 @@ struct SamePicture {
+@@ -7970,7 +9660,8 @@ struct SamePicture {
  };
  SamePicture g_same;
  constexpr unsigned kMaxSkipped = 30;
@@ -14296,7 +14340,7 @@ index 6bdd710..68f4fef 100644
  
  std::uint64_t picture_work() {  // everything given to the chip that is not the display step itself
      std::uint64_t total = g_commands.size();
-@@ -7988,10 +9663,50 @@ void picture_key(const DisplaySource &src, std::uint32_t (&key)[30]) {
+@@ -7988,10 +9679,50 @@ void picture_key(const DisplaySource &src, std::uint32_t (&key)[30]) {
      std::memcpy(key, words, sizeof words);
  }
  
@@ -14349,7 +14393,7 @@ index 6bdd710..68f4fef 100644
      static PresentLog log;
      const double flush0 = log.flush, acquire0 = log.acquire, submit0 = log.submit, present0 = log.present;
      if (log.on) log.mark = PresentLog::Clock::now();
-@@ -7999,8 +9714,18 @@ bool present(const DisplaySource &src) {
+@@ -7999,8 +9730,18 @@ bool present(const DisplaySource &src) {
      if (log.on) log.lap(log.flush);
      static const std::string skip_asked = os::env("PS2_PRESENT_SKIP");
      static const bool check_same = skip_asked == "check";  // PS2_PRESENT_SKIP=check: present every picture, but prove each "unchanged" call by reading the picture back
@@ -14370,7 +14414,7 @@ index 6bdd710..68f4fef 100644
          std::uint32_t key[30];
          picture_key(src, key);
          const std::uint64_t work = picture_work();
-@@ -8036,11 +9761,19 @@ bool present(const DisplaySource &src) {
+@@ -8036,11 +9777,19 @@ bool present(const DisplaySource &src) {
      const std::uint32_t current = field_base(g_field), previous = field_base(g_field + 1);
      static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
      g_blend_fields = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
@@ -14394,7 +14438,7 @@ index 6bdd710..68f4fef 100644
      const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
      post::drain();  // the last picture is presented before this one's acquire
      std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
-@@ -8079,6 +9812,92 @@ bool present(const DisplaySource &src) {
+@@ -8079,6 +9828,92 @@ bool present(const DisplaySource &src) {
      post::g_present_texture = st.texture;
      submit(target);
      post::g_present_texture = nullptr;
@@ -14487,7 +14531,7 @@ index 6bdd710..68f4fef 100644
      if (log.on) log.lap(log.submit);
      if (!post::g_presented_async) {  // else the submit thread presents it and releases the texture (post)
  #ifndef __EMSCRIPTEN__
-@@ -8235,13 +10054,14 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
+@@ -8235,13 +10070,14 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
  bool present_again() {
      if (!g_surface) return false;
      post::drain();
@@ -14505,7 +14549,7 @@ index 6bdd710..68f4fef 100644
      const std::uint32_t tail[4] = {blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
      wgpuQueueWriteBuffer(g_queue, g_blit_params, 16, tail, sizeof tail);
      WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
-@@ -8276,9 +10096,9 @@ Copy g_copies[3];
+@@ -8276,9 +10112,9 @@ Copy g_copies[3];
  std::uint64_t g_copy_order = 0;
  
  bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
@@ -14516,7 +14560,7 @@ index 6bdd710..68f4fef 100644
  #ifdef __EMSCRIPTEN__
      wgpuInstanceProcessEvents(g_instance);
  #else
-@@ -8342,7 +10162,7 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
+@@ -8342,7 +10178,7 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
  
  bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
      g_last_src = src;
@@ -14525,7 +14569,7 @@ index 6bdd710..68f4fef 100644
      flush_all();
      const std::uint32_t param = display_params(src, 0);
      push_display(src, 0, param);
-@@ -8434,3 +10254,67 @@ bool resume(std::uint32_t wanted_scale) {
+@@ -8434,3 +10270,67 @@ bool resume(std::uint32_t wanted_scale) {
  }
  
  }
@@ -14632,7 +14676,7 @@ index 0d27417..45d3da5 100644
  // Where the upload under way stands: false when none is; else the pixel it is at, counted from the rectangle's corner, and the bytes of that
  // pixel that came already (below one pixel's). image_resume goes on from such a place in a memory that write_state has filled.
 diff --git a/runtime/src/gs/gpu/gs.wgsl b/runtime/src/gs/gpu/gs.wgsl
-index 0859a82..3e34495 100644
+index 0859a82..f8ba612 100644
 --- a/runtime/src/gs/gpu/gs.wgsl
 +++ b/runtime/src/gs/gpu/gs.wgsl
 @@ -422,6 +422,85 @@ fn copy_write(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -14721,7 +14765,57 @@ index 0859a82..3e34495 100644
  // The colour palette load `k` of record `r` reads from graphics memory.
  fn clut_read(r: u32, k: u32) -> u32 {
      let cbp = data[r + 2u];
-@@ -809,6 +888,32 @@ fn tent_weight(i: i32, n: i32, g: i32) -> u32 {
+@@ -625,6 +704,49 @@ const F_FBA: u32 = 4096u;
+ const F_TCC: u32 = 8192u;
+ const F_BILINEAR: u32 = 16384u;
+ const F_AEM: u32 = 32768u;
++// rawdanger-recomp v0.10.32: the AO's screen-effect marks (docs/GRAPHICS.md, "The wet pillar and the AO"). F_AO_MARKS: the AO is on;
++// the flags' bits 18 to 31 are then the draw's state number (a hash of its texture and alpha test, gpu.cpp, 1 to 16383).
++// Past the console's memory in vram (1M words a sample, so from 1M * SCALE^2): first a 16-bit state number per depth half word
++// (2M of them, 1M words: the state of the draw that last wrote that depth), then a bit per state number (512 words), set once a
++// draw of that state wrote depth while sampling a picture drawn this frame (F_AO_SCREEN: a screen effect, such as the hotel's
++// running water: the scene redrawn through a distorting mesh 10 to 18 cm in front of the pillars). The AO neither darkens a pixel
++// whose depth came from such a draw nor takes it as an occluder: its triangles' edges came out as stepped dark triangles.
++const F_AO_MARKS: u32 = 65536u;
++// v0.10.32: the draw samples a picture drawn this frame (gpu.cpp): a screen effect
++const F_AO_SCREEN: u32 = 131072u;
++fn ao_state(s: Setup) -> u32 {
++    return s.flags >> 18u;
++}
++fn ao_slot(l: Loc) -> u32 {
++    return (l.word << 1u) | (l.shift >> 4u);
++}
++fn ao_base() -> u32 {
++    return 1048576u * SCALE * SCALE;
++}
++fn ao_writer_set(l: Loc, state: u32) {
++    let slot = ao_slot(l);
++    let w = ao_base() + (slot >> 1u);
++    let sh = (slot & 1u) * 16u;
++    let old = (atomicLoad(&vram[w]) >> sh) & 0xFFFFu;
++    if (old != state) {
++        atomicXor(&vram[w], (old ^ state) << sh);
++    }
++}
++fn ao_screen_note(state: u32) {
++    let w = ao_base() + 1048576u + (state >> 5u);
++    let m = 1u << (state & 31u);
++    if ((atomicLoad(&vram[w]) & m) == 0u) {
++        atomicOr(&vram[w], m);
++    }
++}
++fn ao_screen_at(l: Loc) -> bool {
++    let slot = ao_slot(l);
++    let state = (atomicLoad(&vram[ao_base() + (slot >> 1u)]) >> ((slot & 1u) * 16u)) & 0xFFFFu;
++    if (state == 0u) {
++        return false;
++    }
++    return (atomicLoad(&vram[ao_base() + 1048576u + (state >> 5u)]) & (1u << (state & 31u))) != 0u;
++}
+ 
+ fn load_setup(at: u32) -> Setup {
+     var s: Setup;
+@@ -809,6 +931,32 @@ fn tent_weight(i: i32, n: i32, g: i32) -> u32 {
      return u32(max(n - abs(i), 0) * (16 - g) + max(n - abs(i - 1), 0) * g);
  }
  
@@ -14754,7 +14848,7 @@ index 0859a82..3e34495 100644
  fn texel_x_hd(s: Setup, xi: i32, hd_shift: u32) -> u32 {
      let m = mode(s, 24u, 2u);
      let mn = select(s.minu << hd_shift, (s.minu << hd_shift) | ((1u << hd_shift) - 1u), m == 3u);
-@@ -925,7 +1030,38 @@ fn sample_upscaled(s: Setup, uin: f32, vin: f32) -> u32 {
+@@ -925,7 +1073,38 @@ fn sample_upscaled(s: Setup, uin: f32, vin: f32) -> u32 {
      let v = vin * f32(SCALE) - 0.5;
      let x0 = i32(floor(u));
      let y0 = i32(floor(v));
@@ -14794,7 +14888,7 @@ index 0859a82..3e34495 100644
  }
  
  fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
-@@ -933,6 +1069,9 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
+@@ -933,6 +1112,9 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
          return convert(s, load_at(pix_fl, k));
      }
      if (rt_copy) {
@@ -14804,7 +14898,7 @@ index 0859a82..3e34495 100644
          return sample_scaled(s, uin, vin);
      }
      if (s.dec != 0xFFFFFFFFu) {
-@@ -952,7 +1091,23 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
+@@ -952,7 +1134,23 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
              let xb = texel_x_hd(s, x0 + 1, hd_shift);
              let ya = texel_y_hd(s, y0, hd_shift);
              let yb = texel_y_hd(s, y0 + 1, hd_shift);
@@ -14829,7 +14923,7 @@ index 0859a82..3e34495 100644
          }
      }
      if (!has(s, F_BILINEAR)) {
-@@ -985,9 +1140,37 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
+@@ -985,9 +1183,37 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
          let nxb = spread_x(xb);
          let nya = spread_y(ya);
          let nyb = spread_y(yb);
@@ -14856,20 +14950,20 @@ index 0859a82..3e34495 100644
 +    var f01 = f00;
 +    if (fx != 0.0) {
 +        f10 = fetch_at(s, xb, ya, k);
-     }
--    return blend4(fetch_at(s, xa, ya, k), fetch_at(s, xb, ya, k), fetch_at(s, xa, yb, k), fetch_at(s, xb, yb, k), fx, fy);
++    }
 +    if (fy != 0.0) {
 +        f01 = fetch_at(s, xa, yb, k);
 +    }
 +    var f11 = f01;
 +    if (fx != 0.0 && fy != 0.0) {
 +        f11 = fetch_at(s, xb, yb, k);
-+    }
+     }
+-    return blend4(fetch_at(s, xa, ya, k), fetch_at(s, xb, ya, k), fetch_at(s, xa, yb, k), fetch_at(s, xb, yb, k), fx, fy);
 +    return blend4(f00, f10, f01, f11, fx, fy);
  }
  
  // Mip level n of the texture as a setup of its own (raster.cpp, level_setup): its base pointer and buffer width from the table, its size
-@@ -1404,16 +1587,18 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
+@@ -1404,16 +1630,18 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
      if (write_fb) {
          let colclamp = has(s, F_COLCLAMP);
          if (has(s, F_ABE) && (!has(s, F_PABE) || (a & 0x80) != 0)) {
@@ -14893,7 +14987,30 @@ index 0859a82..3e34495 100644
              var cc = i32(s.fix);
              if (bc == 0u) {
                  cc = a;
-@@ -1896,3 +2081,164 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
+@@ -1463,12 +1691,22 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
+         write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
+     }
+     if (write_z && zte) {
++        // v0.10.32: a screen effect writing depth (F_AO_SCREEN: the hotel's running water) is no solid surface: its state is noted
++        if (has(s, F_AO_MARKS) && has(s, F_AO_SCREEN) && k == 0u) {
++            ao_screen_note(ao_state(s));
++        }
+         if (alias_serial != 0u) {
+             alias_z = z & zl.mask;
+             alias_have = true;
+             alias_written = true;
++            if (has(s, F_AO_MARKS) && k == 0u) {
++                ao_writer_set(zl, ao_state(s));   // (zmerge writes the depth itself later)
++            }
+         } else {
+             store(zl, k, z);
++            if (has(s, F_AO_MARKS) && k == 0u) {
++                ao_writer_set(zl, ao_state(s));
++            }
+         }
+     }
+ }
+@@ -1896,3 +2134,174 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
          }
      }
  }
@@ -14907,7 +15024,11 @@ index 0859a82..3e34495 100644
 +fn ao_depth(x: i32, y: i32, w: u32, h: u32, k: u32) -> f32 {
 +    let cx = u32(clamp(x, 0, i32(w) - 1));
 +    let cy = u32(clamp(y, 0, i32(h) - 1));
-+    return f32(read_sample(prm(5u), prm(4u), prm(1u), cx, cy, k));
++    let l = locate(prm(5u), prm(4u), prm(1u), cx, cy);
++    if (ao_screen_at(l)) {
++        return 0.0;   // v0.10.32: a screen effect's depth is no occluder (the pair is skipped)
++    }
++    return f32((atomicLoad(&vram[l.word * SCALE * SCALE + k]) >> l.shift) & l.mask);
 +}
 +
 +@compute @workgroup_size(64)
@@ -14929,7 +15050,9 @@ index 0859a82..3e34495 100644
 +    let fl = locate(0u, prm(0u), prm(1u), x, y);
 +    let first = f32(read_sample(prm(5u), prm(4u), prm(1u), x, y, 0u));
 +    var ao = 1.0;
-+    if (first >= 64.0 && prm(6u) > 0u && view != 2u) {
++    // v0.10.32: none on a screen effect's depth (the AO's screen-effect marks)
++    let screen_fx = ao_screen_at(locate(prm(5u), prm(4u), prm(1u), x, y));
++    if (first >= 64.0 && prm(6u) > 0u && view != 2u && !screen_fx) {
 +        ao = ao_factor(x, y, w, h, 0u, first);
 +    }
 +    for (var k = 0u; k < n; k = k + 1u) {
@@ -14946,6 +15069,10 @@ index 0859a82..3e34495 100644
 +                store(fl, k, 0x80FFFFFFu);
 +            }
 +            continue;   // nothing drawn (sky, cleared)
++        }
++        if (view == 1u && screen_fx) {
++            store(fl, k, 0x800000FFu);   // v0.10.32: the AO view shows the screen effects' depth (left out) in red
++            continue;
 +        }
 +        if (view == 1u) {
 +            let g = u32(clamp(ao, 0.0, 1.0) * 255.0);
@@ -16208,7 +16335,7 @@ index a0b5945..04b6092 100644
  
  constexpr std::uint32_t kClosed = 0, kOpen = 1, kCancelled = 2;  // Job::state
 diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
-index 2a27611..464c071 100644
+index 2a27611..04d934d 100644
 --- a/runtime/src/gs/gs.cpp
 +++ b/runtime/src/gs/gs.cpp
 @@ -1,5 +1,9 @@
@@ -16341,7 +16468,27 @@ index 2a27611..464c071 100644
      if (!cpu_raster()) return;
      if (!g_transfer.active || (g_state.trxdir & 3u) != 0) return;
      const std::uint32_t psm = static_cast<std::uint32_t>(g_state.bitbltbuf >> 56) & 0x3Fu;
-@@ -1075,12 +1167,1128 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -943,6 +1035,19 @@ void offset_set(int ctx, std::uint64_t value) {
+ 
+ void frame_start(std::uint64_t frame) {
+     if (spec() && !snapshot::speculating()) flush();
++    // rawdanger-recomp v0.10.32: PS2_GS_DUMP=FRAME,FILE writes the GS memory (4 MB, as the console has it: the GPU's copy taken
++    // down first) when that frame starts, for reading a frame or depth buffer exactly (docs/DEBUG.md)
++    if (static const char *dump = std::getenv("PS2_GS_DUMP"); dump && std::strchr(dump, ',') && !snapshot::speculating() &&
++        frame == std::strtoull(dump, nullptr, 10)) {
++#ifdef PS2_GPU
++        if (gpu_on() && !cpu_raster()) gpu::download(g_memory);
++#endif
++        if (FILE *f = std::fopen(std::strchr(dump, ',') + 1, "wb")) {
++            std::fwrite(g_memory, 1, kMemorySize, f);
++            std::fclose(f);
++            std::fprintf(stderr, "[gs] GS memory written to %s (frame %llu)\n", std::strchr(dump, ',') + 1, static_cast<unsigned long long>(frame));
++        }
++    }
+     g_frame = frame;
+     g_number = 0;
+     raster::g_probe.on = false;
+@@ -1075,12 +1180,1143 @@ void transfer(const State &s, std::uint64_t dir) {
  
  }
  
@@ -16747,7 +16894,7 @@ index 2a27611..464c071 100644
 +float g_wet_amount = 0.0f;
 +std::vector<float> g_wet_caps;
 +int g_wet_age = 0;
-+std::atomic<int> g_debug_view{0};   // v0.9.6 (Settings > Debug): 0 the picture, 1 the AO alone, 2 the depth, 3 the hero's capsules   // pictures since they came: the capsules of a hero no longer drawn (another scene, the title) are dropped
++std::atomic<int> g_debug_view{[] { const char *v = std::getenv("PS2_DEBUG_VIEW"); return v ? std::atoi(v) : 0; }()};   // v0.10.32: PS2_DEBUG_VIEW=N starts with it (tests)   // v0.9.6 (Settings > Debug): 0 the picture, 1 the AO alone, 2 the depth, 3 the hero's capsules   // pictures since they came: the capsules of a hero no longer drawn (another scene, the title) are dropped
 +std::atomic<int> g_ao{[] { const char *v = std::getenv("PS2_AO"); return v ? std::atoi(v) : 0; }()};   // 0 off, 1 light, 2 strong
 +
 +std::uint32_t entry(std::uint32_t cbp, std::uint32_t i) {   // palette entry i of a 256-entry 32-bit palette stored at cbp (CSM1)
@@ -16867,6 +17014,21 @@ index 2a27611..464c071 100644
 +// ambient occlusion (and the wet look) on the 3D picture: before the game's colour filter tints it, or, in the places that have no
 +// filter (the tutorial), when the finished 3D picture is first read (v0.10.1, below). Only with the GPU.
 +void run_ao(std::uint32_t zbp, std::uint32_t zpsm) {
++    // v0.10.32: PS2_GS_DUMP_AO=FRAME,FILE: the GS memory where the AO runs (the 3D finished, its depth whole), like PS2_GS_DUMP
++    if (static const char *dump = std::getenv("PS2_GS_DUMP_AO"); dump && std::strchr(dump, ',') && !snapshot::speculating() &&
++        trace::g_frame == std::strtoull(dump, nullptr, 10)) {
++        static bool done = false;
++#ifdef PS2_GPU
++        if (!done && gpu_on() && !cpu_raster()) gpu::download(g_memory);
++#endif
++        if (FILE *f = !done ? std::fopen(std::strchr(dump, ',') + 1, "wb") : nullptr) {
++            std::fwrite(g_memory, 1, kMemorySize, f);
++            std::fclose(f);
++            std::fprintf(stderr, "[gs] GS memory at the AO written to %s (frame %llu, depth %X psm %02X)\n", std::strchr(dump, ',') + 1,
++                         static_cast<unsigned long long>(trace::g_frame), zbp, zpsm);
++        }
++        done = true;
++    }
 +#ifdef PS2_GPU
 +    // v0.10.5: frame generation takes the finished 3D's depth here (gpu.cpp interp_capture)
 +    if (gpu_on() && g_scene_bp && g_scene_bw >= 8 && g_scene_bw <= 16 && gpu::frame_generation()) {
@@ -17470,7 +17632,7 @@ index 2a27611..464c071 100644
      if (draw) {
          if (!trace::any() || trace::draw(s, needed)) {
              if (cpu_raster()) raster::draw(s, s.queue, needed);
-@@ -1090,6 +2298,8 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -1090,6 +2326,8 @@ void transfer(const State &s, std::uint64_t dir) {
          }
          ++g_primitives;
      }
@@ -17479,7 +17641,7 @@ index 2a27611..464c071 100644
      switch (prim) {
      case 2:
          s.queue[0] = s.queue[1];
-@@ -1117,7 +2327,7 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -1117,7 +2355,7 @@ void transfer(const State &s, std::uint64_t dir) {
      v.x = x;
      v.y = y;
      v.z = z;
@@ -17488,7 +17650,7 @@ index 2a27611..464c071 100644
      v.r = static_cast<std::uint8_t>(s.rgbaq);
      v.g = static_cast<std::uint8_t>(s.rgbaq >> 8);
      v.b = static_cast<std::uint8_t>(s.rgbaq >> 16);
-@@ -1128,6 +2338,7 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -1128,6 +2366,7 @@ void transfer(const State &s, std::uint64_t dir) {
      std::memcpy(&v.t, &tbits, 4);
      v.u = static_cast<std::uint32_t>(s.uv) & 0x3FFFu;
      v.v = static_cast<std::uint32_t>(s.uv >> 16) & 0x3FFFu;
@@ -17496,7 +17658,7 @@ index 2a27611..464c071 100644
      kick(draw);
  }
  
-@@ -1219,9 +2430,12 @@ void write(std::uint32_t reg, std::uint64_t value) {
+@@ -1219,9 +2458,12 @@ void write(std::uint32_t reg, std::uint64_t value) {
                           static_cast<unsigned long long>(s.bitbltbuf), static_cast<unsigned long long>(s.trxpos), static_cast<unsigned long long>(s.trxreg));
          }
          trace::transfer(s, value);
@@ -17509,7 +17671,7 @@ index 2a27611..464c071 100644
  #ifdef PS2_GPU
          if (gpu_on()) {
              if ((value & 3u) == 0) gpu::image_begin(s);
-@@ -1401,7 +2615,7 @@ template <bool Xyzf>
+@@ -1401,7 +2643,7 @@ template <bool Xyzf>
              v.x = q2.w[0] & 0xFFFFu;
              v.y = q2.w[1] & 0xFFFFu;
              v.z = Xyzf ? ((q2.w[2] >> 4) & 0xFFFFFFu) : q2.w[2];
@@ -17518,7 +17680,7 @@ index 2a27611..464c071 100644
              std::memcpy(&v.r, &last_rgba, 4);
              const std::uint32_t sbits = static_cast<std::uint32_t>(last_st), tbits = static_cast<std::uint32_t>(last_st >> 32);
              std::memcpy(&v.q, &last_qbits, 4);
-@@ -1457,7 +2671,7 @@ template <bool Xyzf>
+@@ -1457,7 +2699,7 @@ template <bool Xyzf>
          v.x = q2.w[0] & 0xFFFFu;
          v.y = q2.w[1] & 0xFFFFu;
          v.z = Xyzf ? ((q2.w[2] >> 4) & 0xFFFFFFu) : q2.w[2];
@@ -17527,7 +17689,7 @@ index 2a27611..464c071 100644
          std::memcpy(&v.r, &rgba, 4);
          const std::uint32_t sbits = static_cast<std::uint32_t>(st), tbits = static_cast<std::uint32_t>(st >> 32);
          std::memcpy(&v.q, &qbits, 4);
-@@ -2217,6 +3431,7 @@ void vblank(bool start) {
+@@ -2217,6 +3459,7 @@ void vblank(bool start) {
          }
          if (queue::active()) queue::post(queue::kVblank, static_cast<std::uint32_t>(frame_count()), 0, nullptr, 0);
          else {
@@ -17535,7 +17697,7 @@ index 2a27611..464c071 100644
              trace::frame_start(frame_count());
  #ifdef PS2_GPU
              if (gpu_on()) gpu::flush();
-@@ -2449,7 +3664,34 @@ void post_present() {
+@@ -2449,7 +3692,34 @@ void post_present() {
      ++g_posted_presents;
      queue::stats_vblank(static_cast<std::uint32_t>(frame_count()), g_posted_presents - g_presented.load(), kernel::pace_pictures(),
                          kernel::pace_refreshes(), kernel::pace_copies());   // PS2_WAIT_STATS only
@@ -17570,7 +17732,7 @@ index 2a27611..464c071 100644
  }
  
  static void serve_renderer(bool other);
-@@ -2487,6 +3729,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2487,6 +3757,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
          case queue::kReset: render_reset(); break;
          case queue::kSoftReset: soft_reset(); break;
          case queue::kVblank:
@@ -17578,7 +17740,7 @@ index 2a27611..464c071 100644
              trace::frame_start(h.arg0);
              if (!backend_on()) frame_stats(nullptr);  // PS2_GS_STATS only
  #ifdef PS2_GPU
-@@ -2510,6 +3753,15 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2510,6 +3781,15 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
              break;
          }
          case queue::kState: serve_state(payload); break;
@@ -17594,7 +17756,7 @@ index 2a27611..464c071 100644
          case queue::kRenderer: serve_renderer(h.arg0 != 0); break;
          case queue::kIdle:
              flush_and_wait();
-@@ -2589,6 +3841,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2589,6 +3869,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
              return Rendered::presented;
          }
      }
@@ -17602,7 +17764,7 @@ index 2a27611..464c071 100644
      return Rendered::idle;
  }
  
-@@ -2611,9 +3864,7 @@ void close_backend() {
+@@ -2611,9 +3892,7 @@ void close_backend() {
  
  void dump_region(const char *spec) {
      fetch_memory();
@@ -17613,7 +17775,7 @@ index 2a27611..464c071 100644
      unsigned bp = 0, bw = 0, psm = 0, w = 0, h = 0;
      char path[256] = {};
      if (std::sscanf(spec, "%x,%u,%u,%u,%u,%255s", &bp, &bw, &psm, &w, &h, path) != 6) return;
-@@ -2632,9 +3883,7 @@ void dump_region(const char *spec) {
+@@ -2632,9 +3911,7 @@ void dump_region(const char *spec) {
  // PS2_DUMP_VRAM_RAW=<path>: the 4 MB of graphics memory as the program ends, and its hash on the log.
  void dump_raw(const char *path) {
      fetch_memory();
@@ -17624,7 +17786,7 @@ index 2a27611..464c071 100644
      std::uint64_t h = 1469598103934665603ull;
      for (std::uint32_t i = 0; i < kMemorySize; ++i) h = (h ^ g_memory[i]) * 1099511628211ull;
      std::fprintf(stderr, "[gs] graphics memory hash %016llx\n", static_cast<unsigned long long>(h));
-@@ -3001,3 +4250,109 @@ void state(ps2::state::Stream &s) {
+@@ -3001,3 +4278,109 @@ void state(ps2::state::Stream &s) {
  }
  
  }
