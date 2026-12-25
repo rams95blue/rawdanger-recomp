@@ -49,6 +49,7 @@ enum class Command {
     fog,                 // v0.10.33: Settings > Picture: the distance fog (game / light / off)
     wet_sheen,           // v0.10.33: Settings > Picture: soaked clothes glisten
     sound_quality,       // v0.10.33: Settings > Sound: the voices read on a curve or the PS2's line
+    sound_space,         // v0.10.35: Settings > Sound: 3D sound (off, wide for speakers, headphones)
     ambient_occlusion, // Settings > Picture: shading in creases and corners from the game's depth (off / light / strong)
     filter_pass,      // Settings > Picture: the post processing in one GPU pass or drawn the game's way (to compare)
     keys_on_screen,   // Settings > Controls: the player's keys at the left of the screen while playing (F10)
@@ -104,6 +105,7 @@ struct Values {
     int first_person_fov = -1;     // degrees across, 0 the game's
     int first_person_body = -1, drive_steer = -1, drive_back = -1, wet_sheen = -1, fog = -1;   // fog: 0 game, 1 light, 2 off
     int sound_quality = 1;         // 1 high, 0 original
+    int sound_space = 0;           // v0.10.35: 0 off, 1 wide, 2 headphones
     int game_fov = 0;              // the game's own degrees across (for "as on the PS2")
     int filter_pass = 1;           // 1 one GPU pass, 0 the game's own draws
     bool keys_on_screen = false;   // the keys at the left of the screen while playing

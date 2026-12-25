@@ -2237,7 +2237,9 @@ fn wet_mask(x: u32, y: u32, k: u32, z0: f32) -> f32 {
         let w1 = prm(10u + 4u * n);
         let a = vec2<f32>(f32(w0 & 0xFFFFu), f32(w0 >> 16u)) * 0.25 - vec2<f32>(4096.0);
         let b = vec2<f32>(f32(w1 & 0xFFFFu), f32(w1 >> 16u)) * 0.25 - vec2<f32>(4096.0);
-        let r = f32(prm(11u + 4u * n)) * 0.25;
+        let rw = prm(11u + 4u * n);
+        let r = f32(rw & 0xFFFFu) * 0.25;
+        let share = select(f32(rw >> 24u) / 255.0, 1.0, (rw >> 24u) == 0u);   // v0.10.35: this capsule's share (its thing's wetness)
         let zr = prm(12u + 4u * n);
         let znear = f32(zr & 0xFFFFu) * 256.0;   // the depth grows nearer: the nearest is the biggest
         let zfar = f32(zr >> 16u) * 256.0;
@@ -2247,7 +2249,7 @@ fn wet_mask(x: u32, y: u32, k: u32, z0: f32) -> f32 {
         let ab = b - a;
         let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-4), 0.0, 1.0);
         let d = length(p - (a + ab * t));
-        best = max(best, 1.0 - smoothstep(r * 0.75, r, d));
+        best = max(best, (1.0 - smoothstep(r * 0.75, r, d)) * share);
     }
     return best * amount;
 }

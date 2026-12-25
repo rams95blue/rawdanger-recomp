@@ -136,7 +136,8 @@ void set_ambient_occlusion(int level);
 int ambient_occlusion();
 // rawdanger-recomp: the wet look: how wet the hero is (0 to 1) and the hero's limbs as capsules in GS window coordinates, 7 floats
 // each (x0, y0, x1, y1, radius, nearest depth, farthest depth); darkened in the AO pass (the GPU only)
-void set_wet_look(float amount, const float *capsules, int count);
+void set_wet_look(float amount, const float *capsules, int count);   // v0.10.35: 8 floats a capsule (the 8th: its share of `amount`, 0 ... 1)
+void set_wet_look_others(float amount, const float *capsules, int count);   // v0.10.35: the other heroes' (the partner), the same way
 // rawdanger-recomp (v0.9.6, Settings > Debug): what the 3D picture shows: 0 itself, 1 the AO alone (white: none, dark: shaded),
 // 2 the depth (near white, far dark, the sky black), 3 the wet look's capsules on the picture (the GPU only)
 void set_debug_view(int view);

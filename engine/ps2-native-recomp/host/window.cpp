@@ -6,6 +6,7 @@
 #include "achievements.hpp"
 #include "perf_log.hpp"
 #include "lens_rain.hpp"
+#include "space_sound.hpp"
 
 #include "ps2/system.hpp"
 #include "ps2/disc.hpp"
@@ -84,6 +85,7 @@
 #include <ctime>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1258,10 +1260,23 @@ void build(Page &p, std::uint32_t rec, std::uint64_t hash) {
                         nspr = ps2::ld32(rec + 0x4C), marks = ps2::ld32(rec + 0x50), nmark = ps2::ld32(rec + 0x54);
     if (!ram(texs) || !ram(sprites) || !ram(marks) || ntex > 64 || nspr > 256 || nmark > 256) return;
     std::vector<char> shown(nspr, 0);
+    static const bool log = std::getenv("PS2_LIVEMAP_LOG") != nullptr;
+    if (log) std::fprintf(stderr, "[live map] build rec %08X: %u textures, %u sprites, %u marks\n", rec, ntex, nspr, nmark);
     for (std::uint32_t m = 0; m < nmark; ++m) {
         const std::uint32_t a = marks + 0x24 * m, s = ps2::ld32(a + 4);
+        if (log) {
+            std::fprintf(stderr, "[live map]   mark %u:", m);
+            for (int k = 0; k < 9; ++k) std::fprintf(stderr, " %08X", ps2::ld32(a + 4 * k));
+            std::fprintf(stderr, " flag %d\n", flag(static_cast<std::int32_t>(ps2::ld32(a + 8))) ? 1 : 0);
+        }
         if (s < nspr && flag(static_cast<std::int32_t>(ps2::ld32(a + 8)))) shown[s] = 1;
     }
+    if (log)
+        for (std::uint32_t k = 0; k < nspr; ++k) {
+            std::fprintf(stderr, "[live map]   sprite %u:", k);
+            for (int j = 0; j < 11; ++j) std::fprintf(stderr, " %08X", ps2::ld32(sprites + 0x2C * k + 4 * j));
+            std::fprintf(stderr, "\n");
+        }
     for (std::uint32_t k = 0; k < nspr; ++k) {
         if (!shown[k]) continue;
         const std::uint32_t a = sprites + 0x2C * k, id = ps2::ld32(a);
@@ -1274,6 +1289,11 @@ void build(Page &p, std::uint32_t rec, std::uint64_t hash) {
             if (id - 0x40 >= ntex) continue;
             const int number = ps2::ld8(e) | (ps2::ld8(e + 1) << 8);
             const auto it = p.tex.find(number);
+            if (log) {
+                std::fprintf(stderr, "[live map]   sprite %u wants texture %d (entry %08X %08X %08X %08X); the archive has:", k, number, ps2::ld32(e), ps2::ld32(e + 4), ps2::ld32(e + 8), ps2::ld32(e + 12));
+                for (const auto &t : p.tex) std::fprintf(stderr, " %d (%dx%d)", t.first, t.second.w, t.second.h);
+                std::fprintf(stderr, "\n");
+            }
             if (it == p.tex.end()) continue;
             const auto h16 = [](std::uint32_t q) { return static_cast<int>(ps2::ld8(q) | (ps2::ld8(q + 1) << 8)); };
             put_sprite(p.px, it->second, h16(e + 6), h16(e + 8), h16(e + 12), h16(e + 14), x, y, sx, sy, deg, tint);
@@ -1364,11 +1384,56 @@ bool frame() {
     const bool on = g_keys.live_map > 0 && scene == 21;
     float x = 0, y = 0, fx = 0, fy = 0;
     std::uint32_t entry = ps2::ld32(0x67C294u), rec = ps2::ld32(0x67C298u);
+    if (static const bool log = std::getenv("PS2_LIVEMAP_LOG") != nullptr; log) {
+        static std::uint32_t last_entry = 0, last_scene = 0;
+        if (entry != last_entry || scene != last_scene)
+            std::fprintf(stderr, "[live map] frame %llu scene %u: the game's page %s, entry %08X %08X %08X %08X %08X %08X %08X %08X\n", static_cast<unsigned long long>(ps2::frame_count()), scene, entry_file(entry).c_str(),
+                         ps2::ld32(entry), ps2::ld32(entry + 4), ps2::ld32(entry + 8), ps2::ld32(entry + 12), ps2::ld32(entry + 16), ps2::ld32(entry + 20), ps2::ld32(entry + 24), ps2::ld32(entry + 28));
+        last_entry = entry, last_scene = scene;
+    }
     std::string file = on ? entry_file(entry) : std::string();
     if (!on || file.empty() || !ram(rec) || !hero_on_page(rec, x, y, fx, fy)) {
         const bool was = g_showing;
         g_showing = false, g_fade = 0, g_fade_shown = -1;
         return was;
+    }
+    // v0.10.35: the game's current page (0x67C294) can be another floor's or the area's after a jump (map select, a scripted move):
+    // a recording on Del Ray Platform kept the station area's page, the hero far below its drawing, the live map an empty sheet.
+    // When he is off the page, a page of the same group that has him on it is taken.
+    if (x < -8.0f || x > 648.0f || y < -8.0f || y > 456.0f) {
+        const std::uint32_t group = ps2::ld32(entry + 0x18);
+        std::uint32_t best = 0;
+        int best_score = -1;
+        float bx = 0, by = 0, bfx = 0, bfy = 0;
+        for (int k = -32; k <= 32; ++k) {
+            const std::uint32_t e = entry + static_cast<std::uint32_t>(k * 0x20);
+            if (k == 0 || !ram(e) || !ram(ps2::ld32(e)) || ps2::ld32(e + 0x18) != group || entry_file(e).empty()) continue;
+            float ex = 0, ey = 0, efx = 0, efy = 0;
+            const bool on_it = hero_on_page(ps2::ld32(e), ex, ey, efx, efy);
+            if (static const bool log = std::getenv("PS2_LIVEMAP_LOG") != nullptr; log) {
+                static std::set<std::uint32_t> seen;
+                if (seen.insert(e).second) {
+                    const std::uint32_t r = ps2::ld32(e);
+                    const std::uint32_t idx = ps2::ld32(0x48F3E4u), hero = idx < 235 ? ps2::ld32(0x5EAC80u + 4 * idx) : 0;
+                    std::fprintf(stderr, "[live map]   page %s (%s): hero at %.0f, %.0f; rec", entry_file(e).c_str(), page_title(e).c_str(), ex, ey);
+                    for (int q = 0; q < 16; ++q) std::fprintf(stderr, " %g", f32(r + 4 * q));
+                    std::fprintf(stderr, "; entry");
+                    for (int q = 0; q < 8; ++q) std::fprintf(stderr, " %08X", ps2::ld32(e + 4 * q));
+                    std::fprintf(stderr, "; hero y %g; flag(+0x14) %d\n", ram(hero) ? f32(hero + 0x44) : 0.0f, flag(static_cast<std::int32_t>(ps2::ld32(e + 0x14))) ? 1 : 0);
+                }
+            }
+            if (!on_it || ex < 0 || ex > 640 || ey < 0 || ey > 448) continue;
+            // the best: a floor of the game's page (its name with _1F, _2F...) whose flag (+0x14, set for the floors he has been on;
+            // the recording's Del Ray Platform had it, the station's other floor not), then any floor of it, then any flagged page
+            const std::string stem = file.substr(0, file.rfind('.')), name = entry_file(e);
+            const int score = (name.rfind(stem + "_", 0) == 0 ? 2 : 0) + (flag(static_cast<std::int32_t>(ps2::ld32(e + 0x14))) ? 1 : 0);
+            if (!best || score > best_score) best = e, best_score = score, bx = ex, by = ey, bfx = efx, bfy = efy;
+        }
+        if (best) {
+            static std::string told;
+            if (entry_file(best) != told) told = entry_file(best), std::fprintf(stderr, "[live map] he is off the game's page %s: %s has him\n", file.c_str(), told.c_str());
+            entry = best, rec = ps2::ld32(best), file = entry_file(best), x = bx, y = by, fx = bfx, fy = bfy;
+        }
     }
     Page *pp = &page(file);
     std::uint64_t hash = marks_hash(rec);
@@ -1388,6 +1453,9 @@ bool frame() {
         }
     }
     Page &p = *pp;
+    static int log_count = 0;
+    if (static const bool log = std::getenv("PS2_LIVEMAP_LOG") != nullptr; log && ++log_count % 120 == 1)
+        std::fprintf(stderr, "[live map] %s: hero on the page at %.1f, %.1f (%u drawn)\n", file.c_str(), x, y, p.drawn);
     // the drawing turns so that where the hero faces is up (keys.ini live_map_turn), following him smoothly
     const float face = std::atan2(fx, -fy);
     const float target = g_keys.live_map_turn ? face : 0.0f;
@@ -2044,8 +2112,8 @@ void load_keys() {
         // rawdanger-recomp: the menu's look: keys.ini, else the game's own Options screen (v0.8.0; needs the game's font), else the
         // launcher's skin (PS2_MENU_SKIN=japanese) or the game's language
         int skin = g_keys.menu_skin;
-        if (skin == 2 && !quickmenu::game_font_loaded()) skin = -1;
-        if (skin < 0 && quickmenu::game_font_loaded()) skin = 2;
+        if (skin >= 2 && !quickmenu::game_font_loaded()) skin = -1;
+        if (skin < 0 && quickmenu::game_font_loaded()) skin = 3;   // v0.10.35: the pause box's look (was the Options screen's)
         if (skin < 0) {
             const char *want = std::getenv("PS2_MENU_SKIN");
             const char *lang = std::getenv("PS2_LANGUAGE");
@@ -2055,6 +2123,7 @@ void load_keys() {
         g_skin_chosen = skin;
         ps2::set_reverb(g_keys.reverb != 0);
         ps2::set_sound_quality(g_keys.sound_quality);   // v0.10.29
+        space_sound::set_mode(g_keys.sound_space);        // v0.10.35
         if (g_keys.smaa >= 1 && g_keys.smaa <= 5) ps2::set_smaa_quality(g_keys.smaa == 5 ? 8u : static_cast<unsigned>(g_keys.smaa));
         send_key_prompts();
     }
@@ -2987,6 +3056,7 @@ void menu_paint(bool show_again) {
         v.fog = g_keys.fog;
         v.wet_sheen = g_keys.wet_sheen ? 1 : 0;
         v.sound_quality = g_keys.sound_quality ? 1 : 0;
+        v.sound_space = g_keys.sound_space;
         if (g_menu.on_keys_page()) {
             for (int a = 0; a < keymap::kChangeableCount; ++a) {
                 std::string keys = keymap::keys_text(g_keys, a);
@@ -4243,6 +4313,8 @@ void native_option_rows() {
              rewrite_keys_file([](const std::string &t) { return keymap::with_sound_quality(t, g_keys.sound_quality); }, "sound quality");
              set_notice(g_keys.sound_quality ? "Sound quality: high (cubic interpolation)" : "Sound quality: original (linear interpolation)");
          });
+    spin("3D sound", "Wide: wider for speakers; Headphones: the sound out of the head, with the room's echoes",   // v0.10.35
+         [] { return std::string(g_keys.sound_space == 2 ? "HEADPHONES" : g_keys.sound_space == 1 ? "WIDE" : "OFF"); }, command(Command::sound_space));
     if (ps2::subtitles_available() && subtitles_jp::loaded()) {
         const auto get = [] { return g_keys.subtitles_jp ? 1 : 0; };
         pick("Subtitles", "The voiced lines' text", {"ENGLISH", "JAPANESE"}, get, toggle_to(Command::subtitles, get));
@@ -4683,12 +4755,12 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(g_keys.reverb ? "Reverb: on (rooms and tunnels echo)" : "Reverb: off (dry sound)");
         break;
     case Command::menu_skin:
-        // hazard -> Japanese -> the game's Options look (when the game's font is there) -> hazard
-        g_keys.menu_skin = (quickmenu::skin() + 1) % (quickmenu::game_font_loaded() ? 3 : 2);
+        // hazard -> Japanese -> the game's Options look -> the game's pause box (both when the game's font is there) -> hazard
+        g_keys.menu_skin = (quickmenu::skin() + 1) % (quickmenu::game_font_loaded() ? 4 : 2);
         quickmenu::set_skin(g_keys.menu_skin);
         g_skin_chosen = g_keys.menu_skin;
         rewrite_keys_file([](const std::string &t) { return keymap::with_menu_skin(t, g_keys.menu_skin); }, "menu look");
-        set_notice(g_keys.menu_skin == 2 ? "Menu look: Raw Danger's Options screen" : g_keys.menu_skin ? "Menu look: Japanese (blue on white)" : "Menu look: hazard (yellow on black)");
+        set_notice(g_keys.menu_skin == 3 ? "Menu look: Raw Danger's pause box" : g_keys.menu_skin == 2 ? "Menu look: Raw Danger's Options screen" : g_keys.menu_skin ? "Menu look: Japanese (blue on white)" : "Menu look: hazard (yellow on black)");
         break;
     case Command::integer_scale:
         g_keys.integer_scale = g_keys.integer_scale ? 0 : 1;
@@ -4730,6 +4802,13 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     case Command::wet_sheen:
         set_wet_sheen(!g_keys.wet_sheen);
+        break;
+    case Command::sound_space:   // v0.10.35
+        g_keys.sound_space = (g_keys.sound_space + (step < 0 ? 2 : 1)) % 3;
+        space_sound::set_mode(g_keys.sound_space);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_sound_space(t, g_keys.sound_space); }, "3D sound");
+        set_notice(g_keys.sound_space == 2 ? "3D sound: headphones (the sound out of the head, the room's echoes)"
+                   : g_keys.sound_space == 1 ? "3D sound: wide (for speakers)" : "3D sound: off (as the game mixes it)");
         break;
     case Command::sound_quality:
         g_keys.sound_quality = !g_keys.sound_quality;
@@ -6212,6 +6291,20 @@ void show_speed() {
         if (!loads.empty())
             std::fprintf(stderr, "[threads] frame %llu: %.1f fps, %s; %s\n", static_cast<unsigned long long>(ps2::frame_count()), static_cast<double>(frames) / seconds, loads.c_str(),
                          emulation_waits_text(frames).c_str());
+    } else if (static_cast<double>(frames) / seconds < 54.0 && frames >= 10 && !g_menu.is_open() && !no_limit() && ps2::frame_count() > 600) {
+        // v0.10.35: a slow second while playing is written down (at most one line in 5 s, 200 in all): what each thread did, what the
+        // game waited for, how busy the graphics card was and how long the drawing thread waited for it. Until now these lines came
+        // only while F9 recorded, and a recording slows the game itself, so the reports had nothing about a slow game without one.
+        static std::uint64_t told_at = 0;
+        static int told = 0;
+        const std::uint64_t f = ps2::frame_count();
+        if (told < 200 && f > told_at + 300) {
+            told_at = f, ++told;
+            const std::string loads = ps2::os::thread_loads();
+            std::fprintf(stderr, "[slow] frame %llu: %.1f fps at %dx, graphics card busy %.0f%%, the drawing thread waited for it %.0f%%, CPU %.0f%%; %s; %s\n",
+                         static_cast<unsigned long long>(f), static_cast<double>(frames) / seconds, g_scale_now, (gpu - gpu_start) / (seconds * 10.0),
+                         (ps2::card_wait::total_seconds() - card_start) / seconds * 100.0, (cpu - cpu_start) / seconds * 100.0, loads.c_str(), emulation_waits_text(frames).c_str());
+        }
     }
     const double card = ps2::card_wait::total_seconds();
     watch_slow(seconds, static_cast<double>(frames), card - card_start);
@@ -6452,6 +6545,7 @@ void audio_callback(void *, Uint8 *stream, int length) {
     ps2::crash::test_poll(ps2::crash::Thread::Sound);
     g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), finish_block);
     text_voice::mix(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4);   // v0.10.27: unvoiced lines' dub
+    space_sound::process(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4);   // v0.10.35: 3D sound
     // rawdanger-recomp: the master volume (keys.ini, the menu's Graphics and sound page); a curve, so each step sounds alike
     const int volume = g_master_volume.load(std::memory_order_relaxed);
     if (volume < 100) {

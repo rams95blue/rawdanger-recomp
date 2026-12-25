@@ -20,6 +20,7 @@
 // changing for 3 s with some not soaked, is "under a roof". Until the game has said, no drops (they start a moment after the
 // hero walks out). The log says each change ([lens] under the rain / under a roof).
 #include "lens_rain.hpp"
+#include "space_sound.hpp"
 
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
@@ -140,6 +141,7 @@ void track_exposure(float seconds) {
         else if (!all_soaked && (g_wet_quiet += span) >= 3.0f) g_exposed = 0;
         std::copy(now, now + n, g_wet_prev);
     }
+    if (g_exposed != before) space_sound::set_exposure(g_exposed);   // v0.10.35: the headphones' room follows it
     if (g_exposed != before && (g_exposed == 0 || g_exposed == 1))
         std::fprintf(stderr, "[lens] %s\n", g_exposed ? "under the rain (the clothes get wetter)" : "under a roof (the clothes do not get wetter)");
 }

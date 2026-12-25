@@ -177,6 +177,37 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.35: the December 24 evening recordings
+
+- **Performance**: the F9 recordings no longer wait for the graphics card each picture, a slow second is written to the log without a
+  recording (`[slow] ...`), and the tile helper is on by default on Windows PCs with 8 threads and 16 GB (docs/GRAPHICS.md,
+  "Performance (v0.10.35)").
+- **The live map's empty page** ("no map texture"): after a jump (map select) the game's current page stayed the station area's,
+  with the hero far below its drawing. When the hero is off the game's page, the live map takes the page of the same group that
+  has him on it: a floor of the game's page first (`ATL_01_09_00_2F` for `ATL_01_09_00`), one whose visited flag (+0x14) is set
+  before one whose is not (Del Ray Platform, not the station's other floor). `PS2_LIVEMAP_LOG=1`: the pages, their records, the
+  hero's place on each and the marks (`[live map] ...`).
+- **The wet look follows each piece of clothing**: the first worn thing is the upper body's, the second the legs'. On the recording
+  the player and the partner both wore a soaked top over dry trousers; the whole body was darkened by the soaked one. Each capsule
+  now carries its own share (the radius word's top byte, gs.wgsl `wet_mask`). **The partner gets wet too**: the other heroes' sets
+  in the thing pool (owner = their character number, the heroes' 48 bones) have their own capsules, drawn by a second pass without the
+  AO. A state loaded or a new place takes the wetness at once (it eased in from dry for many seconds). `PS2_WET_LOG=1`: `[wet]` lines
+  with the top's and the legs' wetness.
+- **The quick menu in the pause box's look** (keys.ini `menu_skin = pause`, the default with the game's font; Settings > Display >
+  Menu look cycles hazard, Japanese, Options screen, pause box): the dark see-through box, a light frame, the title in cyan, grey lines
+  and the chosen one white with the box's red arrow, in the game's own font. It is still drawn by the PC side over the game (a menu
+  inside the game's own menu code would need the pause box's code to draw more pages; the game's Options screen, with its PC rows,
+  is the native one).
+- **The reverb works**: measured on the same state without a window, the sound chip's reverb runs on both cores (`[spu2] the reverb
+  runs on core 0`, once at the start) and adds about a quarter of the signal's level; with `PS2_SPU2_REVERB=0` it is gone.
+- **3D sound** (Settings > Sound, keys.ini `sound_space = off | wide | headphones`, host/space_sound.cpp): *wide* makes the
+  difference between the sides a third louder for speakers; *headphones* lets each ear hear the other side late and dulled as round
+  a head (a crossfeed: 0.27 ms, 700 Hz) and adds six early reflections per ear, different for each, stronger under a roof than out in
+  the rain (the lens rain's guess). Off by default (the game's mix as it was).
+- **The launcher's build sounds**: a failed build plays a low tone and builds with lines like errors a two-tone call, both from the
+  game's menu sounds (`SE\SYSTEM.BD`, art/build_failed.wav and art/build_warnings.wav); CMake's `unused-cli` note is no longer
+  counted as a warning (every build had it).
+
 ## v0.10.34: from the second December 24 recordings
 
 - **Fixed cameras did not come back** when switched ON again (F1 > Camera): the engine now remembers that it took the place's fixed

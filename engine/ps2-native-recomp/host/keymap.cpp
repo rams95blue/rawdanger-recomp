@@ -227,6 +227,7 @@ std::string short_input_name(int input) {
     }
     return out;
 }
+std::string with_sound_space(const std::string &file_text, int mode) { return with_line(file_text, "soundspace", std::string("sound_space = ") + (mode == 2 ? "headphones" : mode == 1 ? "wide" : "off")); }
 std::string with_sound_quality(const std::string &file_text, int high) { return with_line(file_text, "soundquality", std::string("sound_quality = ") + (high ? "high" : "original")); }
 std::string with_reverb(const std::string &file_text, int on) { return with_line(file_text, "reverb", std::string("reverb = ") + (on ? "on" : "off")); }
 // rawdanger-recomp v0.10.28: a keys.ini written before Roll lost its keys still says "roll = Left Ctrl, Mouse X1": that exact line
@@ -374,7 +375,7 @@ std::string with_extra_voices(const std::string &file_text, int on) {
 std::string with_window_size(const std::string &file_text, int w, int h) {
     return with_line(file_text, "windowsize", "window_size = " + std::to_string(w) + "x" + std::to_string(h));
 }
-std::string with_menu_skin(const std::string &file_text, int skin) { return with_line(file_text, "menuskin", std::string("menu_skin = ") + (skin == 2 ? "game" : skin == 1 ? "japanese" : "hazard")); }
+std::string with_menu_skin(const std::string &file_text, int skin) { return with_line(file_text, "menuskin", std::string("menu_skin = ") + (skin == 3 ? "pause" : skin == 2 ? "game" : skin == 1 ? "japanese" : "hazard")); }
 std::string with_integer_scale(const std::string &file_text, int on) { return with_line(file_text, "integerscale", "integer_scale = " + std::to_string(on ? 1 : 0)); }
 std::string with_lens_rain(const std::string &file_text, int level) { return with_line(file_text, "rainonlens", std::string("rain_on_lens = ") + (level ? "on" : "off")); }
 const int kFpsLimits[] = {60, 120, 144, 165, 240, 0};
@@ -1051,6 +1052,14 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("extra_voices is on or off, ignored");
             continue;
         }
+        if (name == "soundspace") {   // v0.10.35
+            const std::string v = squash(value);
+            if (v == "off" || v == "0") config.sound_space = 0;
+            else if (v == "wide" || v == "speakers" || v == "1") config.sound_space = 1;
+            else if (v == "headphones" || v == "3d" || v == "2") config.sound_space = 2;
+            else bad("sound_space is off, wide or headphones, ignored");
+            continue;
+        }
         if (name == "soundquality") {   // v0.10.29
             const std::string v = squash(value);
             if (v == "high" || v == "cubic" || v == "on") config.sound_quality = 1;
@@ -1076,7 +1085,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             if (v == "hazard" || v == "0") config.menu_skin = 0;
             else if (v == "japanese" || v == "jp" || v == "1") config.menu_skin = 1;
             else if (v == "game" || v == "options" || v == "2") config.menu_skin = 2;
-            else bad("menu_skin is hazard, japanese or game, ignored");
+            else if (v == "pause" || v == "3") config.menu_skin = 3;
+            else bad("menu_skin is hazard, japanese, game or pause, ignored");
             continue;
         }
         if (name == "lensrain") continue;   // rawdanger-recomp: the old off / light / heavy line (rain_on_lens took its place, on by default)

@@ -206,6 +206,53 @@ So the emulation thread has no large engine cost left to take away; the next ste
 (bit-exact to the PS2's rounding, checked against the recompiled ones) or the tile helper on Windows. That one is in Settings >
 Debug (`tile_thread`, from the next start) to be measured on a Windows PC before it is turned on by default there.
 
+## Performance (v0.10.35): the December 24 evening reports
+
+What the reports showed (an i7-12700, 64 GB, an RTX 3060 on Direct3D 12, 2x):
+
+- **The F9 recordings slowed the game themselves.** Every recording ran at 25 to 40 fps where the same places run at 60, and the log
+  said why: `waited a picture: window 17 to 30 ms`. Each recorded picture was read back from the graphics card at once
+  (`gs::display`), which has the game wait until the card has finished all its work: no overlap between the processor and the card
+  any more. The `[threads]` lines (what each thread did) were only written while recording, so every speed report described a
+  recording, not the game. Now the pictures are read back without waiting (a copy started one picture and read two or three later,
+  `gs::display_without_waiting`; `PS2_RECORD_WAIT=1` for the old way), and a picture is named by the refresh it was started at.
+- **A slow second without a recording is now written down**: `[slow] frame N: fps at Nx, graphics card busy %, the drawing thread
+  waited for it %, CPU %; each thread's share; what the game waited for` (at most one line in 5 s). A card near 100 % busy is the
+  resolution or the effects; a thread near 100 % is the processor; the window's wait without either is the presentation.
+- **The tile helper on Windows**: the compute painter's tile lists were built on the window's own thread on Windows (the helper
+  thread was off there, unmeasured: it costs a few hundred MB). It is now on by default on PCs with 8 or more logical processors and
+  16 GB or more (`[tiles] helper thread on by default here`), off elsewhere; keys.ini `tile_thread = off` or Settings > Debug turns
+  it off.
+- **Outside the recordings** the logs of the same day show 58 to 61 fps averages with 1 % lows of 44 to 48 fps (17:53, 13:33), and
+  18 to 30 fps lows in sessions with many recordings. The longest frames are the start (frame 460, loading) and the first seconds
+  of a newly translated window (live translation, 80 to 200 ms).
+- **What to try on a slow PC**, in order: the 1x or 2x resolution (Settings > Display), the ambient occlusion off or light, Vulkan
+  instead of Direct3D 12 (Settings > Display > Graphics API; wgpu's Vulkan path issues the many small compute runs of the
+  painter with less overhead on some drivers), and a look at the `[slow]` lines.
+
+## More advanced graphics: what is possible (v0.10.35)
+
+The renderer draws what the PS2's graphics chip is given: triangles and sprites already on the screen, with their depth, colour and
+texture. It has no scene: no world positions of the walls, no normals, no materials and no light sources beyond what the game's own
+code works out (the characters' lights are known, docs/MODELS.md "Lighting"; the camera's matrix and the characters' bones are read
+from the game's memory). So effects that work on the finished picture and its depth are possible; effects that need the world are
+not.
+
+| Effect | Possible? | What it would take |
+|---|---|---|
+| Better ambient occlusion (ground-truth AO, normals from the depth) | Yes | The current pass, with normals rebuilt from the depth's neighbours and a horizon search; more cost at high resolutions |
+| Bloom (bright lights glowing) | Yes | Two or three passes at a quarter of the size on the finished picture; the game's own glow filter has to be kept apart (it already glows some scenes) |
+| Depth of field in cutscenes | Yes | The depth, and the focus taken from the speaking character's head bone; blur only while a scene's bars are up |
+| Contact shadows under the characters | Yes, limited | The depth and the characters' light direction (known); short screen-space rays near the feet; walls and props have no light to cast from |
+| Motion blur | Yes | Frame generation already computes how each pixel moves (camera and the hero's limbs) |
+| Colour grading (looks, LUTs) | Yes | One table lookup in the presentation pass (Settings > Picture "Look" already has a few) |
+| Reflections on wet floors (screen space) | Hard | Floors' normals guessed from the depth, the wet floors marked by hand; would show the screen's edge and the HUD's absence |
+| Light shafts, volumetric fog | Hard | No light sources in the picture; would need the game's map lights read from memory first |
+| Ray tracing, relighting, real shadows for the world | No | The world's geometry never reaches the renderer as a world: only screen-space triangles of each frame |
+| Higher-detail textures | Yes, done | Texture packs (docs/TEXTURE_PACKS.md) |
+
+The first five are the candidates for the next versions, each a switch in Settings > Picture and a line in docs/DEBUG.md.
+
 ## Distance fog (v0.10.29)
 
 The GS fogs a pixel by the amount its vertices carry (F, 0: all the fog colour, 255: none) towards one colour (FOGCOL, written once a

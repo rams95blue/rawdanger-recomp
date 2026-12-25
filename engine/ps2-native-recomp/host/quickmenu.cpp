@@ -123,8 +123,8 @@ constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "F11", "", "", "", "
 // v0.10.33: grouped by use: the picture's look, the sound, the camera (both views and the mouse), then the controls (keys, driving)
 constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::fog, Command::wet_look, Command::wet_sheen, Command::anim_layers, Command::black_bars, Command::lens_rain, Command::back};
 constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
-constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::subtitles, Command::ai_voices, Command::back};
-constexpr const char *kSoundKeys[] = {"", "", "", "", "", "Esc"};
+constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::sound_space, Command::subtitles, Command::ai_voices, Command::back};
+constexpr const char *kSoundKeys[] = {"", "", "", "", "", "", "Esc"};
 constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::back};
 constexpr const char *kCameraKeys[] = {"", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kControls[] = {Command::change_keys, Command::keys_on_screen, Command::drive_steer, Command::drive_back, Command::key_prompts, Command::back};
@@ -237,12 +237,16 @@ void game_text(Picture &p, int x, int y, int s, const std::string &line, std::ui
     }
 }
 
-int shown_text_width(int s, const std::string &line) { return (g_skin == 2 && g_font.ok) ? game_text_width(s, line) : static_cast<int>(line.size()) * 6 * s; }
+int shown_text_width(int s, const std::string &line) { return (g_skin >= 2 && g_font.ok) ? game_text_width(s, line) : static_cast<int>(line.size()) * 6 * s; }
 
 struct Canvas {
     Picture &p;
     // hazard tape: diagonal yellow and black bands, `band` pixels wide
     void tape(int x, int y, int w, int h, int band) {
+        if (g_skin == 3) {   // v0.10.35: the pause box has no strip over its top
+            fill(x, y, w, h, kPanel);
+            return;
+        }
         if (g_skin == 2) {
             // the game's header strip: dark to steel blue from left to right, with a faint grid
             for (int j = std::max(0, y); j < std::min(p.height, y + h); ++j)
@@ -259,6 +263,19 @@ struct Canvas {
             for (int i = std::max(0, x); i < std::min(p.width, x + w); ++i)
                 p.rgba[static_cast<std::size_t>(j) * p.width + i] = ((i + j) / std::max(1, band)) % 2 ? kTape2 : kTape1;
     }
+    // the chosen line: a bar in its colour, or in the pause box's look (skin 3) the box's red arrow before the line, no bar
+    void bar(int x, int y, int w, int h, std::uint32_t color) {
+        if (g_skin != 3) {
+            fill(x, y, w, h, color);
+            return;
+        }
+        const int ah = std::max(5, h * 5 / 12), aw = std::max(3, ah * 3 / 4), ax = x + std::max(1, h / 24), ay = y + (h - ah) / 2;
+        for (int j = 0; j < ah; ++j) {
+            const float t = 1.0f - std::fabs((j + 0.5f) - ah * 0.5f) / (ah * 0.5f);   // 0 at the top and bottom, 1 in the middle
+            const int len = std::max(1, static_cast<int>(aw * t + 0.5f));
+            fill(ax, ay + j, len, 1, kAlarm);
+        }
+    }
     void fill(int x, int y, int w, int h, std::uint32_t color) {
         const int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(p.width, x + w), y1 = std::min(p.height, y + h);
         if (x1 <= x0) return;   // wholly off the picture at the side (std::fill with its end before its start wrote past it)
@@ -274,7 +291,7 @@ struct Canvas {
     // rawdanger-recomp: a key cap (a box with a lighter top edge and the key's name), `s` font pixels; returns its width
     int keycap(int x, int y, int s, const std::string &name, std::uint32_t face, std::uint32_t edge, std::uint32_t ink) {
         // as wide as its name in the letters in use (the game's own font is narrower or wider than the menu's)
-        const int text_w = (g_skin == 2 && g_font.ok) ? game_text_width(s, name) : static_cast<int>(name.size()) * 6 * s;
+        const int text_w = (g_skin >= 2 && g_font.ok) ? game_text_width(s, name) : static_cast<int>(name.size()) * 6 * s;
         const int w = text_w + 5 * s, h = 11 * s, t = std::max(1, s / 2);
         fill(x, y, w, h, face);
         box(x, y, w, h, t, edge);
@@ -304,7 +321,7 @@ struct Canvas {
             }
     }
     void text(int x, int y, int s, const std::string &line, std::uint32_t color) {
-        if (g_skin == 2 && g_font.ok) {
+        if (g_skin >= 2 && g_font.ok) {
             game_text(p, x, y, s, line, color);
             return;
         }
@@ -352,8 +369,15 @@ bool load_game_font(const std::string &path) {
 bool game_font_loaded() { return g_font.ok; }
 
 void set_skin(int skin) {
-    g_skin = skin == 1 || skin == 2 ? skin : 0;
-    if (g_skin == 2) {
+    g_skin = skin >= 1 && skin <= 3 ? skin : 0;
+    if (g_skin == 3) {
+        // v0.10.35: the game's pause box: a dark see-through box with a light frame, the title in cyan, the lines grey and the chosen
+        // one white with a red arrow before it (Canvas::bar), in the game's font
+        kPanel = rgba(30, 30, 30, 220);    kFrame = rgba(214, 214, 214, 255); kTitle = rgba(36, 214, 224, 255);
+        kText = rgba(158, 158, 158, 255);  kBar = rgba(30, 30, 30, 220);      kBarText = rgba(252, 252, 252, 255);
+        kDim = rgba(104, 104, 104, 255);   kBarDim = rgba(210, 210, 210, 255); kTape1 = rgba(30, 30, 30, 220);
+        kTape2 = rgba(30, 30, 30, 220);    kAlarm = rgba(206, 32, 28, 255);
+    } else if (g_skin == 2) {
         // Raw Danger's Options screen: navy, thin pale-blue lines, white words, a steel-blue bar on the chosen line
         kPanel = rgba(10, 22, 44, 240);    kFrame = rgba(150, 178, 214, 255); kTitle = rgba(236, 242, 252, 255);
         kText = rgba(214, 226, 244, 255);  kBar = rgba(52, 104, 162, 245);   kBarText = rgba(255, 255, 255, 255);
@@ -410,6 +434,7 @@ const char *entry_hint(Command c) {
     case Command::lens_rain: return "Rain drops on the camera when it rains";
     case Command::reverb: return "The echo of rooms and tunnels";
     case Command::sound_quality: return "High: voices read on a curve (clearer); original: the PS2's straight line";
+    case Command::sound_space: return "Wide: wider for speakers; headphones: out of the head, with the room's echoes";
     case Command::subtitles: return "The voiced lines' text (the Japanese ones come with the Enhanced Edition)";
     case Command::ai_voices: return "Lines the game leaves silent (the launcher gets them with the Enhanced Edition)";
     case Command::field_of_view: return "How wide the follow camera sees, in degrees across";
@@ -515,6 +540,7 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
         if (v.wet_sheen < 0) return "Wet sheen: not in this game";
         return std::string("Wet sheen:  < ") + (v.wet_sheen ? "on" : "off") + " >";
     case Command::sound_quality: return std::string("Sound quality:  < ") + (v.sound_quality ? "high" : "original") + " >";
+    case Command::sound_space: return std::string("3D sound:  < ") + (v.sound_space == 2 ? "headphones" : v.sound_space == 1 ? "wide (speakers)" : "off") + " >";
     case Command::back: return "Back";
     case Command::achievements: return "Achievements";
     case Command::look: return "Upscale filter:  < " + (v.filter.empty() ? v.look : v.filter) + " >";
@@ -523,7 +549,7 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
         return std::string("Anti-aliasing:  < ") + kAa[std::clamp(v.antialias, 0, 7)] + " >";
     }
     case Command::integer_scale: return std::string("Whole-number scaling:  < ") + (v.integer_scale ? "on" : "off") + " >";
-    case Command::menu_skin: return std::string("Menu look:  < ") + (v.menu_skin == 2 ? "the game's Options screen" : v.menu_skin == 1 ? "Japanese (blue on white)" : "hazard (yellow on black)") + " >";
+    case Command::menu_skin: return std::string("Menu look:  < ") + (v.menu_skin == 3 ? "the game's pause box" : v.menu_skin == 2 ? "the game's Options screen" : v.menu_skin == 1 ? "Japanese (blue on white)" : "hazard (yellow on black)") + " >";
     case Command::lens_rain:
         return std::string("Rain on the lens:  < ") + (v.lens_rain ? "on" : "off") + " >" + (v.lens_rain && !v.lens_rain_known ? "  (also on menus)" : "");
     case Command::scale: {
@@ -578,7 +604,7 @@ void tabs_row(Canvas &c, int x, int y, int s, int current, int *xs) {
         const std::string name = kTabNames[i];
         const int w = (static_cast<int>(name.size()) + 2) * 6 * s;
         xs[i] = x;
-        if (i == current) c.fill(x, y, w, 12 * s, kBar);
+        if (i == current) c.bar(x, y, w, 12 * s, kBar);
         else {
             c.fill(x, y + 11 * s, w, std::max(1, s / 2), kFrame);
         }
@@ -752,7 +778,7 @@ Command Menu::side() const {
                    c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::antialias || c == Command::menu_skin ||
                    c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
                    c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
-                   c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::sound_quality
+                   c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::sound_quality || c == Command::sound_space
                ? c : Command::none;
 }
 
@@ -832,7 +858,7 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
     rows_y_ = out.y + y;
     const auto line = [&](int index, const std::string &left, const std::string &right) {
         const bool lit = index == selected_;
-        if (lit) c.fill(pad * s, y, inner_w, bar_h * s, kBar);
+        if (lit) c.bar(pad * s, y, inner_w, bar_h * s, kBar);
         const std::uint32_t color = lit ? kBarText : kText;
         // rawdanger-recomp: the PlayStation symbol before the face buttons, in their colours
         int lx = text_x;
@@ -964,7 +990,7 @@ void Menu::draw_recomp(int window_width, int window_height, const Values &values
                 arrow_mid_[slot] = rx + (shown_text_width(s, right.substr(0, lo)) + shown_text_width(s, right.substr(0, hi + 2))) / 2;
             }
         }
-        if (lit) c.fill(pad * s, y, inner_w, bar_h * s, kBar);
+        if (lit) c.bar(pad * s, y, inner_w, bar_h * s, kBar);
         const std::uint32_t color = lit ? kBarText : dim ? kDim : kText;
         int tx = text_x;
         if (ach && index < all) {
@@ -1112,7 +1138,7 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
         }
         const bool lit = i == selected_;
         const bool quit = commands[i] == Command::quit;
-        if (lit) c.fill(pad * s, y, out.width - 2 * pad * s, bar_h * s, quit ? kAlarm : kBar);
+        if (lit) c.bar(pad * s, y, out.width - 2 * pad * s, bar_h * s, quit ? kAlarm : kBar);
         const bool unusable = (commands[i] == Command::widescreen && values.widescreen < 0) || (commands[i] == Command::language && values.language_other.empty()) ||
                               (commands[i] == Command::game_blur && values.game_blur < 0) || (commands[i] == Command::key_prompts && values.key_prompts < 0) ||
                               (commands[i] == Command::mouse_look && values.mouse_look < 0) || (commands[i] == Command::camera_orbit && values.camera_orbit < 0) ||
@@ -1365,7 +1391,7 @@ void Menu::draw_debug_menu(int window_width, int window_height, int cursor, Pict
     y += 16 * s;
     for (int i = 0; i < 3; ++i) {
         const bool on = i == std::clamp(cursor, 0, 2);
-        if (on) c.fill(std::max(0, x - 4 * s), y - 3 * s, std::min(w + 8 * s, window_width - std::max(0, x - 4 * s)), 26 * s, kBar);
+        if (on) c.bar(std::max(0, x - 4 * s), y - 3 * s, std::min(w + 8 * s, window_width - std::max(0, x - 4 * s)), 26 * s, kBar);
         c.text(x, y, s * 3 / 2 > 0 ? s * 3 / 2 : 1, kLines[i], on ? kBarText : kText);
         c.text(x, y + 13 * s, s, kWhat[i], on ? kBarDim : kDim);
         y += 30 * s;

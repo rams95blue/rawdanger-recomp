@@ -1381,9 +1381,29 @@ void session_picture(const gs::DisplayRegs &regs) {
     std::vector<std::uint32_t> pixels;
     std::uint32_t w = 0, h = 0;
     g_ses.picture_no++;
-    const std::uint64_t no = g_frames - g_ses.first_frame;   // the refresh it came at
-    if (!gs::display(regs, pixels, w, h) || !w || !h) {
-        g_ses.dropped.fetch_add(1, std::memory_order_relaxed);
+    // v0.10.35: read back without waiting for the GPU (gs::display_without_waiting): the picture that arrives is the one started a
+    // call or two before, so it is named by the refresh it was started at. Reading each picture back at once had the game wait for
+    // the GPU to finish all its work every picture: a recording ran at 25 to 40 fps where the game ran at 60 (the December 24
+    // recordings, "window 23 ms" a picture). PS2_RECORD_WAIT=1: the old way.
+    static const bool wait = os::env("PS2_RECORD_WAIT") == "1";
+    static std::deque<std::uint64_t> started;
+    const std::uint64_t now_no = g_frames - g_ses.first_frame;   // the refresh it came at
+    bool got;
+    std::uint64_t no = now_no;
+    if (wait) got = gs::display(regs, pixels, w, h);
+    else {
+        got = gs::display_without_waiting(regs, pixels, w, h);
+        started.push_back(now_no);
+        if (got) {
+            // the copies arrive in order; at most 3 are on their way (gpu.cpp g_copies)
+            while (started.size() > 3) started.pop_front();
+            no = started.front();
+            started.pop_front();
+        }
+        if (started.size() > 8) started.pop_front();
+    }
+    if (!got || !w || !h) {
+        if (wait) g_ses.dropped.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     {

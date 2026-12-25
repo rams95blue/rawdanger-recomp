@@ -1560,7 +1560,7 @@ namespace RawDangerLauncher
         // v0.10.9: a build line that looks like a problem (scanned as it comes; the list goes to games\<game>\problems.log)
         static readonly Regex ErrorLine = new Regex(@"(\berror\b|\bfatal\b|^FAILED:|\bexception\b|\bcannot\b|\bcould not\b|\bnot found\b|\bdenied\b|\bfailed\b|\bunable to\b|\bmissing\b)", RegexOptions.IgnoreCase);
         static readonly Regex WarningLine = new Regex(@"(\bwarning\b|\bWARN\b|\bskipped\b|\bretry(ing)?\b|\btimed out\b)", RegexOptions.IgnoreCase);
-        static readonly Regex NotAProblem = new Regex(@"(\b0 errors?\b|\bno errors?\b|-W(no-)?error|-Wno-|error\.(c|cpp|h|hpp|o|obj)\b|errors?_|_errors?\b|\bif not found\b)", RegexOptions.IgnoreCase);
+        static readonly Regex NotAProblem = new Regex(@"(\b0 errors?\b|\bno errors?\b|-W(no-)?error|-Wno-|error\.(c|cpp|h|hpp|o|obj)\b|errors?_|_errors?\b|\bif not found\b|CMake Warning \(unused-cli\))", RegexOptions.IgnoreCase);   // v0.10.35: CMake's note that a setting is not used by this build (every build)
 
         static void Scan(BuildJob job, string line)
         {
@@ -1672,18 +1672,21 @@ namespace RawDangerLauncher
             if (job.Problem == null && job.Shortcut) ShortcutFor(job.Disc, false);
             finished.Add(job);
             current = null;
-            if (queue.Count == 0 && job.Problem == null) Ding();
+            if (job.Problem != null && !stopping) Ding("build_failed");
+            else if (queue.Count == 0 && job.Problem == null) Ding(finished.Exists(delegate(BuildJob b) { return b.Warnings > 0; }) ? "build_warnings" : "build_done");
             StartNext();
         }
 
         // v0.10.34: a chime when the last build of the queue ends well: one of the game's own menu sounds (SE\SYSTEM.BD, its 9th
         // sample, a two-note chime), built into the launcher (art\build_done.wav). launcher.ini BuildSound=0 keeps it quiet.
-        void Ding()
+        // v0.10.35: other sounds of the same bank when it did not: a build that failed (the 2nd sample, a low tone, art\build_failed.wav)
+        // and builds that ended with lines like warnings (the 11th, a two-tone call, art\build_warnings.wav).
+        void Ding(string name)
         {
             if (settings.BuildSound == "0") return;
             try
             {
-                Stream st = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("RawDangerLauncher.build_done.wav");
+                Stream st = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("RawDangerLauncher." + name + ".wav");
                 if (st == null) return;
                 System.Media.SoundPlayer player = new System.Media.SoundPlayer(st);
                 player.Play();   // plays from its own thread; the stream stays with the player

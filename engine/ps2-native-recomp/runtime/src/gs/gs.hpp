@@ -125,6 +125,9 @@ bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32
 bool display(const DisplayRegs &regs, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 // Frame for hosts that draw it themselves, with interlaced fields blended like present(); may lag a frame.
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
+// v0.10.35: the picture as display() gives it, without waiting for the GPU: a copy started now is read at a later call (a picture or
+// two late); false while none has arrived. The F9 recordings use it (display() waited for the GPU to finish everything, each picture).
+bool display_without_waiting(const DisplayRegs &regs, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool copy_frame(const DisplayRegs &regs, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width, std::uint32_t height);
 void resize_window(std::uint32_t width, std::uint32_t height);

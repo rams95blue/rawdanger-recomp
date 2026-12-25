@@ -84,6 +84,7 @@ struct Config {
     int menu_skin = -1;        // rawdanger-recomp: the F1 menu's look: 0 hazard (yellow on black), 1 Japanese (blue on white, the
                                // launcher's Japanese skin); -1 = from the game's language (PS2_LANGUAGE / PS2_MENU_SKIN)
     int reverb = 1;            // rawdanger-recomp: the sound chip's reverb (0 off)
+    int sound_space = 0;       // v0.10.35: keys.ini sound_space = off / wide (speakers) / headphones (host/space_sound.cpp)
     int sound_quality = 1;     // v0.10.29: keys.ini sound_quality = high (cubic: the voices read between their samples on a curve) / original (linear)
     int ai_voices = 1;         // rawdanger-recomp v0.10.28: Extra voices on (keys.ini extra_voices, ai_voices before v0.10.29; the launcher reads it at a build)
     int overscan = 0;          // rawdanger-recomp v0.10.29: upstream's overscan crop (keys.ini overscan: off, 3, 5, 7 or 10 per cent)
@@ -175,7 +176,8 @@ std::string with_master_volume(const std::string &file_text, int percent);
 std::string with_integer_scale(const std::string &file_text, int on);
 std::string with_menu_skin(const std::string &file_text, int skin);
 std::string with_reverb(const std::string &file_text, int on);
-std::string with_sound_quality(const std::string &file_text, int high);   // v0.10.29
+std::string with_sound_quality(const std::string &file_text, int high);
+std::string with_sound_space(const std::string &file_text, int mode);   // v0.10.35   // v0.10.29
 std::string with_extra_voices(const std::string &file_text, int on);
 std::string with_hud(const std::string &file_text, const Config &config);   // the hud and hud_after lines
 const char *hud_word(int mode);   // "always", "moving", "needed", "off"

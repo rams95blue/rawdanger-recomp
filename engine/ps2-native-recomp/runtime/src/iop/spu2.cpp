@@ -973,6 +973,8 @@ void tick() {
             }
         }
         if (route.reverb) {
+            static bool told[2] = {};
+            if (!told[c]) told[c] = true, std::fprintf(stderr, "[spu2] the reverb runs on core %d (F1 > Sound > Reverb)\n", c);
             Side echo[2];
             run_reverb(k, g_next_tick / (2 * kCyclesPerSample), wet, echo, g_reverb_history[c]);
             for (unsigned side = 0; side < 2; ++side) {

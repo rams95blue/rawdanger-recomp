@@ -1599,6 +1599,8 @@ std::uint64_t g_scene_xyoffset = 0;              // rawdanger-recomp (wet look):
 std::mutex g_wet_lock;
 float g_wet_amount = 0.0f;
 std::vector<float> g_wet_caps;
+float g_wet_others_amount = 0.0f;      // v0.10.35: the partner's (and any other hero's) capsules, their own pass
+std::vector<float> g_wet_others;
 int g_wet_age = 0;
 std::atomic<int> g_debug_view{[] { const char *v = std::getenv("PS2_DEBUG_VIEW"); return v ? std::atoi(v) : 0; }()};   // v0.10.32: PS2_DEBUG_VIEW=N starts with it (tests)   // v0.9.6 (Settings > Debug): 0 the picture, 1 the AO alone, 2 the depth, 3 the hero's capsules   // pictures since they came: the capsules of a hero no longer drawn (another scene, the title) are dropped
 std::atomic<int> g_ao{[] { const char *v = std::getenv("PS2_AO"); return v ? std::atoi(v) : 0; }()};   // 0 off, 1 light, 2 strong
@@ -1741,39 +1743,49 @@ void run_ao(std::uint32_t zbp, std::uint32_t zpsm) {
         gpu::interp_capture(zbp, zpsm, g_scene_bw, g_scene_bw * 64u, 448u, static_cast<float>(g_scene_xyoffset & 0xFFFFu) / 16.0f,
                             static_cast<float>((g_scene_xyoffset >> 32) & 0xFFFFu) / 16.0f, g_ao_draws, g_scene_bp, 0u);   // (32-bit: PSMCT32)
     }
-        float wet = 0.0f;
-        std::vector<float> caps;
+        float wet = 0.0f, others_wet = 0.0f;
+        std::vector<float> caps, others;
         {
             std::lock_guard<std::mutex> hold(g_wet_lock);
-            wet = g_wet_amount, caps = g_wet_caps;
-            if (++g_wet_age > 4) wet = 0.0f, caps.clear();
+            wet = g_wet_amount, caps = g_wet_caps, others_wet = g_wet_others_amount, others = g_wet_others;
+            if (++g_wet_age > 4) wet = others_wet = 0.0f, caps.clear(), others.clear();
         }
         const int ao = g_ao.load(std::memory_order_relaxed);
         const int view = g_debug_view.load(std::memory_order_relaxed);
-        if (view == 3 && caps.size() >= 7) wet = -1.0f;
+        if (view == 3 && caps.size() >= 8) wet = -1.0f;
         const bool show = wet < 0.0f;   // debug: the capsules drawn plainly
-        const bool wet_on = (wet > 0.01f || show) && caps.size() >= 7;
-        if (std::getenv("PS2_WET_LOG")) std::fprintf(stderr, "[wet] run_ao wet %.2f caps %zu ao %d bp %x bw %u gpu %d\n", wet, caps.size() / 7, g_ao.load(), g_scene_bp, g_scene_bw, gpu_on() ? 1 : 0);
+        const bool wet_on = (wet > 0.01f || show) && caps.size() >= 8;
+        static const bool wet_log = std::getenv("PS2_WET_LOG") != nullptr;
+        if (wet_log) std::fprintf(stderr, "[wet] run_ao wet %.2f caps %zu, others %.2f caps %zu, ao %d bp %x bw %u gpu %d\n", wet, caps.size() / 8, others_wet, others.size() / 8, g_ao.load(), g_scene_bp, g_scene_bw, gpu_on() ? 1 : 0);
         if ((ao > 0 || wet_on || view > 0) && gpu_on() && g_scene_bp && g_scene_bw >= 8 && g_scene_bw <= 16) {
             // the AO view shows the strong AO even with AO off
             std::uint32_t p[64] = {g_scene_bp, g_scene_bw, g_scene_bw * 64u, 448u, zbp, zpsm, ao >= 2 || view == 1 ? 245u : ao > 0 ? 170u : 0u, 80u};   // v0.8.7: radius 80 (38 hardly showed)
             p[63] = static_cast<std::uint32_t>(view == 3 ? 0 : view);
-            if (wet_on) {
-                // the capsules in the picture's pixels, a quarter pixel a step, +4096 pixels so a part off the left or the top fits
-                const float ofx = static_cast<float>(g_scene_xyoffset & 0xFFFFu) / 16.0f, ofy = static_cast<float>((g_scene_xyoffset >> 32) & 0xFFFFu) / 16.0f;
+            // the capsules in the picture's pixels, a quarter pixel a step, +4096 pixels so a part off the left or the top fits; each
+            // capsule's share of the amount in its radius word's top byte (v0.10.35; 0 there: all of it)
+            const float ofx = static_cast<float>(g_scene_xyoffset & 0xFFFFu) / 16.0f, ofy = static_cast<float>((g_scene_xyoffset >> 32) & 0xFFFFu) / 16.0f;
+            const auto pack = [&](std::uint32_t *q, const std::vector<float> &list, float amount, bool plain) {
                 const auto pos = [](float v) { return static_cast<std::uint32_t>(std::clamp((v + 4096.0f) * 4.0f, 0.0f, 65535.0f)); };
                 const auto depth = [](float v) { return static_cast<std::uint32_t>(std::clamp(v / 256.0f, 0.0f, 65535.0f)); };
                 std::uint32_t n = 0;
-                for (std::size_t i = 0; i + 7 <= caps.size() && n < kWetCaps; i += 7, ++n) {
-                    const float *c = caps.data() + i;
-                    p[9 + 4 * n] = pos(c[0] - ofx) | pos(c[1] - ofy) << 16;
-                    p[10 + 4 * n] = pos(c[2] - ofx) | pos(c[3] - ofy) << 16;
-                    p[11 + 4 * n] = static_cast<std::uint32_t>(std::clamp(c[4] * 4.0f, 0.0f, 65535.0f));
-                    p[12 + 4 * n] = depth(c[5]) | depth(c[6]) << 16;
+                for (std::size_t i = 0; i + 8 <= list.size() && n < kWetCaps; i += 8, ++n) {
+                    const float *c = list.data() + i;
+                    const std::uint32_t share = plain ? 255u : static_cast<std::uint32_t>(std::clamp(c[7], 0.0f, 1.0f) * 254.0f + 1.0f);
+                    q[9 + 4 * n] = pos(c[0] - ofx) | pos(c[1] - ofy) << 16;
+                    q[10 + 4 * n] = pos(c[2] - ofx) | pos(c[3] - ofy) << 16;
+                    q[11 + 4 * n] = static_cast<std::uint32_t>(std::clamp(c[4] * 4.0f, 0.0f, 65535.0f)) | share << 24;
+                    q[12 + 4 * n] = depth(c[5]) | depth(c[6]) << 16;
                 }
-                p[8] = (show ? 0x8100u : static_cast<std::uint32_t>(std::clamp(wet, 0.0f, 1.0f) * 256.0f)) | n << 16;
-            }
+                q[8] = (plain ? 0x8100u : static_cast<std::uint32_t>(std::clamp(amount, 0.0f, 1.0f) * 256.0f)) | n << 16;
+            };
+            if (wet_on) pack(p, caps, wet, show);
             gpu::game_ao(p);
+            // v0.10.35: the partner's wet look, a pass of its own without the AO (its capsules do not fit beside the player's)
+            if (others_wet > 0.01f && others.size() >= 8 && !show) {
+                std::uint32_t q[64] = {p[0], p[1], p[2], p[3], p[4], p[5], 0u, 80u};
+                pack(q, others, others_wet, false);
+                gpu::game_ao(q);
+            }
         }
 #endif
 }
@@ -3651,6 +3663,23 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
 
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return copy_frame(display_regs(), rgba, width, height); }
 
+bool display_without_waiting(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
+#ifdef PS2_GPU
+    if (!backend_on() && gpu_on() && !cpu_raster()) {
+        const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
+        if (circuit < 0) return false;
+        const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
+        const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1;
+        const std::uint32_t w = ((static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1) / magh, h = display_height(disp, r.smode2);
+        if (!w || !h || w > 2048 || h > 2048) return false;
+        const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32, static_cast<std::uint32_t>(fb >> 9) & 0x3Fu, static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
+                                     static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, static_cast<std::uint32_t>(fb >> 43) & 0x7FFu, w, h, (r.smode2 & 3u) == 3u, display_overlay(r.pmode, r.smode2, r.dispfb[0], r.display[0], r.display[1])};
+        return gpu::display_async(src, rgba, width, height);
+    }
+#endif
+    return display(r, rgba, width, height);
+}
+
 bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
     if (backend_on()) return display(r, rgba, width, height);  // its fields are put together already
     static std::vector<std::uint32_t> previous;
@@ -4323,8 +4352,13 @@ void set_debug_text(bool on) { ps2::gs::sjis::g_debug_text.store(on, std::memory
 void set_wet_look(float amount, const float *capsules, int count) {
     std::lock_guard<std::mutex> hold(ps2::gs::rdfilter::g_wet_lock);
     ps2::gs::rdfilter::g_wet_amount = amount;
-    ps2::gs::rdfilter::g_wet_caps.assign(capsules, capsules + 7 * std::max(count, 0));
+    ps2::gs::rdfilter::g_wet_caps.assign(capsules, capsules + 8 * std::max(count, 0));
     ps2::gs::rdfilter::g_wet_age = 0;
+}
+void set_wet_look_others(float amount, const float *capsules, int count) {
+    std::lock_guard<std::mutex> hold(ps2::gs::rdfilter::g_wet_lock);
+    ps2::gs::rdfilter::g_wet_others_amount = amount;
+    ps2::gs::rdfilter::g_wet_others.assign(capsules, capsules + 8 * std::max(count, 0));
 }
 void set_fog(int mode) { if (mode != ps2::gs::g_fog_mode.load(std::memory_order_relaxed)) ps2::gs::make_fog_lut(std::clamp(mode, 0, 2)); }
 int fog() { return ps2::gs::g_fog_mode.load(std::memory_order_relaxed); }

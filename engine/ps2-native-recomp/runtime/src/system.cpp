@@ -3068,34 +3068,51 @@ void all_bones_world(std::vector<float> &out) {
 }
 void log_hero_bones();
 void log_all_models();
-void update_wet_look(std::uint32_t head) {
-    static const bool bones_log = std::getenv("PS2_HERO_BONES_LOG") != nullptr;
-    if (bones_log) log_hero_bones();
-    static const bool models_log = std::getenv("PS2_ALL_BONES_LOG") != nullptr;
-    if (models_log) log_all_models();
+// v0.10.35: the worn things of one character (the owner of a set in the thing pool): their wetness (0 ... 1), in the set's order.
+// The first worn thing is the upper body's (the rain soaks it first), the second the legs' (wading): on the December 24 recording
+// both the player and the partner wore a soaked top (100) over dry trousers (0), and the wet look darkened the whole body by the
+// most of the two ("not representative").
+int worn_wetness(std::int32_t owner, float *out, int most) {
     const HeroWet &h = hero_wet_setup();
-    if (!h.set) return;
-    float wet = 0.0f;
-    for_hero_things([&](std::uint32_t t) {
-        if (ld8(t + h.worn) == 1) wet = std::max(wet, word_float(ld32(t + h.wet)) / static_cast<float>(h.most ? h.most : 100));
-    });
-    if (!std::isfinite(wet)) wet = 0.0f;
-    if (const float forced = g_wet_force.load(std::memory_order_relaxed); forced >= 0.0f) wet = forced;
-    if (!g_wet_look_on.load(std::memory_order_relaxed)) wet = 0.0f;
-    g_wet_shown += (std::clamp(wet, 0.0f, 1.0f) - g_wet_shown) * at_step_rate(0.05f);
-    const bool show = g_wet_show.load(std::memory_order_relaxed);
-    if (g_wet_shown < 0.01f && !show) {
-        set_wet_look(0.0f, nullptr, 0);
-        return;
+    const std::uint32_t root = ld32(h.root);
+    if (!h.set || !in_ram(root)) return 0;
+    const std::uint32_t list = root + h.sets, base = ld32(list), size = ld32(list + 4), count = ld32(list + 0xC);
+    if (!in_ram(base) || size == 0 || size > 0x1000 || count > 256) return 0;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint32_t e = base + size * i;
+        if (ld8(e + 0xD) != 0 || static_cast<std::int16_t>(ld16(e + 0xE)) != owner) continue;
+        const std::uint32_t ib = ld32(e + h.items), isz = ld32(e + h.items + 4);
+        if (!in_ram(ib) || isz == 0 || isz > 0x1000) return 0;
+        int n = 0;
+        std::uint32_t k = ld32(e + h.first);
+        for (int guard = 0; k != 0xFFFFFFFFu && k < 0x1000u && guard < 64 && n < most; ++guard) {
+            const std::uint32_t t = ib + isz * k;
+            if (ld8(t + h.worn) == 1) {
+                const float w = word_float(ld32(t + h.wet)) / static_cast<float>(h.most ? h.most : 100);
+                out[n++] = std::isfinite(w) ? std::clamp(w, 0.0f, 1.0f) : 0.0f;
+            }
+            k = ld32(t + h.next);
+        }
+        return n;
     }
-    // the bones in the list's order (from the head's model: the head is bone g_head.index)
-    std::uint32_t bones[48] = {};
-    {
-        const std::uint32_t pid = ld32(g_head.player), ch = ld32(g_head.table + 4u * pid), model = ld32(ch + g_head.model);
-        std::uint32_t n = ld32(model + 4u);
-        for (int i = 0; i < 48 && in_ram(n); ++i) bones[i] = n, n = ld32(n + 4u);
-        if (bones[g_head.index < 48 ? g_head.index : 0] != head) return;
-    }
+    return 0;
+}
+// the limbs that are the legs' (kLimbs: the thighs and shins); the rest is the upper body's (the head too: the hair)
+bool lower_limb(int i) { return i >= 7 && i <= 10; }
+// a model's 48 bones in its list's order (0: not a model with the heroes' layout)
+bool model_bones(std::uint32_t ch, std::uint32_t bones[48]) {
+    if (!in_ram(ch)) return false;
+    const std::uint32_t model = ld32(ch + g_head.model);
+    if (!in_ram(model)) return false;
+    std::uint32_t n = ld32(model + 4u);
+    int i = 0;
+    for (; i < 48 && in_ram(n); ++i) bones[i] = n, n = ld32(n + 4u);
+    return i == 48 && !in_ram(n);   // exactly 48: the heroes' layout (the limbs are fitted to it)
+}
+// the capsules of one model (8 floats each: both ends on the screen, the radius, the nearest and farthest depth, how wet), each limb
+// as wet as the thing over it
+void model_capsules(const std::uint32_t bones[48], float upper, float lower, std::vector<float> &caps, int most_limbs) {
+    const HeroWet &h = hero_wet_setup();
     float m[16];
     for (int i = 0; i < 16; ++i) m[i] = word_float(ld32(h.matrix + 4u * i));
     const std::uint32_t cam = ld32(h.pointer);
@@ -3113,20 +3130,24 @@ void update_wet_look(std::uint32_t head) {
         for (int k = 0; k < 3; ++k) out[k] = word_float(ld32(bones[i] + 0x40u + 4u * k));
         return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
     };
-    std::vector<float> caps;
+    int li = -1, made = 0;
     for (const Limb &l : kLimbs) {
+        ++li;
+        if (made >= most_limbs) break;
+        const float amount = lower_limb(li) ? lower : upper;
+        if (amount < 0.02f) continue;
         float a[3], b[3];
         if (!place(l.from, a)) continue;
         if (l.to == -1) b[0] = a[0], b[1] = a[1] - 0.2f, b[2] = a[2];   // the head: from the neck up (y points down)
         else if (l.to == -2) {                                            // the skirt or the coat: down to the tails' ends
-            float s[3] = {0, 0, 0};
+            float sm[3] = {0, 0, 0};
             int got = 0;
             for (int t = 32; t < 48; t += 3) {
                 float e[3];
-                if (place(t, e)) s[0] += e[0], s[1] += e[1], s[2] += e[2], ++got;
+                if (place(t, e)) sm[0] += e[0], sm[1] += e[1], sm[2] += e[2], ++got;
             }
             if (!got) continue;
-            b[0] = s[0] / got, b[1] = s[1] / got, b[2] = s[2] / got;
+            b[0] = sm[0] / got, b[1] = sm[1] / got, b[2] = sm[2] / got;
         } else if (!place(l.to, b)) continue;
         P pa = project(a[0], a[1], a[2]), pb = project(b[0], b[1], b[2]);
         if (!pa.ok || !pb.ok) continue;
@@ -3148,9 +3169,75 @@ void update_wet_look(std::uint32_t head) {
                 if (q.ok) znear = std::max(znear, q.z), zfar = std::min(zfar, q.z);
             }
         if (!(zfar < znear)) continue;
-        caps.insert(caps.end(), {pa.x, pa.y, pb.x, pb.y, r, znear, zfar});
+        caps.insert(caps.end(), {pa.x, pa.y, pb.x, pb.y, r, znear, zfar, amount});
+        ++made;
     }
-    set_wet_look(show ? -1.0f : g_wet_shown, caps.data(), static_cast<int>(caps.size() / 7));
+}
+void update_wet_look(std::uint32_t head) {
+    static const bool bones_log = std::getenv("PS2_HERO_BONES_LOG") != nullptr;
+    if (bones_log) log_hero_bones();
+    static const bool models_log = std::getenv("PS2_ALL_BONES_LOG") != nullptr;
+    if (models_log) log_all_models();
+    const HeroWet &h = hero_wet_setup();
+    if (!h.set) return;
+    const std::uint32_t pid = ld32(g_head.player);
+    float things[8] = {};
+    int nthings = worn_wetness(static_cast<std::int32_t>(pid), things, 8);
+    if (nthings == 0) nthings = hero_wet_each(things, 8);   // (the set by its owner not found: every thing, as before)
+    float upper = nthings > 0 ? things[0] : 0.0f, lower = nthings > 1 ? things[1] : upper;
+    // the eased amounts: the most of the two drives the darkening, each limb's share is its thing's over that
+    if (const float forced = g_wet_force.load(std::memory_order_relaxed); forced >= 0.0f) upper = lower = forced;
+    if (!g_wet_look_on.load(std::memory_order_relaxed)) upper = lower = 0.0f;
+    static float shown_upper = 0.0f, shown_lower = 0.0f;
+    // v0.10.35: a big step (a state loaded, a new place) is taken at once; the soaking itself still eases in
+    static std::uint64_t last_frame = 0;
+    const std::uint64_t now = frame_count();
+    const bool jump = last_frame == 0 || now < last_frame || now > last_frame + 30;
+    last_frame = now;
+    const float rate = at_step_rate(0.05f);
+    shown_upper = jump ? upper : shown_upper + (upper - shown_upper) * rate;
+    shown_lower = jump ? lower : shown_lower + (lower - shown_lower) * rate;
+    g_wet_shown = std::max(shown_upper, shown_lower);
+    if (static const bool log = std::getenv("PS2_WET_LOG") != nullptr; log) {
+        static int n = 0;
+        if (++n % 60 == 1)
+            std::fprintf(stderr, "[wet] frame %llu: the player's top %.2f, legs %.2f (shown %.2f / %.2f, %d worn)\n", static_cast<unsigned long long>(now), upper, lower,
+                         shown_upper, shown_lower, nthings);
+    }
+    const bool show = g_wet_show.load(std::memory_order_relaxed);
+    std::vector<float> caps;
+    if (g_wet_shown >= 0.01f || show) {
+        std::uint32_t bones[48] = {};
+        const std::uint32_t ch = ld32(g_head.table + 4u * pid);
+        if (!model_bones(ch, bones) || bones[g_head.index < 48 ? g_head.index : 0] != head) return;   // (another model's head)
+        const float most = std::max(g_wet_shown, 1e-3f);
+        model_capsules(bones, show ? 1.0f : shown_upper / most, show ? 1.0f : shown_lower / most, caps, 13);
+    }
+    // v0.10.35: the other heroes (the partner): their own things' wetness, their own capsules (a second pass, up to 13 limbs), eased
+    // each; only characters with the heroes' 48 bones (the people around have other skeletons and no wetness)
+    std::vector<float> others;
+    float others_most = 0.0f;
+    static float shown_npc[8][2] = {};
+    if (g_wet_look_on.load(std::memory_order_relaxed)) {
+        for (std::uint32_t id = 0; id < 8; ++id) {
+            if (id == pid) continue;
+            float t[8] = {};
+            const int n = worn_wetness(static_cast<std::int32_t>(id), t, 8);
+            const float up = n > 0 ? t[0] : 0.0f, lo = n > 1 ? t[1] : up;
+            float &su = shown_npc[id][0], &sl = shown_npc[id][1];
+            su = jump ? up : su + (up - su) * rate, sl = jump ? lo : sl + (lo - sl) * rate;
+            if (std::max(su, sl) < 0.02f) continue;
+            std::uint32_t bones[48] = {};
+            if (!model_bones(ld32(g_head.table + 4u * id), bones)) continue;
+            const int before = static_cast<int>(others.size() / 8);
+            if (before >= 13) break;
+            model_capsules(bones, su, sl, others, 13 - before);
+            others_most = std::max(others_most, std::max(su, sl));
+        }
+        for (std::size_t i = 7; i < others.size(); i += 8) others[i] /= std::max(others_most, 1e-3f);   // each limb's share of the most
+    }
+    set_wet_look(show ? -1.0f : g_wet_shown, caps.data(), static_cast<int>(caps.size() / 8));
+    set_wet_look_others(others_most, others.data(), static_cast<int>(others.size() / 8));
 }
 // rawdanger-recomp (v0.9.7): the hero's animation, livelier. The same call builds every bone; for the player's bones (the model's
 // list, cached when its first bone comes) it adds, on the game's own animation:

@@ -762,6 +762,19 @@ bool threaded() {
 #ifdef __linux__
         std::fprintf(stderr, "[tiles] helper thread on by default on Linux; PS2_TILE_THREAD=0 turns it off\n");
         return 1;
+#elif defined(_WIN32)
+        // v0.10.35: on by default on a PC with 8 or more logical processors and 16 GB or more: without it the window's thread builds
+        // the tile lists itself, between handing pictures over, and the game waits for it (December 24 reports: "waited a
+        // picture: window 17 to 30 ms" on an i7-12700, 64 GB). The helper's memory (hundreds of MB) is what kept it off; such a PC
+        // has it. keys.ini tile_thread = off (Settings > Debug) or PS2_TILE_THREAD=0 turns it off.
+        MEMORYSTATUSEX memory{};
+        memory.dwLength = sizeof memory;
+        const double gigabytes = GlobalMemoryStatusEx(&memory) ? static_cast<double>(memory.ullTotalPhys) / (1024.0 * 1024.0 * 1024.0) : 0.0;
+        const unsigned logical = std::thread::hardware_concurrency();
+        const bool on = logical >= 8 && gigabytes >= 15.5;
+        std::fprintf(stderr, "[tiles] helper thread %s by default here (%u logical processors, %.0f GB; on from 8 and 16 GB); keys.ini tile_thread or PS2_TILE_THREAD picks\n",
+                     on ? "on" : "off", logical, gigabytes);
+        return on ? 1 : 0;
 #else
         return 0;  // off by default: the helper costs memory (hundreds of MB) and is not measured on this platform
 #endif

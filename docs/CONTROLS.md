@@ -70,13 +70,13 @@ Seven pages, by what you change:
 |---|---|
 | Display | resolution, window, frame rate and the other picture size rows |
 | Picture | look, anti-aliasing, sharpening (3D and 2D), the game's blur and colour pass, ambient occlusion, fog, wet look, wet sheen, livelier animation, black bars, lens rain |
-| Sound | volume, reverb, sound quality (HIGH: cubic, ORIGINAL: the PS2's linear), subtitles, extra voices |
+| Sound | volume, reverb, sound quality (HIGH: cubic, ORIGINAL: the PS2's linear), 3D sound (off, wide for speakers, headphones), subtitles, extra voices |
 | Camera | field of view, **first-person view** (its own field of view) and **body in first person**, fixed cameras, camera orbit, head follows camera, mouse look, mouse speed and inversion |
 | Controls | change keys, keys on screen, car steering, stick back reverses, key prompts |
 | Game | the game's switches (voices, textures, films, HUD, live map) |
 | Debug | noclip, heal, map select, the developers' menus (docs/DEBUG.md) |
 
-The selected row's line under the list says what it does. v0.10.34: the rows that only the game's own Options screen had (first-person
+The selected row's line under the list says what it does. v0.10.35: the menu looks like the game's pause box (keys.ini `menu_skin`). v0.10.34: the rows that only the game's own Options screen had (first-person
 view and body, car steering, stick back reverses, fog, wet sheen, sound quality) are in F1 too, and the panel is as wide as its
 longest row (values were cut off at the right, so some rows looked as if they could not be changed).
 
