@@ -76,7 +76,11 @@ struct Config {
     int filter_pass = -1;      // rawdanger-recomp: the post processing in one GPU pass (1) or drawn the game's way (0); -1: as the launcher says
     int field_of_view = 0;     // rawdanger-recomp: the camera's horizontal field of view in degrees (0: the game's, 58 at 16:9, 45 at 4:3;
                                // v0.10.4: degrees, was % of the game's: an old "field_of_view = 120" is read as per cent and turned into degrees)
-    int ambient_occlusion = 1; // rawdanger-recomp: 0 off, 1 light, 2 strong (the game's depth, before its colour filter)
+    int ambient_occlusion = 1; // rawdanger-recomp: 0 off, 1 light, 2 strong, 3 high (v0.10.36) (the game's depth, before its colour filter)
+    // v0.10.36: the picture's effects (keys.ini bloom, depth_of_field, motion_blur, colour_grade, contact_shadows; order of
+    // ps2::set_post_effect): bloom off/soft/strong, depth of field off/scenes/always, motion blur off/light/strong, colour grade
+    // off/film/cold/warm/bleach/noir, contact shadows off/light/strong
+    int post[5] = {0, 1, 0, 0, 0};
     int popup_size = 1;        // rawdanger-recomp: pop-ups (achievements, notes, the keys on screen): 0 small, 1 normal, 2 large, 3 huge
     int keys_on_screen = 0;    // rawdanger-recomp: the list of the player's keys stays on the screen while playing (F10)
     int pause_unfocused = 0;   // rawdanger-recomp: the quick menu opens (the game waits) when the window goes to the background (v0.10.3: off by default)
@@ -169,7 +173,10 @@ std::string with_field_of_view(const std::string &file_text, int degrees);  // t
 extern const int kFieldsOfView[];
 extern const int kFieldsOfViewCount;
 int game_field_of_view(bool widescreen);
-std::string with_ambient_occlusion(const std::string &file_text, int level);  // the 'ambient_occlusion' line: off / light / strong  // the 'post_processing' line: fast / original    // the 'popup_size' line: small / normal / large / huge
+std::string with_ambient_occlusion(const std::string &file_text, int level);
+std::string with_post_effect(const std::string &file_text, int which, int value);   // v0.10.36: bloom ... contact_shadows lines
+const char *post_effect_value(int which, int value);   // its word ("off", "soft" ...)
+int post_effect_values(int which);   // how many it has  // the 'ambient_occlusion' line: off / light / strong  // the 'post_processing' line: fast / original    // the 'popup_size' line: small / normal / large / huge
 std::string with_keys_on_screen(const std::string &file_text, int on);  // the 'keys_on_screen' line
 std::string with_pause_unfocused(const std::string &file_text, int on);  // the 'pause_unfocused' line
 std::string with_master_volume(const std::string &file_text, int percent);

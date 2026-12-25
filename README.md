@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/rams95blue/rawdanger-recomp/releases"><img alt="release" src="https://img.shields.io/github/v/release/rams95blue/rawdanger-recomp?style=flat-square&color=ffcc00&labelColor=141210&label=release"></a>
-  <img alt="version" src="https://img.shields.io/badge/build-v0.10.35-ffcc00?style=flat-square&labelColor=141210">
+  <img alt="version" src="https://img.shields.io/badge/build-v0.10.36-ffcc00?style=flat-square&labelColor=141210">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-ffcc00?style=flat-square&labelColor=141210">
   <img alt="engine" src="https://img.shields.io/badge/engine-ps2--native--recomp%20fork-ffcc00?style=flat-square&labelColor=141210">
   <img alt="game data" src="https://img.shields.io/badge/game%20data-not%20included-d6281c?style=flat-square&labelColor=141210">
@@ -31,7 +31,7 @@
 |---|---|
 | **Enhanced Edition** | Built from your five discs: the US game with the European release's corrections (the "Survived" stamp, a missing newspaper document, dialogue typos) and the Japanese voices, faces, signs, logo and opening film, each switchable while you play, and **Japanese subtitles** for the voiced lines (F1 -> Settings -> Sound -> Subtitles, in the Japanese disc's own font). Runs at **60 FPS at the game's own speed** (its world, animations and camera step 60 times a second; 30 and the PS2's 20 under Advanced in the launcher), and **frame generation** draws pictures in between for 120 FPS and up. Its title reads ENHANCED EDITION with the build number. |
 | **Any resolution, any screen** | Internal resolution 1x to 8x, widescreen, full screen, Vulkan or Direct3D 12, FSR 1, anti-aliasing (SMAA, FXAA or supersampling), sharpening, field of view 80 to 150 %. |
-| **The PS2 look, kept or cleaned** | The game's own glow, tint and haze in one cheap GPU pass; ambient occlusion; softer character lighting with a rim light; a hero who looks wet when soaked, his clothes glistening; distance fog as made, light or off; rain on the lens that follows the weather; cutscene bars from none (the default) to 100 %. |
+| **The PS2 look, kept or cleaned** | The game's own glow, tint and haze in one cheap GPU pass; ambient occlusion (up to a finer *high*), contact shadows, bloom, depth of field in scenes, camera motion blur and five colour grades (film, cold, warm, bleach bypass, noir), each a switch in Settings > Picture; softer character lighting with a rim light; a hero who looks wet when soaked, his clothes glistening; distance fog as made, light or off; rain on the lens that follows the weather; cutscene bars from none (the default) to 100 %. |
 | **Live map and a calmer HUD** | The game's own map drawn in a corner while you play (size, scale, corner, north up or turning, when it shows); the HUD keeps its 4:3 shape in widescreen and can fade while you stand still, show only when it tells you something, or hide. |
 | **Voices** | The Japanese voices as a switch, Japanese subtitles, and **Extra voices** for the 30 lines the English release left silent (AI clones of each character's English actor); sound chip voices read with cubic interpolation. |
 | **A modern camera** | Mouse look in the follow and first-person views, an orbit camera that circles the hero, free tilt, a hero who turns the head where you look and breathes, shivers and leans, and an option to keep your camera where the game has a fixed one. |

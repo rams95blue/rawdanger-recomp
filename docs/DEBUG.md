@@ -177,6 +177,23 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.36: the pause box's pages, the picture's effects
+
+- **The pause box's SETTINGS, CONTROLS and DEBUG pages are drawn by the game's box code** (docs/UI.md, "The PC pages drawn by
+  the game"). The DEBUG row of the box opens Settings > Debug the same way; every switch of F1's Debug tab is there.
+- **New Settings > Picture rows**: Ambient occlusion *high*, Contact shadows, Bloom, Depth of field, Motion blur, Colour grade
+  (docs/GRAPHICS.md, "The picture's effects"). For tests, without the window or over keys.ini:
+  - `PS2_POST=B,D,M,G,C`: the five effects' values in that order (bloom 0-2, depth of field 0-2, motion blur 0-2, colour grade
+    0-5, contact shadows 0-2); with it the settings do not change them.
+  - `PS2_POST_MOTION=DX,DY`: a fixed motion blur in game pixels (to look at it without turning the camera).
+  - `PS2_POST_LOG=1`: one line a pass (`[post] frame ... flags ...`: 1 bloom, 2 depth of field, 4 motion blur, 8 grade, 16
+    contact shadows; the frame and depth buffers; the motion), and, with the PS2 filter off, which sprite started it.
+  - `PS2_FLAT_LOG=FRAME`: every draw into the 3D picture in that frame (sprite or not, the depth draws so far, TEST, TEX0,
+    ALPHA, the copies of the picture known): how the "first flat sprite after the 3D" was found.
+  - `PS2_AO=3`: the AO's *high* without the window.
+- **Fixed: with the PS2 filter off the AO ran four or five times a frame** (on the water's copies and on the HUD): docs/GRAPHICS.md.
+- Taken out: the scene test hook of the native menu's research (`PS2_SCENE_TEST`).
+
 ## v0.10.35: the December 24 evening recordings
 
 - **Performance**: the F9 recordings no longer wait for the graphics card each picture, a slow second is written to the log without a

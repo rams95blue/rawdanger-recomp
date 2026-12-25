@@ -55,6 +55,10 @@ back turns the car round; its brake and reverse is Square (F): held, the car bra
 v0.10.33: the pointer shows over the game's pause box; over a row it moves the box's cursor there, a left click chooses it
 (CONTINUE, SETTINGS, CONTROLS, DEBUG, EXIT).
 
+v0.10.36: SETTINGS, CONTROLS and DEBUG open inside the box, drawn by the game: Up / Down choose a row, Left / Right change its
+value, Cross picks, Tab / L1 / R1 switch the tabs, Circle / Esc go back to the box. The mouse is not used on these pages yet
+(F1's menu takes it).
+
 ## Noclip
 
 Settings > Debug or Ctrl+N. While playing, the left stick moves the hero along the camera through anything (R1 / L1 up and

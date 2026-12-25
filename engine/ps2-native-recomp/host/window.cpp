@@ -305,6 +305,11 @@ int row() {
     return cursor >= 1 && cursor <= kRows ? cursor : -1;
 }
 }  // namespace pause_rows
+// v0.10.36: the PC settings drawn by the game's pause box itself (its pages: SETTINGS, CONTROLS, DEBUG), not by the window
+bool g_boxed = false;
+int g_boxed_row = 1, g_boxed_back_row = -1;   // the box's row that opened the page; set back on it when the page closes
+int g_boxed_top = 0;                          // the page's first line shown (the box shows 7)
+void close_menu(const char *why);
 
 extern bool g_rec_prompt;   // v0.10.28: the F9 note is being typed (below)
 void send_key_prompts();  // rawdanger-recomp: the keys for the game's font (below)
@@ -690,6 +695,7 @@ void set_hud_shape(bool kept);
 void set_char_light(bool soft);
 void set_rim_light(int mode);
 void set_wet_sheen(bool on);
+void set_post_effect_value(int which, int value);
 void set_fog_mode(int mode);
 const char *g_tile_thread_started = nullptr;   // v0.10.29: what the tile helper was started with (keys.ini tile_thread or PS2_TILE_THREAD)
 #ifdef PS2_GPU
@@ -2131,6 +2137,8 @@ void load_keys() {
     quickmenu::set_popup_size(g_keys.popup_size);
     if (g_keys.filter_pass >= 0) ps2::set_game_filter_pass(g_keys.filter_pass);
     ps2::set_ambient_occlusion(g_keys.ambient_occlusion);
+    if (!std::getenv("PS2_POST"))
+        for (int k = 0; k < 5; ++k) ps2::set_post_effect(k, g_keys.post[k]);   // v0.10.36
     g_master_volume = std::clamp(g_keys.master_volume, 0, 100);
     lens_rain::set_level(g_keys.lens_rain);
     g_overscan = std::clamp(g_keys.overscan, 0, kOverscanCount - 1);
@@ -2729,6 +2737,11 @@ void poll_port(int port) {
         if (chosen_at && SDL_GetTicks() - chosen_at < 100) pressed |= kCross;
         else chosen_at = 0;
     }
+    // v0.10.36: the box's page closed: its cursor back on the row that opened it; the box closed under a page: the page closes
+    if (port == 0) {
+        if (g_boxed_back_row >= 0 && native_pause() && pause_rows::cursor() >= 0) pause_rows::set_cursor(g_boxed_back_row), g_boxed_back_row = -1;
+        if (g_boxed && g_menu.is_open() && !native_pause()) close_menu("the pause box closed");
+    }
     // rawdanger-recomp v0.10.28: the game's pause box: its PC rows (pause_rows), Cross opens the page (the game does not get it)
     if (port == 0) {
         static bool cross_was = false;
@@ -2739,11 +2752,15 @@ void poll_port(int port) {
             if (r > 0 && cross) {
                 pressed &= static_cast<std::uint16_t>(~kCross);
                 if (fresh) {
+                    g_boxed = ps2::pause_pages_available();   // (before open_menu: its first painting must not draw the panel)
+                    g_boxed_row = r, g_boxed_top = 0;
                     open_menu(r == 1 ? "the pause box: SETTINGS" : r == 2 ? "the pause box: CONTROLS" : "the pause box: DEBUG");
                     if (r == 1) g_menu.open_native();
                     else if (r == 2) { g_menu.open_native_keys(); g_key_note.clear(); }
                     else g_menu.open_native_tab(quickmenu::Menu::kDebugTab);
-                    if (quickmenu::game_font_loaded()) quickmenu::set_skin(2);
+                    // v0.10.36: drawn by the box itself when the program has the pages' words (pnach [Pause menu: PC rows]); else the
+                    // window's panel in the game's look, as before
+                    if (!g_boxed && quickmenu::game_font_loaded()) quickmenu::set_skin(2);
                     menu_paint();
                 }
             }
@@ -3001,6 +3018,7 @@ void menu_paint(bool show_again) {
         v.popup_size = g_keys.popup_size;
         v.filter_pass = ps2::game_filter_pass();
         v.ambient_occlusion = ps2::ambient_occlusion();
+        for (int k = 0; k < 5; ++k) v.post[k] = ps2::post_effect(k);
         v.wet_look = g_keys.wet_look;
         v.anim_layers = ps2::head_follow_available() ? g_keys.anim_layers : -1;
         v.field_of_view = g_keys.field_of_view;
@@ -3250,7 +3268,30 @@ void menu_paint(bool show_again) {
             if (g_menu.on_debug_tab() && g_recomp_note.empty())
                 v.recomp_note = v.recomp_rows.empty() ? "No test switches in this game" : "Test switches, kept in every build for reports";
         }
-        g_menu.draw(w, h, v, g_menu_picture);
+        if (g_boxed) {
+            // v0.10.36: the page goes to the game's pause box: its lines (10 at a time, scrolled with the cursor), the title, the help
+            const std::vector<quickmenu::Menu::Line> lines = g_menu.lines(v);
+            const int n = static_cast<int>(lines.size()), sel = std::clamp(g_menu.selected(), 0, std::max(0, n - 1));
+            constexpr int kShown = 7;
+            if (sel < g_boxed_top) g_boxed_top = sel;
+            if (sel >= g_boxed_top + kShown) g_boxed_top = sel - kShown + 1;
+            g_boxed_top = std::clamp(g_boxed_top, 0, std::max(0, n - kShown));
+            std::vector<std::string> text, help;
+            for (int i = g_boxed_top; i < std::min(n, g_boxed_top + kShown); ++i) {
+                std::string t = lines[static_cast<std::size_t>(i)].text;
+                if (i == g_boxed_top && g_boxed_top > 0) t = "^ " + t;                       // more above
+                if (i == g_boxed_top + kShown - 1 && i < n - 1) t = "v " + t;               // more below
+                text.push_back(t);
+                help.push_back(i == sel && !v.recomp_note.empty() && lines[static_cast<std::size_t>(i)].help.empty() ? v.recomp_note : lines[static_cast<std::size_t>(i)].help);
+            }
+            std::string title = g_menu.title();
+            if (g_boxed_row == 3 && g_menu.on_debug_tab()) title = "DEBUG";
+            if (!g_recomp_note.empty() && sel - g_boxed_top < static_cast<int>(help.size())) help[static_cast<std::size_t>(sel - g_boxed_top)] = g_recomp_note;
+            if (!g_notice_text.empty() && static_cast<Sint32>(g_notice_until - SDL_GetTicks()) > 0 && sel - g_boxed_top < static_cast<int>(help.size()))
+                help[static_cast<std::size_t>(sel - g_boxed_top)] = g_notice_text;   // what a change did, on the box's help line
+            ps2::set_pause_page(true, title, text, help, sel - g_boxed_top);
+            g_menu_picture = {};   // nothing of the window's own over the game: the box is the page
+        } else g_menu.draw(w, h, v, g_menu_picture);
     } else if (!nopt::g_value_text.empty()) {
         note_over = !g_note_text.empty();   // v0.10.33: a note (REC, a setting changed) goes over them, not in their place
         // v0.10.3: the PC rows' spinner values, where the game's list puts them (the game's picture in the window: its shape fitted)
@@ -3361,7 +3402,8 @@ void open_menu(const char *why) {
     g_menu.set_key_rows(keymap::kChangeableCount);
     // rawdanger-recomp: the game goes on behind the menu (keys.ini menu_game_runs, on by default) unless the window went to the
     // background (Pause in background): then it waits
-    const bool hold = !g_keys.menu_game_runs || std::strcmp(why, "the window went to the background") == 0;
+    // (v0.10.36: never for the pause box's pages: the box draws them, so the game has to run; it is paused in its own box anyway)
+    const bool hold = (!g_keys.menu_game_runs || std::strcmp(why, "the window went to the background") == 0) && std::strncmp(why, "the pause box", 13) != 0;
     g_menu_hold.store(hold, std::memory_order_release);
     g_menu_opened_ticks = SDL_GetTicks();
     SDL_SetRelativeMouseMode(SDL_FALSE);  // the pointer can click the entries
@@ -3377,6 +3419,11 @@ void open_menu(const char *why) {
 
 void close_menu(const char *why) {
     if (g_menu.native()) quickmenu::set_skin(g_skin_chosen);   // the game's look was borrowed for this page only
+    if (g_boxed) {   // v0.10.36: the pause box's page closes: the box's own list, its cursor on the row that opened the page
+        g_boxed = false;
+        ps2::set_pause_page(false, {}, {}, {}, 0);
+        g_boxed_back_row = g_boxed_row;
+    }
     if (!g_menu.is_open()) return;
     g_menu.close();
     g_slow_watch.reset();
@@ -4387,9 +4434,22 @@ void native_option_rows() {
                 return std::string(kCrop[std::clamp(g_overscan, 0, 4)]);
             }, command(Command::overscan));
         spin("Ambient occlusion", "Shading in corners and under things", [] {
-                static const char *const kLevels[] = {"OFF", "LIGHT", "STRONG"};
-                return std::string(kLevels[std::clamp(ps2::ambient_occlusion(), 0, 2)]);
+                static const char *const kLevels[] = {"OFF", "LIGHT", "STRONG", "HIGH"};
+                return std::string(kLevels[std::clamp(ps2::ambient_occlusion(), 0, 3)]);
             }, command(Command::ambient_occlusion));
+        // v0.10.36: the picture's effects
+        {
+            static const char *const kNames[5][2] = {{"Bloom", "Bright lights glow"}, {"Depth of field", "Soft near and far, in scenes"},
+                                                     {"Motion blur", "Smears as the camera turns"}, {"Colour grade", "A film look over the picture"},
+                                                     {"Contact shadows", "Dark contact under feet and legs"}};
+            static const Command kCommands[5] = {Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::contact_shadows};
+            for (int k = 0; k < 5; ++k)
+                spin(kNames[k][0], kNames[k][1], [k] {
+                        std::string s = k == 1 && g_keys.post[1] == 1 ? "IN SCENES" : k == 3 && g_keys.post[3] == 4 ? "BLEACH BYPASS" : keymap::post_effect_value(k, g_keys.post[k]);
+                        for (char &ch : s) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+                        return s;
+                    }, command(kCommands[k]));
+        }
         if (blur_section() >= 0)
             spin("PS2 filter", "The game's own picture filter", [] { return std::string(post_filter_on() ? "ON" : "OFF"); }, command(Command::game_blur));
         // v0.10.28: the live map
@@ -4471,6 +4531,15 @@ void set_fog_mode(int mode) {
     g_keys.fog = std::clamp(mode, 0, 2);
     ps2::set_fog(g_keys.fog);
     rewrite_keys_file([](const std::string &t) { return keymap::with_fog(t, g_keys.fog); }, "fog");
+}
+void set_post_effect_value(int which, int value) {   // v0.10.36
+    static const char *const kWhat[5] = {"Bloom", "Depth of field", "Motion blur", "Colour grade", "Contact shadows"};
+    static const char *const kFile[5] = {"bloom", "depth of field", "motion blur", "colour grade", "contact shadows"};
+    g_keys.post[which] = value;
+    if (!std::getenv("PS2_POST")) ps2::set_post_effect(which, value);
+    rewrite_keys_file([which](const std::string &t) { return keymap::with_post_effect(t, which, g_keys.post[which]); }, kFile[which]);
+    const std::string word = which == 1 && value == 1 ? "in scenes (while the black bars are up)" : which == 3 && value == 4 ? "bleach bypass" : keymap::post_effect_value(which, value);
+    set_notice(std::string(kWhat[which]) + ": " + word);
 }
 void set_wet_sheen(bool on) {
     g_keys.wet_sheen = on ? 1 : 0;
@@ -4851,11 +4920,21 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     }
     case Command::ambient_occlusion: {
-        static const char *const kLevels[] = {"off", "light", "strong"};
-        g_keys.ambient_occlusion = (g_keys.ambient_occlusion + (step < 0 ? 2 : 1)) % 3;
+        static const char *const kLevels[] = {"off", "light", "strong", "high (24 samples)"};
+        g_keys.ambient_occlusion = (std::clamp(g_keys.ambient_occlusion, 0, 3) + (step < 0 ? 3 : 1)) % 4;
         ps2::set_ambient_occlusion(g_keys.ambient_occlusion);
         rewrite_keys_file([](const std::string &t) { return keymap::with_ambient_occlusion(t, g_keys.ambient_occlusion); }, "ambient occlusion");
         set_notice(std::string("Ambient occlusion: ") + kLevels[g_keys.ambient_occlusion] + (g_keys.ambient_occlusion ? " (with the post processing filter on)" : ""));
+        break;
+    }
+    case Command::bloom:
+    case Command::depth_of_field:
+    case Command::motion_blur:
+    case Command::colour_grade:
+    case Command::contact_shadows: {   // v0.10.36
+        const int which = c == Command::bloom ? 0 : c == Command::depth_of_field ? 1 : c == Command::motion_blur ? 2 : c == Command::colour_grade ? 3 : 4;
+        const int n = keymap::post_effect_values(which);
+        set_post_effect_value(which, (std::clamp(g_keys.post[which], 0, n - 1) + (step < 0 ? n - 1 : 1)) % n);
         break;
     }
     case Command::filter_pass:
@@ -6069,8 +6148,59 @@ void wait_until(std::uint64_t target) {
     }
 }
 
+// v0.10.36: the camera's turn for the motion blur. The view's direction (the camera block of PS2_LENS_MOTION, Raw Danger
+// 0x5FD7D0 + 0x1B0) read each video frame; its turn and tilt, smoothed, times the pixels a radian makes at the field of view,
+// over a 1/30 s exposure. A jump of more than 0.35 radians in a frame is a cut, not a turn.
+void post_motion_frame(float seconds) {
+    if (!ps2::post_effect(2)) return;
+    static std::uint32_t view = 0;
+    static bool parsed = false;
+    if (!parsed) {
+        parsed = true;
+        std::uint32_t block = 0x5FD7D0, offset = 0x1B0;
+        if (const char *m = std::getenv("PS2_LENS_MOTION"); m && *m == '@') {
+            char *end = nullptr;
+            block = static_cast<std::uint32_t>(std::strtoul(m + 1, &end, 16));
+            if (end && *end == ',') std::strtoul(end + 1, &end, 16);
+            if (end && *end == ',') offset = static_cast<std::uint32_t>(std::strtoul(end + 1, &end, 16));
+        } else if (m && *m) {
+            block = 0;
+        }
+        view = block ? block + offset : 0;
+    }
+    static float yaw0 = 0.0f, pitch0 = 0.0f, speed_x = 0.0f, speed_y = 0.0f;
+    static bool have = false;
+    float v[3] = {};
+    bool fine = view != 0 && !g_menu.is_open();
+    for (int i = 0; fine && i < 3; ++i) {
+        const std::uint32_t w = ps2::ld32(view + 4u * static_cast<std::uint32_t>(i));
+        std::memcpy(&v[i], &w, 4);
+        fine = std::isfinite(v[i]);
+    }
+    const float flat = std::sqrt(v[0] * v[0] + v[2] * v[2]);
+    fine = fine && flat > 1e-3f;
+    if (!fine) {
+        have = false, speed_x = speed_y = 0.0f;
+        ps2::set_post_motion(0.0f, 0.0f);
+        return;
+    }
+    const float yaw = std::atan2(v[0], v[2]), pitch = std::atan2(v[1], flat);
+    if (have) {
+        const float turn = std::remainder(yaw - yaw0, 6.2831853f), tilt = pitch - pitch0;
+        const bool cut = std::fabs(turn) > 0.35f || std::fabs(tilt) > 0.35f;
+        const float k = std::min(1.0f, seconds * 15.0f);
+        speed_x += ((cut ? 0.0f : turn / seconds) - speed_x) * k;
+        speed_y += ((cut ? 0.0f : tilt / seconds) - speed_y) * k;
+    }
+    yaw0 = yaw, pitch0 = pitch, have = true;
+    const int fov = g_keys.field_of_view > 0 ? g_keys.field_of_view : keymap::game_field_of_view(ps2::g_options.widescreen);
+    const float per_radian = 320.0f / std::tan(static_cast<float>(fov) * 0.5f * 0.01745329f);
+    ps2::set_post_motion(speed_x * per_radian / 30.0f, speed_y * per_radian / 30.0f);
+}
+
 void pace() {
-    achievements::frame();  // rawdanger-recomp: once per video frame, with or without a sound device
+    achievements::frame();
+    post_motion_frame(ps2::g_options.pal ? 1.0f / 50.0f : 1.0f / 60.0f);  // rawdanger-recomp: once per video frame, with or without a sound device
     lens_rain::frame(ps2::g_options.pal ? 1.0f / 50.0f : 1.0f / 60.0f);
     perf::frame();
     if (no_limit()) return;

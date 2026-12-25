@@ -50,6 +50,7 @@ enum class Command {
     wet_sheen,           // v0.10.33: Settings > Picture: soaked clothes glisten
     sound_quality,       // v0.10.33: Settings > Sound: the voices read on a curve or the PS2's line
     sound_space,         // v0.10.35: Settings > Sound: 3D sound (off, wide for speakers, headphones)
+    bloom, depth_of_field, motion_blur, colour_grade, contact_shadows,   // v0.10.36: Settings > Picture: the picture's effects (keymap post[])
     ambient_occlusion, // Settings > Picture: shading in creases and corners from the game's depth (off / light / strong)
     filter_pass,      // Settings > Picture: the post processing in one GPU pass or drawn the game's way (to compare)
     keys_on_screen,   // Settings > Controls: the player's keys at the left of the screen while playing (F10)
@@ -106,6 +107,7 @@ struct Values {
     int first_person_body = -1, drive_steer = -1, drive_back = -1, wet_sheen = -1, fog = -1;   // fog: 0 game, 1 light, 2 off
     int sound_quality = 1;         // 1 high, 0 original
     int sound_space = 0;           // v0.10.35: 0 off, 1 wide, 2 headphones
+    int post[5] = {};              // v0.10.36: bloom, depth of field, motion blur, colour grade, contact shadows (keymap post_effect_value)
     int game_fov = 0;              // the game's own degrees across (for "as on the PS2")
     int filter_pass = 1;           // 1 one GPU pass, 0 the game's own draws
     bool keys_on_screen = false;   // the keys at the left of the screen while playing
@@ -216,6 +218,12 @@ public:
     void stop_capture() { capturing_ = false; }
     bool back();                                         // from the keys page to the main page; false when already there
     void draw(int window_width, int window_height, const Values &values, Picture &out);
+    // v0.10.36: the page's lines as words, for the game's own pause box to draw (the native pages): each line's text (its label and
+    // value), its help, and the page's title; selected(): the line the cursor is on
+    struct Line { std::string text, help; };
+    std::vector<Line> lines(const Values &values) const;
+    std::string title() const;
+    int selected() const { return selected_; }
     // A small panel with one line of text at the top of the window (for a few seconds after the menu is closed: "Saved", "Loaded")
     static void draw_note(int window_width, int window_height, const std::string &text, Picture &out);
     // rawdanger-recomp: the developers' scene select (DEBSEL) drawn in the PC font over the whole window (its own text came out as

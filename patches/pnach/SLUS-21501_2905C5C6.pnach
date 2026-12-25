@@ -107,7 +107,7 @@ description=A place in the game's own 2D pass for the engine's text, in the game
 patch=1,EE,0011E408,word,0FFC00CE
 
 [Pause menu: PC rows]
-description=The game's own pause box (Start while playing) gets three more rows between CONTINUE and EXIT: SETTINGS, CONTROLS (keys and controller buttons) and DEBUG, which open those pages of the PC settings in the game's look (rawdanger-recomp v0.10.28, docs/UI.md). The box draws its rows from a list of (row, help line) records (in play 0x3A86B0) and takes its count from 0x48BFF4; RawDangerPC.exe's engine writes a longer list at 0xF4040 (memory below the program, unused), with the game's CONTINUE and EXIT around its rows, and the count. These words point the box at that list, move EXIT's check from the second row to the fifth (the game's Cross on rows 2 to 4 does nothing; the engine takes it) and make the box taller. The tutorial's pause box (its own list 0x3A86D0, its cursor shared with its Yes / No question) stays as it was. Built in (code).
+description=The game's own pause box (Start while playing) gets three more rows between CONTINUE and EXIT: SETTINGS, CONTROLS (keys and controller buttons) and DEBUG, which open those pages of the PC settings in the game's look (rawdanger-recomp v0.10.28, docs/UI.md). The box draws its rows from a list of (row, help line) records (in play 0x3A86B0) and takes its count from 0x48BFF4; RawDangerPC.exe's engine writes a longer list at 0xF4040 (memory below the program, unused), with the game's CONTINUE and EXIT around its rows, and the count. These words point the box at that list, move EXIT's check from the second row to the fifth (the game's Cross on rows 2 to 4 does nothing; the engine takes it) and make the box taller; since v0.10.36 its size, its rows' place and its text sizes come from words the engine writes, so that SETTINGS, CONTROLS and DEBUG open as pages drawn by the box itself. The tutorial's pause box (its own list 0x3A86D0, its cursor shared with its Yes / No question) stays as it was. Built in (code).
 // 0x00182AA0 / 0x00182AC0: lui $a2, 0x3B / addiu $a2, $a2, -0x7950 (the list 0x3A86B0) -> 0xF4040
 patch=1,EE,00182AA0,word,3C06000F
 patch=1,EE,00182AC0,word,24C64040
@@ -115,6 +115,30 @@ patch=1,EE,00182AC0,word,24C64040
 patch=1,EE,00183454,word,24030004
 // 0x00182984: addiu $a3, $zero, 0x4A (the box's height) -> 0x74
 patch=1,EE,00182984,word,24070074
+// v0.10.36: the box's pages (SETTINGS, CONTROLS and DEBUG drawn by the box itself): its size and place, the rows' column and first
+// line, and the two text sizes are read from words in low memory (0x7E40 ... 0x7E74) the engine writes each frame, the game's own
+// values when no page is open. Each word below was an addiu of a constant; it becomes a lw of that word ($zero-relative).
+// 0x00182974 / 78 / 7C / 84: addiu $a0..$a3 (the frame's x 0x100, y 0xC6, width 0x82, height 0x74) -> lw 0x7E40 / 44 / 48 / 4C
+patch=1,EE,00182974,word,8C047E40
+patch=1,EE,00182978,word,8C057E44
+patch=1,EE,0018297C,word,8C067E48
+patch=1,EE,00182984,word,8C077E4C
+// 0x001841B4 / 0x001841A4: addiu $a0, $zero, 0x11 / addiu $s1, $zero, 0xD (the rows' text column and first line) -> lw 0x7E50 / 54
+patch=1,EE,001841B4,word,8C047E50
+patch=1,EE,001841A4,word,8C117E54
+// 0x0018291C / 24 / 28 / 30: the title's and rows' glyph (0xE x 0x12) and advance (0x10 x 0x12) -> lw 0x7E58 / 5C / 60 / 64
+patch=1,EE,0018291C,word,8C047E58
+patch=1,EE,00182924,word,8C057E5C
+patch=1,EE,00182928,word,8C047E60
+patch=1,EE,00182930,word,8C057E64
+// 0x00182954 / 60 / 68: the help line's glyph (0x14, square) and advance (0x14 x 0x16) -> lw 0x7E68 / 6C / 70
+patch=1,EE,00182954,word,8C047E68
+patch=1,EE,00182960,word,8C047E6C
+patch=1,EE,00182968,word,8C057E70
+// 0x00182A2C: addiu $a1, $zero, 0xC6 (the title's line) -> lw 0x7E74
+patch=1,EE,00182A2C,word,8C057E74
+// 0x001844A4: addiu $a2, $zero, 0x100 (the cursor's x, in the rows' drawer 0x184150) -> lw 0x7E78
+patch=1,EE,001844A4,word,8C067E78
 
 [Japanese subtitles]
 description=The voiced lines' subtitles in Japanese (rawdanger-recomp v0.10.15). A message window hands its line to the text box with one call (0x1D2A0C, in the window's typing step 0x1D2740). This word makes that call a call to the engine, which calls the text box itself: with Japanese chosen (Settings > Sound > Subtitles, keys.ini subtitles; English by default) and a Japanese text known for the line (subtitles_jp.bin, made by rd_subtitles.py from the US and the Japanese discs), the box gets the English line as spaces, so its size and the timing stay the game's, and the engine draws the Japanese line, in the Japanese disc's own font, over the same place. Built in (code; RawDangerPC.exe sets PS2_SUBTITLES_CALL, and PS2_SUBTITLES_JP when the Japanese disc was given).

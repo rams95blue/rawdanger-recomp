@@ -176,7 +176,11 @@ void set_drive_steer(bool on);
 void set_fly_camera(bool on, float lx, float ly, float rise, float speed, float rx, float ry);
 bool drive_steer_available();
 bool first_view_now();
-bool first_view_available();   // v0.10.33: the first-person camera's words are known (PS2_FIRST_LOOK), host call or not   // the first-person view is on (camera mode 1)
+bool first_view_available();
+// v0.10.36: the pause box's pages (pnach [Pause menu: PC rows] with its page words): a page of rows the box draws itself (its title
+// over PAUSE, each row's help on the box's help line, the cursor on `cursor`); on false the box's own list again
+bool pause_pages_available();
+void set_pause_page(bool on, const std::string &title, const std::vector<std::string> &text, const std::vector<std::string> &help, int cursor);   // v0.10.33: the first-person camera's words are known (PS2_FIRST_LOOK), host call or not   // the first-person view is on (camera mode 1)
 bool first_person_body_on();
 void set_camera_orbit(bool on);
 void add_camera_orbit_turn(float radians);

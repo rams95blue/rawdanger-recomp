@@ -2270,9 +2270,14 @@ fn ao_factor(x: u32, y: u32, w: u32, h: u32, k: u32, z0: f32) -> f32 {
     }
     var occluded = 0.0;
     var counted = 0.0;
-    for (var s = 0u; s < 16u; s = s + 1u) {
-        let a = f32(s % 8u) * 0.39269908 + f32(s / 8u) * 0.19634954;
-        let r = radius * select(1.0, 0.5, s >= 8u);
+    // v0.10.36: high quality (prm 62 = 1, Settings > Picture "Ambient occlusion: high"): 24 samples on three rings, the pattern
+    // turned a different way at each pixel (interleaved gradient noise), so the rings' steps do not show as bands
+    let hq = prm(62u) == 1u;
+    let turn = select(0.0, fract(52.9829189 * fract(0.06711056 * f32(x) + 0.00583715 * f32(y))) * 6.2831853, hq);
+    let samples = select(16u, 24u, hq);
+    for (var s = 0u; s < samples; s = s + 1u) {
+        let a = select(f32(s % 8u) * 0.39269908 + f32(s / 8u) * 0.19634954, f32(s % 8u) * 0.78539816 + f32(s / 8u) * 0.26179939 + turn, hq);
+        let r = select(radius * select(1.0, 0.5, s >= 8u), radius * (1.0 - f32(s / 8u) * 0.3), hq);
         let dx = i32(round(cos(a) * r));
         let dy = i32(round(sin(a) * r));
         if (dx == 0 && dy == 0) {
@@ -2292,6 +2297,171 @@ fn ao_factor(x: u32, y: u32, w: u32, h: u32, k: u32, z0: f32) -> f32 {
     occluded = select(0.0, occluded / counted, counted > 0.0);
     // v0.10.3: gentler (0.75 and twice the share before): now after the PS2 filter, which no longer steepens it
     return 1.0 - 0.55 * f32(prm(6u)) / 256.0 * keep * smoothstep(0.0, 1.0, clamp(occluded * 1.6, 0.0, 1.0));
+}
+
+// rawdanger-recomp (v0.10.36): the picture's effects after the 3D (before the HUD): bloom, depth of field in scenes, the camera's
+// motion blur and a colour grade (docs/GRAPHICS.md). Two runs: phase 0 copies each game pixel's colour (its first sample) and
+// depth into scratch (base prm 16: colours, then depths); phase 1 gathers its neighbours from there and blends the result into
+// every sample of the pixel, so the supersampling's detail stays where an effect leaves it alone.
+// prm: 0 frame, 1 width in pages, 2 3 width height, 4 depth, 5 its format, 6 phase, 7 flags (1 bloom, 2 depth of field, 4 motion
+// blur, 8 colour grade), 8 bloom strength (0 ... 256), 9 its threshold (0 ... 255), 11 depth of field's largest blur (game
+// pixels x 16), 12 13 motion blur in game pixels (float bits), 14 the grade (1 film, 2 cold, 3 warm, 4 bleach bypass, 5 noir),
+// 15 its strength (0 ... 256), 16 scratch base, 10 contact shadows' strength (0 ... 256; flag 16)
+fn post_rgb(c: u32) -> vec3<f32> {
+    return vec3<f32>(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u));
+}
+fn post_at(x: i32, y: i32, w: u32, h: u32) -> vec3<f32> {
+    let cx = u32(clamp(x, 0, i32(w) - 1));
+    let cy = u32(clamp(y, 0, i32(h) - 1));
+    return post_rgb(scratch[prm(16u) + cy * w + cx]);
+}
+fn post_z(x: i32, y: i32, w: u32, h: u32) -> f32 {
+    let cx = u32(clamp(x, 0, i32(w) - 1));
+    let cy = u32(clamp(y, 0, i32(h) - 1));
+    return f32(scratch[prm(16u) + w * h + cy * w + cx]);
+}
+fn post_metres(z: f32) -> f32 {
+    return select(1000.0, 131072.0 / max(z, 1.0), z >= 64.0);   // the sky and the cleared: far away
+}
+fn grade(col: vec3<f32>, look: u32) -> vec3<f32> {
+    let c = clamp(col / 255.0, vec3<f32>(0.0), vec3<f32>(1.0));
+    let luma = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    var o = c;
+    if (look == 1u) {          // film: a soft S curve, teal in the shadows, warm in the lights
+        let s = c * c * (3.0 - 2.0 * c);
+        o = mix(c, s, 0.55);
+        o = o + (vec3<f32>(-0.012, 0.004, 0.018) * (1.0 - luma) + vec3<f32>(0.03, 0.012, -0.022) * luma);
+    } else if (look == 2u) {   // cold: the disaster's grey morning, less colour, blue shadows
+        o = mix(vec3<f32>(luma), c, 0.7);
+        o = o * vec3<f32>(0.96, 0.995, 1.05) + vec3<f32>(-0.005, 0.0, 0.012) * (1.0 - luma);
+        o = (o - 0.5) * 1.08 + 0.5;
+    } else if (look == 3u) {   // warm: late sun, a little more colour
+        o = mix(vec3<f32>(luma), c, 1.12) * vec3<f32>(1.07, 1.0, 0.9);
+    } else if (look == 4u) {   // bleach bypass: hard contrast, little colour
+        let ov = select(1.0 - 2.0 * (1.0 - c) * (1.0 - vec3<f32>(luma)), 2.0 * c * vec3<f32>(luma), c < vec3<f32>(0.5));
+        o = mix(c, mix(vec3<f32>(luma), ov, 0.45), 0.8);
+    } else if (look == 5u) {   // noir: black and white, deeper blacks
+        let g = clamp((luma - 0.5) * 1.25 + 0.5, 0.0, 1.0);
+        o = vec3<f32>(g);
+    }
+    return clamp(o, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0;
+}
+@compute @workgroup_size(64)
+fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + gid.y * 64u * 1024u;
+    let w = prm(2u);
+    let h = prm(3u);
+    if (i >= w * h) {
+        return;
+    }
+    let x = i % w;
+    let y = i / w;
+    let fl = locate(0u, prm(0u), prm(1u), x, y);
+    if (prm(6u) == 0u) {
+        scratch[prm(16u) + i] = load_at(fl, 0u);
+        scratch[prm(16u) + w * h + i] = read_sample(prm(5u), prm(4u), prm(1u), x, y, 0u);
+        return;
+    }
+    let flags = prm(7u);
+    let xi = i32(x);
+    let yi = i32(y);
+    // bloom: the bright parts of 16 points round the pixel (two rings, up to 10 game pixels), soft
+    var bloom = vec3<f32>(0.0);
+    if ((flags & 1u) != 0u) {
+        let thr = f32(prm(9u));
+        var sum = vec3<f32>(0.0);
+        for (var s = 0u; s < 16u; s = s + 1u) {
+            let a = f32(s) * 2.39996323;
+            let r = 1.5 + f32(s) * 0.55;
+            let c = post_at(xi + i32(round(cos(a) * r)), yi + i32(round(sin(a) * r)), w, h);
+            let l = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+            sum = sum + c * max(l - thr, 0.0) / max(l, 1.0) * (1.0 - f32(s) / 18.0);
+        }
+        bloom = sum / 9.0 * f32(prm(8u)) / 256.0;
+    }
+    // depth of field (scenes): sharp at the depth in the middle of the picture, softer before and behind it
+    var dof_col = vec3<f32>(0.0);
+    var dof_amount = 0.0;
+    if ((flags & 2u) != 0u) {
+        let cx = i32(w / 2u);
+        let cy = i32(h / 2u);
+        var fz = 0.0;
+        for (var s = 0; s < 5; s = s + 1) {
+            fz = max(fz, post_z(cx + (s % 3 - 1) * 24, cy + (s / 3 - 1) * 16, w, h));   // the nearest of five round the middle
+        }
+        let focus = post_metres(fz);
+        let d = post_metres(post_z(xi, yi, w, h));
+        dof_amount = clamp(abs(1.0 - focus / d) * 1.4 - 0.15, 0.0, 1.0);
+        if (dof_amount > 0.0) {
+            let rmax = f32(prm(11u)) / 16.0 * dof_amount;
+            var sum = post_at(xi, yi, w, h);
+            var wsum = 1.0;
+            for (var s = 0u; s < 12u; s = s + 1u) {
+                let a = f32(s) * 2.39996323;
+                let r = rmax * sqrt((f32(s) + 0.5) / 12.0);
+                let px = xi + i32(round(cos(a) * r));
+                let py = yi + i32(round(sin(a) * r));
+                // a sharp thing in front does not bleed into what is behind it: points nearer the focus weigh less
+                let dw = clamp(abs(1.0 - focus / post_metres(post_z(px, py, w, h))) * 1.4, 0.15, 1.0);
+                sum = sum + post_at(px, py, w, h) * dw;
+                wsum = wsum + dw;
+            }
+            dof_col = sum / wsum;
+        }
+    }
+    // the camera's motion blur: 8 points along how far the picture moved since the last frame (the camera's turn)
+    var mo_col = vec3<f32>(0.0);
+    var mo_amount = 0.0;
+    if ((flags & 4u) != 0u) {
+        let v = vec2<f32>(bitcast<f32>(prm(12u)), bitcast<f32>(prm(13u)));
+        let len = length(v);
+        if (len > 0.75) {
+            mo_amount = clamp(len / 6.0, 0.0, 0.85);
+            var sum = vec3<f32>(0.0);
+            for (var s = 0; s < 8; s = s + 1) {
+                let t = (f32(s) / 7.0 - 0.5);
+                sum = sum + post_at(xi + i32(round(v.x * t)), yi + i32(round(v.y * t)), w, h);
+            }
+            mo_col = sum / 8.0;
+        }
+    }
+    // contact shadows: a short ray up the screen (the light from above), as far as half a metre at the pixel's distance; a point on
+    // it 3 to 40 cm nearer than the pixel is something standing over it (a foot over the floor, a leg by a wall). Only near by.
+    var shade = 1.0;
+    if ((flags & 16u) != 0u) {
+        let z0 = post_z(xi, yi, w, h);
+        let d0 = post_metres(z0);
+        if (d0 < 14.0) {
+            let reach = clamp(160.0 / d0, 3.0, 16.0);
+            var hit = 0.0;
+            for (var s = 1; s <= 8; s = s + 1) {
+                let t = f32(s) / 8.0;
+                let dz = d0 - post_metres(post_z(xi, yi - i32(round(reach * t)), w, h));
+                if (dz > 0.03 && dz < 0.4) {
+                    // fades with the distance to what stands over it (no hard edge where the ray stops reaching)
+                    hit = max(hit, (1.0 - t) * (1.0 - t) * (1.0 - smoothstep(0.2, 0.4, dz)));
+                }
+            }
+            shade = 1.0 - hit * f32(prm(10u)) / 256.0 * 0.5 * (1.0 - smoothstep(8.0, 14.0, d0));
+        }
+    }
+    let n = SCALE * SCALE;
+    for (var k = 0u; k < n; k = k + 1u) {
+        let c = load_at(fl, k);
+        var col = post_rgb(c) * shade;
+        if (dof_amount > 0.0) {
+            col = mix(col, dof_col, dof_amount);
+        }
+        if (mo_amount > 0.0) {
+            col = mix(col, mo_col, mo_amount);
+        }
+        col = col + bloom;
+        if ((flags & 8u) != 0u) {
+            col = mix(col, grade(col, prm(14u)), f32(prm(15u)) / 256.0);
+        }
+        let o = vec3<u32>(clamp(col, vec3<f32>(0.0), vec3<f32>(255.0)) + 0.5);
+        store(fl, k, (c & 0xFF000000u) | o.x | (o.y << 8u) | (o.z << 16u));
+    }
 }
 
 // rawdanger-recomp (v0.10.5): frame generation (interp.wgsl) needs the depth of the picture on screen, one value per game pixel,

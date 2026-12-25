@@ -1603,7 +1603,22 @@ float g_wet_others_amount = 0.0f;      // v0.10.35: the partner's (and any other
 std::vector<float> g_wet_others;
 int g_wet_age = 0;
 std::atomic<int> g_debug_view{[] { const char *v = std::getenv("PS2_DEBUG_VIEW"); return v ? std::atoi(v) : 0; }()};   // v0.10.32: PS2_DEBUG_VIEW=N starts with it (tests)   // v0.9.6 (Settings > Debug): 0 the picture, 1 the AO alone, 2 the depth, 3 the hero's capsules   // pictures since they came: the capsules of a hero no longer drawn (another scene, the title) are dropped
-std::atomic<int> g_ao{[] { const char *v = std::getenv("PS2_AO"); return v ? std::atoi(v) : 0; }()};   // 0 off, 1 light, 2 strong
+std::atomic<int> g_ao{[] { const char *v = std::getenv("PS2_AO"); return v ? std::atoi(v) : 0; }()};   // 0 off, 1 light, 2 strong, 3 high (v0.10.36)
+// v0.10.36: the picture's effects after the 3D (gs.wgsl game_post; Settings > Picture; PS2_POST="bloom,dof,motion,grade,contact")
+enum PostEffect { kPostBloom, kPostDof, kPostMotion, kPostGrade, kPostContact, kPostEffects };
+std::atomic<int> g_post[kPostEffects] = {};
+std::atomic<std::uint32_t> g_post_motion[2] = {};   // float bits: how far the picture moved since the last game step, game pixels
+const bool g_post_env = [] {
+    if (const char *v = std::getenv("PS2_POST")) {
+        int i = 0;
+        for (const char *c = v; *c && i < kPostEffects; ++i) {
+            g_post[i] = std::atoi(c);
+            while (*c && *c != ',') ++c;
+            if (*c) ++c;
+        }
+    }
+    return true;
+}();
 
 std::uint32_t entry(std::uint32_t cbp, std::uint32_t i) {   // palette entry i of a 256-entry 32-bit palette stored at cbp (CSM1)
     const std::uint32_t j = (i & 0xE7u) | ((i & 8u) << 1) | ((i & 0x10u) >> 1);
@@ -1643,6 +1658,7 @@ std::uint32_t apply(const Walk &w, std::uint32_t c, std::uint32_t z, const std::
 }
 
 void run_ao(std::uint32_t zbp, std::uint32_t zpsm);
+void run_post(std::uint32_t zbp, std::uint32_t zpsm);
 void finish_pass();
 // v0.10.3: the AO goes after the colour filter, not before it. The filter's brightness curve is steep in the dark (the haze and
 // contrast of each map's preset): AO laid under it came out two or three times as dark as set, black halos round people against
@@ -1760,6 +1776,7 @@ void run_ao(std::uint32_t zbp, std::uint32_t zpsm) {
         if ((ao > 0 || wet_on || view > 0) && gpu_on() && g_scene_bp && g_scene_bw >= 8 && g_scene_bw <= 16) {
             // the AO view shows the strong AO even with AO off
             std::uint32_t p[64] = {g_scene_bp, g_scene_bw, g_scene_bw * 64u, 448u, zbp, zpsm, ao >= 2 || view == 1 ? 245u : ao > 0 ? 170u : 0u, 80u};   // v0.8.7: radius 80 (38 hardly showed)
+            p[62] = ao >= 3 ? 1u : 0u;   // v0.10.36: high: more samples, turned at each pixel
             p[63] = static_cast<std::uint32_t>(view == 3 ? 0 : view);
             // the capsules in the picture's pixels, a quarter pixel a step, +4096 pixels so a part off the left or the top fits; each
             // capsule's share of the amount in its radius word's top byte (v0.10.35; 0 there: all of it)
@@ -1787,14 +1804,57 @@ void run_ao(std::uint32_t zbp, std::uint32_t zpsm) {
                 gpu::game_ao(q);
             }
         }
+        run_post(zbp, zpsm);
 #endif
 }
+#ifdef PS2_GPU
+// v0.10.36: bloom, depth of field (scenes: while the cinema bars were drawn in the last half second), the camera's motion blur,
+// the colour grade and contact shadows, one pass after the AO and the wet look (gs.wgsl game_post)
+void run_post(std::uint32_t zbp, std::uint32_t zpsm) {
+    const int bloom = g_post[kPostBloom].load(std::memory_order_relaxed), dof = g_post[kPostDof].load(std::memory_order_relaxed);
+    const int motion = g_post[kPostMotion].load(std::memory_order_relaxed), grade_look = g_post[kPostGrade].load(std::memory_order_relaxed);
+    const int contact = g_post[kPostContact].load(std::memory_order_relaxed);
+    if (!(bloom || dof || motion || grade_look || contact) || !gpu_on() || !g_scene_bp || g_scene_bw < 8 || g_scene_bw > 16) return;
+    std::uint32_t flags = 0;
+    if (bloom) flags |= 1u;
+    if (dof == 2) flags |= 2u;
+    if (dof == 1) {
+        g_watch_bars.store(true, std::memory_order_relaxed);
+        const std::int64_t at = g_bars_ms.load(std::memory_order_relaxed);
+        if (at && now_ms() - at < 500) flags |= 2u;
+    }
+    float mx = 0.0f, my = 0.0f;
+    if (motion) {
+        const std::uint32_t a = g_post_motion[0].load(std::memory_order_relaxed), b = g_post_motion[1].load(std::memory_order_relaxed);
+        std::memcpy(&mx, &a, 4), std::memcpy(&my, &b, 4);
+        static const char *forced = std::getenv("PS2_POST_MOTION");   // "DX,DY": a fixed blur, to look at it
+        if (forced && std::strchr(forced, ',')) mx = std::strtof(forced, nullptr), my = std::strtof(std::strchr(forced, ',') + 1, nullptr);
+        const float len = std::hypot(mx, my), most = motion >= 2 ? 32.0f : 16.0f;
+        if (len > most) mx *= most / len, my *= most / len;
+        if (motion == 1) mx *= 0.6f, my *= 0.6f;
+        if (len > 0.75f) flags |= 4u;
+    }
+    if (grade_look) flags |= 8u;
+    if (contact) flags |= 16u;
+    if (!flags) return;
+    static const bool log = std::getenv("PS2_POST_LOG") != nullptr;
+    if (log) std::fprintf(stderr, "[post] frame %llu flags %X frame bp %X bw %u depth %X psm %02X motion %.1f %.1f thread %zx draws %u\n", static_cast<unsigned long long>(trace::g_frame), flags,
+                          g_scene_bp, g_scene_bw, zbp, zpsm, mx, my, std::hash<std::thread::id>{}(std::this_thread::get_id()) & 0xFFFF, g_ao_draws);
+    std::uint32_t p[32] = {g_scene_bp, g_scene_bw, g_scene_bw * 64u, 448u, zbp, zpsm, 0u, flags};
+    p[8] = bloom >= 2 ? 160u : 100u, p[9] = bloom >= 2 ? 160u : 180u;
+    p[10] = contact >= 2 ? 200u : 130u;
+    p[11] = dof == 2 ? 6u * 16u : 8u * 16u;
+    std::memcpy(&p[12], &mx, 4), std::memcpy(&p[13], &my, 4);
+    p[14] = static_cast<std::uint32_t>(std::clamp(grade_look, 1, 5)), p[15] = 256u;
+    gpu::game_post(p);
+}
+#endif
 // v0.10.1: the frames without the depth filter (the tutorial: its filter is a glow made from the picture, so the walk above never
 // starts and the AO never ran there). The 3D is drawn into the picture with the depth test; the first textured sprite that
 // reads that picture into another buffer starts the post-processing (the glow, a copy): the 3D is finished, the HUD not drawn
 // yet, so the AO goes there, once per frame. Only when no depth filter walk was seen for 60 such frames (in the maps with the
 // filter the walk's own place is used, before the filter reads the depth).
-struct NoFilter { int zdraws = 0; int walk_seen = 60; std::uint32_t zbp = 0, zpsm = 0x30, fbp = ~0u, fbw = 0; std::uint64_t xyoffset = 0; };
+struct NoFilter { int zdraws = 0; int walk_seen = 60; std::uint32_t zbp = 0, zpsm = 0x30, fbp = ~0u, fbw = 0; std::uint64_t xyoffset = 0; std::uint32_t copies[4] = {~0u, ~0u, ~0u, ~0u}; int ncopies = 0; };
 NoFilter g_nofilter;
 void note_depth_draw(const Context &c, std::uint32_t fbp, std::uint32_t fbw) {   // a draw with the depth test into a 32-bit picture wider than a page
     NoFilter &n = g_nofilter;
@@ -1805,10 +1865,19 @@ void note_depth_draw(const Context &c, std::uint32_t fbp, std::uint32_t fbw) {  
     ++n.zdraws;
     n.zbp = static_cast<std::uint32_t>(c.zbuf & 0x1FFu) * 32u, n.zpsm = 0x30u | (static_cast<std::uint32_t>(c.zbuf >> 24) & 0xFu);
 }
-void note_picture_read(std::uint32_t fbp, std::uint32_t tbp) {   // a textured sprite: does it read the finished 3D picture?
+void note_picture_read(std::uint32_t fbp, std::uint32_t tbp, std::uint32_t) {   // a textured sprite: does it read the finished 3D picture?
     NoFilter &n = g_nofilter;
+    if (tbp == n.fbp && fbp != n.fbp) {   // v0.10.36: the buffers the 3D picture is copied into (the water's distortion)
+        bool known = false;
+        for (std::uint32_t b : n.copies) known = known || b == fbp;
+        if (!known) n.copies[n.ncopies++ % 4] = fbp;
+    }
     if (tbp != n.fbp || fbp == n.fbp || n.zdraws < 100 || n.fbw < 10) return;   // (a narrower 3D picture: a picture in the picture)
     const std::uint32_t draws = static_cast<std::uint32_t>(n.zdraws);
+    // v0.10.36: with no filter walk the AO no longer runs here: the picture is read several times a frame where the water runs
+    // (its copy for the distortion, mid-3D) and once more after the HUD, and the AO and the effects ran at each read (five
+    // times a frame in the hotel's flooded hall with the PS2 filter off; the HUD greyed by the colour grade). note_flat_draw.
+    if (n.walk_seen <= 0) return;   // (the HUD faded out by the dynamic HUD is still drawn, with less alpha: its first piece comes)
     g_ao_draws = draws;
     n.zdraws = 0;   // once per frame: the next frame's 3D counts again
     if (n.walk_seen > 0) {
@@ -1822,6 +1891,34 @@ void note_picture_read(std::uint32_t fbp, std::uint32_t tbp) {   // a textured s
         return;
     }
     g_scene_bp = n.fbp, g_scene_bw = n.fbw, g_scene_xyoffset = n.xyoffset;   // the 3D picture (not the last buffer drawn into)
+    run_ao(n.zbp, n.zpsm);
+}
+// v0.10.36: with no filter walk (the PS2 filter off, the tutorial), the AO and the effects go before the first flat sprite drawn
+// into the 3D picture after its 3D (no depth test, or "always"), not textured from a copy of the picture: the HUD's first piece,
+// the cinema bars. Once a frame: the depth draws count again from there.
+void note_flat_draw(const Context &c, std::uint32_t fbp, bool sprite, bool textured) {
+    NoFilter &n = g_nofilter;
+    static const char *flat_log = std::getenv("PS2_FLAT_LOG");
+    if (flat_log && trace::g_frame == std::strtoull(flat_log, nullptr, 10) && fbp == n.fbp)
+        std::fprintf(stderr, "[flat] sprite %d after %d depth draws: test %llX tex0 %llX alpha %llX xyoff %llX copies %X %X\n", sprite ? 1 : 0, n.zdraws,
+                     static_cast<unsigned long long>(c.test), static_cast<unsigned long long>(c.tex0), static_cast<unsigned long long>(c.alpha),
+                     static_cast<unsigned long long>(c.xyoffset), n.copies[0], n.copies[1]);
+    if (!sprite || fbp != n.fbp || n.zdraws < 100 || n.fbw < 10 || n.walk_seen > 0) return;
+    const std::uint64_t test = c.test;
+    if (((test >> 16) & 1u) && ((test >> 17) & 3u) != 1u) return;   // depth-tested: still the 3D
+    // a copy of the 3D picture laid back (the water's distortion mid-3D, textured from the copy, no alpha test): still the 3D. The
+    // HUD's pieces have the alpha test on (the hotel's flooded hall: 3000D after 3785 depth draws); the cinema bars are untextured.
+    if (!(test & 1u)) {   // (the PRIM word can say untextured for these; tex0 is what counts)
+        const std::uint32_t tbp = static_cast<std::uint32_t>(c.tex0) & 0x3FFFu;
+        for (std::uint32_t b : n.copies)
+            if (b != ~0u && tbp >= b && tbp < b + 0x800u) return;
+    }
+    static const bool log = std::getenv("PS2_POST_LOG") != nullptr;
+    if (log) std::fprintf(stderr, "[post] flat sprite after %d depth draws: test %llX tex0 %llX alpha %llX\n", n.zdraws, static_cast<unsigned long long>(c.test),
+                          static_cast<unsigned long long>(c.tex0), static_cast<unsigned long long>(c.alpha));
+    g_ao_draws = static_cast<std::uint32_t>(n.zdraws);
+    n.zdraws = 0;
+    g_scene_bp = n.fbp, g_scene_bw = n.fbw, g_scene_xyoffset = n.xyoffset;
     run_ao(n.zbp, n.zpsm);
 }
 bool step(const State &s, std::uint64_t attr) {
@@ -1839,14 +1936,15 @@ bool step(const State &s, std::uint64_t attr) {
             while (i < std::min(g_last_n, 8) && g_last_bp[i] != fbp) ++i;
             if (i == std::min(g_last_n, 8)) i = g_last_n++ % 8;
             g_last_bp[i] = fbp, g_last_bw[i] = fbw;
-            if (sprite && textured) note_picture_read(fbp, tbp);
+            if (sprite && textured) note_picture_read(fbp, tbp, fbw);
             if (fpsm == 0x00) {
+                note_flat_draw(c, fbp, sprite, textured);   // v0.10.36 (before g_scene_bp moves: the AO's picture)
                 g_scene_bp = fbp, g_scene_bw = fbw, g_scene_xyoffset = c.xyoffset;
                 note_depth_draw(c, fbp, fbw);
             }
             return true;
         }
-        if (sprite && textured) note_picture_read(fbp, tbp);
+        if (sprite && textured) note_picture_read(fbp, tbp, fbw);
         const std::uint32_t zbp = static_cast<std::uint32_t>(c.zbuf & 0x1FFu) * 32u;
         // the walk starts: the first page of the depth (or, v0.10.17, of the 3D picture: the maps without a depth stage) copied as
         // 16-bit into a 64-wide buffer
@@ -4364,7 +4462,14 @@ void set_fog(int mode) { if (mode != ps2::gs::g_fog_mode.load(std::memory_order_
 int fog() { return ps2::gs::g_fog_mode.load(std::memory_order_relaxed); }
 void set_debug_view(int view) { ps2::gs::rdfilter::g_debug_view = std::clamp(view, 0, 3); }
 int debug_view() { return ps2::gs::rdfilter::g_debug_view.load(); }
-void set_ambient_occlusion(int level) { ps2::gs::rdfilter::g_ao.store(std::clamp(level, 0, 2), std::memory_order_relaxed); }
+void set_ambient_occlusion(int level) { ps2::gs::rdfilter::g_ao.store(std::clamp(level, 0, 3), std::memory_order_relaxed); }
+void set_post_effect(int which, int value) { if (which >= 0 && which < ps2::gs::rdfilter::kPostEffects) ps2::gs::rdfilter::g_post[which].store(std::max(value, 0), std::memory_order_relaxed); }
+int post_effect(int which) { return which >= 0 && which < ps2::gs::rdfilter::kPostEffects ? ps2::gs::rdfilter::g_post[which].load(std::memory_order_relaxed) : 0; }
+void set_post_motion(float dx, float dy) {
+    std::uint32_t a, b;
+    std::memcpy(&a, &dx, 4), std::memcpy(&b, &dy, 4);
+    ps2::gs::rdfilter::g_post_motion[0].store(a, std::memory_order_relaxed), ps2::gs::rdfilter::g_post_motion[1].store(b, std::memory_order_relaxed);
+}
 int ambient_occlusion() { return ps2::gs::rdfilter::g_ao.load(std::memory_order_relaxed); }
 void set_game_filter_pass(int mode) { ps2::gs::rdfilter::g_mode.store(mode ? 1 : 0, std::memory_order_relaxed); }
 int game_filter_pass() { return ps2::gs::rdfilter::g_mode.load(std::memory_order_relaxed); }

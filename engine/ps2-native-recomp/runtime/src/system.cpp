@@ -534,6 +534,12 @@ void apply_patches(bool boot) {
             const Patch &p = g_options.wide_patches[i];
             write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
         }
+    // v0.10.36: the pause box's words (pnach [Pause menu: PC rows], its pages): the game's own sizes until a page writes others, so
+    // the box is right even before the engine's frame step first runs
+    if (ld32(0x182974u) == 0x8C047E40u && ld32(0x7E40u) == 0) {
+        constexpr std::uint32_t kGameWords[] = {0x100, 0xC6, 0x82, 0x74, 0x11, 0xD, 0xE, 0x12, 0x10, 0x12, 0x14, 0x14, 0x16, 0xC6, 0x100};
+        for (std::size_t i = 0; i < std::size(kGameWords); ++i) st32(0x7E40u + 4u * i, kGameWords[i]);
+    }
 }
 
 // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
@@ -2404,9 +2410,115 @@ constexpr Row kRows[] = {{"SETTINGS", "Picture, sound, controls and game options
 constexpr int kCount = 2 + static_cast<int>(std::size(kRows));
 // the pnach section is in the program (its word in memory: the program is loaded patched)
 bool on() { return ld32(kPatched) == kPatchedWord; }
+
+// v0.10.36: the box's pages. With the section's newer words in the program (pages_patched) the box reads its frame, its rows' place
+// and its text sizes from words at 0x7E40 (geometry() writes the game's own values there, or a page's); a page is the PC settings'
+// current page (host/window.cpp, quickmenu::Menu::lines), its rows and help lines written as the box's own records, its title over
+// the box's PAUSE (the title record's text pointer, 0x3D9F84, put back when the page closes). The box's cursor is set from the page.
+constexpr std::uint32_t kVars = 0x7E40u, kTitleText = 0x3D9F84u;
+constexpr std::uint32_t kPageList = 0xF4040u /* the box's list (the section's words point the box there) */, kPageRecords = 0xF4900u, kPageTitle = 0xF4BC0u, kPageTexts = 0xF4C00u, kPageTextsEnd = 0xF6000u;
+constexpr int kPageRows = 7;
+bool pages_patched() { return ld32(0x182974u) == 0x8C047E40u; }
+std::mutex g_page_lock;
+struct Page {
+    bool on = false;
+    std::string title;
+    std::vector<std::string> text, help;
+    int cursor = 0;
+} g_page;
+std::uint32_t g_title_was = 0;   // the PAUSE record's own text pointer while a page shows (0: not moved)
+// the box's frame (x, y, width, height: the inside; the game draws its border about 15 pixels round it), the rows' column and
+// first line (text cells), the title's line, the glyph and advance of the title and rows, and of the help line
+// (and the cursor's x: its line is the game's own, (cursor + 13) * 18, so a page keeps the first line 13 and 18 pixels a line)
+struct Geometry { std::uint32_t x, y, w, h, column, first, glyph_w, glyph_h, step_x, step_y, help_glyph, help_step_x, help_step_y, title_y, cursor_x; };
+constexpr Geometry kGame = {0x100, 0xC6, 0x82, 0x74, 0x11, 0xD, 0xE, 0x12, 0x10, 0x12, 0x14, 0x14, 0x16, 0xC6, 0x100};
+void put_geometry(const Geometry &g) {
+    const std::uint32_t words[] = {g.x, g.y, g.w, g.h, g.column, g.first, g.glyph_w, g.glyph_h, g.step_x, g.step_y, g.help_glyph, g.help_step_x, g.help_step_y, g.title_y, g.cursor_x};
+    for (std::size_t i = 0; i < std::size(words); ++i)
+        if (ld32(kVars + 4u * i) != words[i]) st32(kVars + 4u * i, words[i]);
+}
+// the box's font has the printable ASCII letters: anything else becomes a space or its nearest letter, and a line longer than the
+// box takes is cut with ".."
+std::string box_text(const std::string &s, std::size_t most) {
+    std::string out;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(s[i]);
+        if (ch >= 0x20 && ch < 0x7F) out += static_cast<char>(ch);
+        else if (ch >= 0xC0) {   // a UTF-8 letter: its lead byte stands for a space, its continuation bytes are dropped
+            out += ' ';
+        }
+    }
+    if (out.size() > most) {
+        std::size_t cut = out.rfind(' ', most - 2);
+        if (cut == std::string::npos || cut < most / 2) cut = most - 2;
+        out = out.substr(0, cut) + "..";
+    }
+    return out;
+}
+bool write_page() {
+    std::lock_guard<std::mutex> hold(g_page_lock);
+    if (!g_page.on || g_page.text.empty()) return false;
+    const Page &p = g_page;
+    const int n = std::min(static_cast<int>(p.text.size()), kPageRows);
+    // the rows' size: 12 x 17 glyphs, 12 pixels a letter cell, 18 a line (the game's own: 14 x 18, 16, 18); the font is narrower than
+    // its cells (about 9 pixels a letter at 12), so the box is sized by that
+    constexpr int kStepX = 12, kStepY = 18, kFirst = 13, kMostLetters = 64, kHelpLetters = 70;
+    constexpr float kLetterW = 9.0f;
+    std::size_t longest = box_text(p.title, kMostLetters).size();
+    std::vector<std::string> rows(static_cast<std::size_t>(n)), helps(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        rows[static_cast<std::size_t>(i)] = box_text(p.text[static_cast<std::size_t>(i)], kMostLetters);
+        helps[static_cast<std::size_t>(i)] = box_text(i < static_cast<int>(p.help.size()) ? p.help[static_cast<std::size_t>(i)] : "", kHelpLetters);
+        longest = std::max(longest, rows[static_cast<std::size_t>(i)].size());
+    }
+    const int text_w = static_cast<int>(static_cast<float>(longest) * kLetterW) + 8;
+    const int column = std::max(2, (640 - text_w) / 2 / kStepX);
+    const int left = column * kStepX - 4, width = std::max(text_w + 8, 130);
+    const int top = kFirst * kStepY - 30, bottom = (kFirst + n) * kStepY;
+    put_geometry({static_cast<std::uint32_t>(left), static_cast<std::uint32_t>(top), static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(bottom - top + 2),
+                  static_cast<std::uint32_t>(column), kFirst, 12, 17, kStepX, kStepY, 12, 12, 16, static_cast<std::uint32_t>(top), static_cast<std::uint32_t>(column * kStepX - 16)});
+    // the texts, the records (the game's form: flags, text, voice, voiced, number, three zeros) and the list
+    std::uint32_t text = kPageTexts;
+    const auto put = [&](const std::string &s) {
+        const std::uint32_t at = text;
+        for (char ch : s) if (text < kPageTextsEnd - 1) st8(text++, static_cast<std::uint8_t>(ch));
+        st8(text++, 0);
+        text = (text + 3u) & ~3u;
+        return at;
+    };
+    for (int i = 0; i < n; ++i)
+        for (int k = 0; k < 2; ++k) {
+            const std::uint32_t rec = kPageRecords + static_cast<std::uint32_t>(i * 2 + k) * 0x20u;
+            st32(rec, 0x0100FFFFu);
+            st32(rec + 4, put(k ? helps[static_cast<std::size_t>(i)] : rows[static_cast<std::size_t>(i)]));
+            for (std::uint32_t o = 8; o < 0x20; o += 4) st32(rec + o, o == 0x10 ? 0xFFFFFFFFu : 0u);
+            st32(kPageList + 8u * static_cast<std::uint32_t>(i) + 4u * static_cast<std::uint32_t>(k), rec);
+        }
+    // the title
+    {
+        const std::string t = box_text(p.title, kMostLetters);
+        std::uint32_t at = kPageTitle;
+        for (char ch : t) st8(at++, static_cast<std::uint8_t>(ch));
+        st8(at, 0);
+        if (!g_title_was) g_title_was = ld32(kTitleText);
+        if (ld32(kTitleText) != kPageTitle) st32(kTitleText, kPageTitle);
+    }
+    for (std::uint32_t c : kCounts) st32(c, static_cast<std::uint32_t>(n));
+    const std::uint32_t box = ld32(kObject);
+    if (box >= 0x100000u && box < 0x2000000u) st32(box + 0x84, static_cast<std::uint32_t>(std::clamp(p.cursor, 0, n - 1)));
+    return true;
+}
+bool page_list_now() { std::lock_guard<std::mutex> hold(g_page_lock); return g_page.on && !g_page.text.empty(); }
+
+
 // each frame of the window while the box can show: the lists (the game's own rows copied in, they hold the help that fits the form)
 void write() {
     if (!on()) return;
+    if (pages_patched()) {
+        if (write_page()) return;
+        put_geometry(kGame);   // (also before the box first shows: the words are 0 until written)
+        if (g_title_was) st32(kTitleText, g_title_was), g_title_was = 0;
+    }
     static bool texts = false;
     std::uint32_t text = kTexts;
     const auto put = [&](const char *s) {
@@ -2790,6 +2902,14 @@ struct FreeCameraSetup {
 };
 FreeCameraSetup g_free_camera_setup;
 }  // namespace
+// v0.10.36: the pause box's pages (see pause_rows)
+bool pause_pages_available() { return pause_rows::on() && pause_rows::pages_patched(); }
+void set_pause_page(bool on, const std::string &title, const std::vector<std::string> &text, const std::vector<std::string> &help, int cursor) {
+    std::lock_guard<std::mutex> hold(pause_rows::g_page_lock);
+    pause_rows::g_page.on = on;
+    if (!on) return;
+    pause_rows::g_page.title = title, pause_rows::g_page.text = text, pause_rows::g_page.help = help, pause_rows::g_page.cursor = cursor;
+}
 bool free_camera_available() {
     return g_free_camera.set && ld32(g_free_camera.at) == (0x0C000000u | (((kHostCallBase + 4u * g_free_camera.call) >> 2) & 0x03FFFFFFu));
 }

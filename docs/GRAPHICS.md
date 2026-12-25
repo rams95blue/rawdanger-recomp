@@ -240,18 +240,47 @@ not.
 
 | Effect | Possible? | What it would take |
 |---|---|---|
-| Better ambient occlusion (ground-truth AO, normals from the depth) | Yes | The current pass, with normals rebuilt from the depth's neighbours and a horizon search; more cost at high resolutions |
-| Bloom (bright lights glowing) | Yes | Two or three passes at a quarter of the size on the finished picture; the game's own glow filter has to be kept apart (it already glows some scenes) |
-| Depth of field in cutscenes | Yes | The depth, and the focus taken from the speaking character's head bone; blur only while a scene's bars are up |
-| Contact shadows under the characters | Yes, limited | The depth and the characters' light direction (known); short screen-space rays near the feet; walls and props have no light to cast from |
-| Motion blur | Yes | Frame generation already computes how each pixel moves (camera and the hero's limbs) |
-| Colour grading (looks, LUTs) | Yes | One table lookup in the presentation pass (Settings > Picture "Look" already has a few) |
+| Better ambient occlusion (ground-truth AO, normals from the depth) | Done, v0.10.36 (*high*) | 24 samples on three rings, turned per pixel; a horizon search with rebuilt normals is still a step further |
+| Bloom (bright lights glowing) | Done, v0.10.36 | One gather of 16 points round each pixel (up to 10 game pixels) before the HUD; the game's own glow still runs after it |
+| Depth of field in cutscenes | Done, v0.10.36 | Focus on the nearest of five points round the middle of the picture; only while the cinema bars are drawn (or *always*). The speaker's head bone as the focus is a next step |
+| Contact shadows under the characters | Done, limited, v0.10.36 | A short ray up the screen (the light from above), 3 to 40 cm creases within 14 m; not the characters' real light direction |
+| Motion blur | Done, the camera's, v0.10.36 | From the camera's turn and tilt (its view direction, each frame); the limbs' own motion (frame generation's) is not used |
+| Colour grading (looks, LUTs) | Done, v0.10.36 | Five looks worked out per pixel before the HUD (the HUD keeps its colours) |
 | Reflections on wet floors (screen space) | Hard | Floors' normals guessed from the depth, the wet floors marked by hand; would show the screen's edge and the HUD's absence |
 | Light shafts, volumetric fog | Hard | No light sources in the picture; would need the game's map lights read from memory first |
 | Ray tracing, relighting, real shadows for the world | No | The world's geometry never reaches the renderer as a world: only screen-space triangles of each frame |
 | Higher-detail textures | Yes, done | Texture packs (docs/TEXTURE_PACKS.md) |
 
-The first five are the candidates for the next versions, each a switch in Settings > Picture and a line in docs/DEBUG.md.
+The first six are in v0.10.36, each a switch in Settings > Picture (below).
+
+## The picture's effects (v0.10.36)
+
+One more GPU pass on the finished 3D picture, after the ambient occlusion and the wet look and **before the HUD** (gs.wgsl
+`game_post`, gpu.cpp `game_post`, gs.cpp `run_post`). It runs in two dispatches: the first copies each game pixel's colour (its
+first sample) and depth into the scratch area, the second reads its neighbours from there and blends the result into every
+sample of the pixel (so the supersampling's detail stays where an effect leaves it alone). Only with the GPU renderer.
+
+| Setting (Settings > Picture, keys.ini) | Values | What it does |
+|---|---|---|
+| Ambient occlusion (`ambient_occlusion`) | off, light, strong, **high** | *high*: the strong amount with 24 samples on three rings turned a different way at each pixel (interleaved gradient noise), so the rings' steps do not band |
+| Contact shadows (`contact_shadows`) | off, light, strong | 8 steps up the screen, as far as half a metre at the pixel's distance (3 to 16 game pixels); a point 3 to 40 cm nearer than the pixel is something standing over it; fades with the distance to it and past 8 to 14 m |
+| Bloom (`bloom`) | off, soft, strong | the parts brighter than a threshold (180 soft, 160 strong) of 16 points on a spiral up to 10 game pixels round, added on |
+| Depth of field (`depth_of_field`) | off, **in scenes** (default), always | sharp at the depth of the nearest of five points round the middle; blur grows with how far before or behind (up to 8 game pixels in scenes, 6 always); a sharp thing in front does not bleed into the blur behind it. *In scenes*: while the cinema bars were drawn in the last half second (the bars are detected even when hidden) |
+| Motion blur (`motion_blur`) | off, light, strong | 8 points along how far the picture moved: the camera's turn and tilt (its view direction, 0x5FD7D0 + 0x1B0, each video frame, smoothed) times the pixels a radian makes at the field of view, over 1/30 s; a jump of more than 0.35 radians is a cut, not a turn; light 60 % and at most 16 pixels, strong at most 32 |
+| Colour grade (`colour_grade`) | off, film, cold, warm, bleach, noir | film: a soft S curve, cool shadows and warm lights; cold: less colour, a blue cast; warm: late sun; bleach bypass: hard contrast, little colour; noir: black and white |
+
+Checked on the CPU Vulkan driver here: each effect alone in the hotel's flooded hall (frame 17940 of the test states), the bridge
+(6900) and the station (12400, pause box open: the box and the HUD untouched), the forced motion blur (`PS2_POST_MOTION=20,0`)
+and the HUD's colours under the noir grade.
+
+**Fixed with it: the AO ran four or five times a frame with the PS2 filter off.** Without the game's depth filter (the PS2
+post-processing filter off in Settings > Picture, or the tutorial) the AO went where the finished picture was first read; in the
+flooded hall the picture is read twice in the middle of the 3D (copies for the water's distortion, laid back afterwards) and
+once after the HUD, and the AO ran at each read: darker each time, on the water's copies and on the HUD. The noir grade showed it
+(the HUD grey, the picture far too dark). Now it runs once, before the first flat sprite drawn into the picture after its 3D (no
+depth test or "always", and not a copy of the picture laid back: the HUD's first piece, alpha-tested, after 3,785 depth draws
+there). The faded HUD of the dynamic HUD is still drawn (with less alpha), so the point comes in every frame. This may be the AO
+"odd in some maps" and the black spots on the ground in the rain of the reports (ROADMAP 22a, 22b).
 
 ## Distance fog (v0.10.29)
 

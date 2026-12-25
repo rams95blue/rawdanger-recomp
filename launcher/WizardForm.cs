@@ -359,13 +359,13 @@ namespace RawDangerLauncher
                 "The PC port with everything this project adds, all switched in the game (F1):\n"
                 + "   - both voice tracks (English, Japanese 48 kHz), Extra voices, US or Japanese textures, logo and cut films\n"
                 + "   - mouse look, your own camera or the fixed ones, first person with your body, the taxi driven with the keys\n"
-                + "   - any resolution, 16:9 with the HUD in shape, frame generation, ambient occlusion, wet clothes, lens rain, fog\n"
+                + "   - any resolution, 16:9 with the HUD in shape, frame generation, AO, bloom, depth of field, film looks, wet clothes\n"
                 + "   - live map, a HUD that steps aside, achievements, Japanese subtitles, fast loading, the developers' menus\n"
                 + "Built from five discs: your US, European and Japanese game discs and the two Japanese demos. They are only read.",
                 "このプロジェクトのすべての機能を入れたPC版。すべてゲーム内（F1）で切り替えられます：\n"
                 + "   - 両方の音声（英語、日本語オリジナル 48 kHz）、追加ボイス、北米版または日本版のテクスチャ・ロゴ・カットされた映像\n"
                 + "   - マウス視点、固定カメラの代わりに自由なカメラ、体が見える一人称視点、キーで運転できるタクシー\n"
-                + "   - 自由な解像度、HUDの形を保つ16:9、フレーム生成、アンビエントオクルージョン、濡れる服、レンズの雨、霧\n"
+                + "   - 自由な解像度、HUDの形を保つ16:9、フレーム生成、AO、ブルーム、被写界深度、フィルムルック、濡れる服\n"
                 + "   - ライブマップ、邪魔にならないHUD、実績、日本語字幕、高速ロード、ノークリップ、開発者メニュー\n"
                 + "北米版・欧州版・日本版のゲームディスクと日本の体験版2枚の計5枚から作ります。ディスクは読み込むだけです。"),
                 28, 48, 840, 118, new Font(Lang.UiFont, 9.5f), Text1));

@@ -132,8 +132,14 @@ void set_debug_text(bool on);
 // the next frame
 void set_game_filter_pass(int mode);
 // rawdanger-recomp: ambient occlusion from the game's depth before its colour filter (0 off, 1 light, 2 strong; the GPU only)
-void set_ambient_occlusion(int level);
+void set_ambient_occlusion(int level);   // 0 off, 1 light, 2 strong, 3 high (v0.10.36)
 int ambient_occlusion();
+// v0.10.36: the picture's effects after the 3D: 0 bloom (0 off, 1 soft, 2 strong), 1 depth of field (0 off, 1 in scenes, 2 always),
+// 2 motion blur (0 off, 1 light, 2 strong), 3 colour grade (0 off, 1 film, 2 cold, 3 warm, 4 bleach bypass, 5 noir), 4 contact
+// shadows (0 off, 1 light, 2 strong)
+void set_post_effect(int which, int value);
+int post_effect(int which);
+void set_post_motion(float dx, float dy);   // how far the picture moved since the last game step (the camera's turn), game pixels
 // rawdanger-recomp: the wet look: how wet the hero is (0 to 1) and the hero's limbs as capsules in GS window coordinates, 7 floats
 // each (x0, y0, x1, y1, radius, nearest depth, farthest depth); darkened in the AO pass (the GPU only)
 void set_wet_look(float amount, const float *capsules, int count);   // v0.10.35: 8 floats a capsule (the 8th: its share of `amount`, 0 ... 1)

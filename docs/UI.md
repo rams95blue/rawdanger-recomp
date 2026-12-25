@@ -123,6 +123,25 @@ The engine's text layer (pnach section `[Engine text layer]`) replaces the call 
 
 The pnach section `[Pause menu: PC rows]` points variant 2 at a longer list (0xF4040) and raises its count and box height. The engine adds SETTINGS, CONTROLS and DEBUG, and opens the matching page on Cross.
 
+### The PC pages drawn by the game (v0.10.36)
+
+SETTINGS, CONTROLS and DEBUG open **in the pause box itself**, drawn by the game's own box code in its font, not by the PC
+overlay: the box grows to the page's longest line, its title says the page ("SETTINGS  DISPLAY", "CONTROLS", "DEBUG"), seven rows
+show at a time (with "^" / "v" where the list goes on), the red arrow and the white row are the game's, and the line under the box
+is the row's hint. Up / Down choose, Left / Right change a value, Cross picks, Tab / L1 / R1 switch the tabs, Circle / Esc go back
+to the box. The rows are the F1 menu's own (the same list, values and hints), so every setting is in both places.
+
+How: the pnach section turns the box code's sizes into reads of engine words (`lw reg, 0x7Exx($zero)`), so the box can be any
+size without a new build: 0x7E40 box x, 0x7E44 y, 0x7E48 width, 0x7E4C height (0x182974-0x182984), 0x7E50 the text column
+(0x1841B4), 0x7E54 the first line (0x1841A4), 0x7E58-0x7E64 the title's glyph size and advance (0x18291C-0x182930), 0x7E68-0x7E70
+the hint's (0x182954-0x182968), 0x7E74 the title's line (0x182A2C), 0x7E78 the arrow's x (0x1844A4). The engine writes the game's
+own values there when no page is open (the box is as it was, byte for byte), and a page's values while one is. The page's rows
+are records at 0xF4900, their texts at 0xF4C00, its title at 0xF4BC0 (the title pointer 0x3D9F84 pointed there while the page
+is open). The game keeps running under the page (as under the box). Without the section's new words (an older game build) the
+pages open as the PC overlay in the Options look, as before. The game's own Options screen (scene 16) cannot be opened from the
+box: asked for from the game (scene 21, with "the one before" set to the in-game menu's 23) it opens, but going back to 21 ends
+the game (a white screen, then GAME OVER).
+
 ## Options screen (scene 16)
 
 - The overlay is loaded at 0x738600. Its help line text is at 0x73D6D0.
@@ -243,6 +262,8 @@ player index 0x48F3E4, character table 0x5EAC80 (position at +0x40/+0x44/+0x48, 
 | 0x80000 to 0x8xxxx | native Options rows |
 | 0xF0000 to 0xF1FFF | engine message records |
 | 0xF4040 / 0xF4100 / 0xF4300 | pause list, its records, its texts |
+| 0xF4900 / 0xF4BC0 / 0xF4C00-0xF5FFF | v0.10.36: the pause pages' records, title, texts |
+| 0x7E40-0x7E78 | v0.10.36: the pause box's sizes (read by its code) |
 | 0xF6000 | text layer strings (4 KB) |
 | 0xFF000 | subtitle blanks |
 

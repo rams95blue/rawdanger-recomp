@@ -68,8 +68,8 @@ std::vector<unsigned char> smaa_tables();  // smaa_tables.cpp (rawdanger-recomp)
 
 namespace {
 
-enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kGameFilter, kGameAo, kInterpDepth, kZMerge, kPipelines };
-const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "game_filter", "game_ao", "interp_depth", "zmerge"};
+enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kGameFilter, kGameAo, kInterpDepth, kZMerge, kGamePost, kPipelines };
+const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "game_filter", "game_ao", "interp_depth", "zmerge", "game_post"};
 
 constexpr std::uint32_t kParamStride = 256;
 constexpr std::uint32_t kClutSlots = 2048;
@@ -8493,6 +8493,35 @@ void game_ao(const std::uint32_t *p) {
     for (std::size_t i = 0; i < record.size(); ++i) record[i] = p[i];
     g_param_records.push_back(record);
     dispatch_linear(kGameAo, static_cast<std::uint32_t>(w * h), static_cast<std::uint32_t>(g_param_records.size() - 1));   // v0.10.3: one run a game pixel (each does its samples)
+}
+
+// rawdanger-recomp (v0.10.36): the picture's effects after the 3D (gs.wgsl game_post): the colours and the depth copied into the
+// scratch area (from word 0: nothing else holds it between two of these runs), then the effects read their neighbours there
+void game_post(const std::uint32_t *p) {
+    g_why = kWhyCopy;
+    flush_all();
+    g_why = kWhyFlush;
+    const int w = static_cast<int>(p[2]), h = static_cast<int>(p[3]);
+    if (2ull * static_cast<std::uint64_t>(w) * h > g_copy_words) return;
+    const Range frame = pages(p[0], p[1], 0x00, 0, 0, w - 1, h - 1);
+    if (g_live) {
+        const Range depth = pages(p[4], p[1], p[5], 0, 0, w - 1, h - 1);
+        hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+        hw::live_reader(depth.lo, depth.hi);
+        hw::live_reader(frame.lo, frame.hi);
+        hw::live_writer(frame.lo, frame.hi);
+        hw::pal_write(p[0], p[1], 0x00, 0, 0, w - 1, h - 1);
+    }
+    if (hwcache::g_on) hwcache::write_region(p[0], p[1], 0x00, 0, 0, w - 1, h - 1, hwcache::kCopy);
+    mark_rendered(frame);
+    if (g_dec_on) stamp_pages(frame, true);
+    for (std::uint32_t phase = 0; phase < 2; ++phase) {
+        std::array<std::uint32_t, kParamStride / 4> record{};
+        for (std::size_t i = 0; i < 32; ++i) record[i] = p[i];
+        record[6] = phase, record[16] = 0;
+        g_param_records.push_back(record);
+        dispatch_linear(kGamePost, static_cast<std::uint32_t>(w * h), static_cast<std::uint32_t>(g_param_records.size() - 1));
+    }
 }
 
 namespace { void copy_buffer(WGPUBuffer from, std::uint64_t from_offset, WGPUBuffer to, std::uint64_t to_offset, std::uint64_t bytes); }
