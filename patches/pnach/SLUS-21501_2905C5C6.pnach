@@ -143,12 +143,12 @@ patch=1,EE,E0010000,extended,00007F14
 patch=1,EE,003272FC,word,2004003F
 
 [Pause menu: PC rows]
-description=The game's own pause box (Start while playing) gets three more rows between CONTINUE and EXIT: SETTINGS, CONTROLS (keys and controller buttons) and DEBUG, which open those pages of the PC settings in the game's look (rawdanger-recomp v0.10.28, docs/UI.md). The box draws its rows from a list of (row, help line) records (in play 0x3A86B0) and takes its count from 0x48BFF4; RawDangerPC.exe's engine writes a longer list at 0xF4040 (memory below the program, unused), with the game's CONTINUE and EXIT around its rows, and the count. These words point the box at that list, move EXIT's check from the second row to the fifth (the game's Cross on rows 2 to 4 does nothing; the engine takes it) and make the box taller; since v0.10.36 its size, its rows' place and its text sizes come from words the engine writes, so that SETTINGS, CONTROLS and DEBUG open as pages drawn by the box itself. The tutorial's pause box (its own list 0x3A86D0, its cursor shared with its Yes / No question) stays as it was. Built in (code).
+description=The game's own pause box (Start while playing) gets four more rows between CONTINUE and EXIT: SETTINGS, CONTROLS (keys and controller buttons) and DEBUG, which open those pages of the PC settings in the game's look, and QUIT TO DESKTOP (v0.10.42: Cross twice closes the game) (rawdanger-recomp v0.10.28, docs/UI.md). The box draws its rows from a list of (row, help line) records (in play 0x3A86B0) and takes its count from 0x48BFF4; RawDangerPC.exe's engine writes a longer list at 0xF4040 (memory below the program, unused), with the game's CONTINUE and EXIT around its rows, and the count. These words point the box at that list, move EXIT's check from the second row to the sixth (v0.10.42; the fifth before) (the game's Cross on rows 2 to 5 does nothing; the engine takes it) and make the box taller; since v0.10.36 its size, its rows' place and its text sizes come from words the engine writes, so that SETTINGS, CONTROLS and DEBUG open as pages drawn by the box itself. The tutorial's pause box (its own list 0x3A86D0, its cursor shared with its Yes / No question) stays as it was. Built in (code).
 // 0x00182AA0 / 0x00182AC0: lui $a2, 0x3B / addiu $a2, $a2, -0x7950 (the list 0x3A86B0) -> 0xF4040
 patch=1,EE,00182AA0,word,3C06000F
 patch=1,EE,00182AC0,word,24C64040
-// 0x00183454: addiu $v1, $zero, 1 (EXIT is row 1, in the box's step 0x183380) -> 4
-patch=1,EE,00183454,word,24030004
+// 0x00183454: addiu $v1, $zero, 1 (EXIT is row 1, in the box's step 0x183380) -> 5 (v0.10.42; 4 before QUIT TO DESKTOP)
+patch=1,EE,00183454,word,24030005
 // 0x00182984: addiu $a3, $zero, 0x4A (the box's height) -> 0x74
 patch=1,EE,00182984,word,24070074
 // v0.10.36: the box's pages (SETTINGS, CONTROLS and DEBUG drawn by the box itself): its size and place, the rows' column and first

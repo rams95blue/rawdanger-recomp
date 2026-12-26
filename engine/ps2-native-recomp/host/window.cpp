@@ -190,6 +190,12 @@ struct NativeRow {
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
 } g_native_row;
 bool g_native_label = false, g_native_label_selected = false;
+// v0.10.42: EXIT on the title screen's list (reverse engineered: the title is the overlay RD_TITLE at 0x744000, scene 11; its list's
+// count is the halfword at 0x490794 (gp - 0x36DC; 4 for START GAME, LOAD GAME, TUTORIAL, OPTION, 2 for EASY / NORMAL) and its cursor
+// the halfword at 0x490798 (gp - 0x36D8)). The row is drawn by the GS from the game's own unused word EXIT (gs.cpp titlelist).
+bool g_title_quit = false;
+bool title_screen() { return ps2::ld32(0x48F488u) == 11u && ps2::ld32(0x7477A4u) == 0xAF82C92Cu; }
+bool title_menu() { return title_screen() && ps2::ld16(0x490794u) == 4u && ps2::ld16(0x490798u) <= 4u; }
 const char kNativeHelpWas[] = "Adjust Screen Position";
 const char kNativeHelp[] = "Picture, sound, keys";   // no longer than the game's own words
 
@@ -270,7 +276,7 @@ bool native_pause() {
 // the PC rows, EXIT: the game's own two around them) and moves EXIT's check to the last row. Cross on a PC row opens that page.
 namespace pause_rows {   // (the list is written by the runtime, ps2::write_pause_rows, each game frame)
 constexpr std::uint32_t kObject = 0x48F504u, kPatched = 0x182AC0u, kPatchedWord = 0x24C64040u, kListStep = 0x183380u;
-constexpr int kRows = 3;
+inline int kRows_now() { return ps2::pause_pc_rows(); }   // SETTINGS, CONTROLS, DEBUG, QUIT TO DESKTOP (v0.10.42; 3 in an older build)
 bool on() { return ps2::ld32(kPatched) == kPatchedWord; }   // (v0.10.37) the box has the PC rows
 // the PC row the box's cursor is on (1 to 3), -1 when the box is not on its list (the box's step, +0x10, is its list's: 0x183380; the
 // tutorial's box has another and keeps its two rows)
@@ -280,7 +286,7 @@ int cursor() {
     const std::uint32_t box = ps2::ld32(kObject);
     if (box < 0x100000u || box >= 0x2000000u || ps2::ld32(box + 0x8C) != 1u || ps2::ld32(box + 0x10) != kListStep) return -1;
     const int c = static_cast<int>(ps2::ld32(box + 0x84));
-    return c >= 0 && c <= kRows + 1 ? c : -1;
+    return c >= 0 && c <= kRows_now() + 1 ? c : -1;
 }
 void set_cursor(int c) {
     const std::uint32_t box = ps2::ld32(kObject);
@@ -293,17 +299,17 @@ int row_at(int x, int y, int w, int h, bool wide) {
     const float vw = std::min(static_cast<float>(w), h * aspect), vh = vw / aspect;
     const float ox = (w - vw) * 0.5f, oy = (h - vh) * 0.5f;
     const float gx = (x - ox) * 640.0f / vw, gy = (y - oy) * 448.0f / vh;
-    if (gx < 241.0f || gx > 401.0f) return -1;
+    if (gx < 176.0f || gx > 464.0f) return -1;   // (v0.10.42: the wider box)
     const float k = (gy - 243.5f) / 17.9f;
     const int r = static_cast<int>(std::lround(k));
-    return r >= 0 && r <= kRows + 1 && std::fabs(k - r) < 0.5f ? r : -1;
+    return r >= 0 && r <= kRows_now() + 1 && std::fabs(k - r) < 0.5f ? r : -1;
 }
 int row() {
     if (ps2::ld32(kPatched) != kPatchedWord) return -1;
     const std::uint32_t box = ps2::ld32(kObject);
     if (box < 0x100000u || box >= 0x2000000u || ps2::ld32(box + 0x8C) != 1u || ps2::ld32(box + 0x10) != kListStep) return -1;
     const int cursor = static_cast<int>(ps2::ld32(box + 0x84));
-    return cursor >= 1 && cursor <= kRows ? cursor : -1;
+    return cursor >= 1 && cursor <= kRows_now() ? cursor : -1;
 }
 }  // namespace pause_rows
 // v0.10.36: the PC settings drawn by the game's pause box itself (its pages: SETTINGS, CONTROLS, DEBUG), not by the window
@@ -376,7 +382,13 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kHudShapeRow = static_cast<std::size_t>(-56),    // v0.10.29: the HUD's shape in widescreen
                       kPreOrderRow = static_cast<std::size_t>(-57),    // v0.10.37: the GPU's palette loads after the uploads
                       kCullRow = static_cast<std::size_t>(-58),        // v0.10.41: the game's culling (system.cpp cull_call)
-                      kLiveMapAllRow = static_cast<std::size_t>(-59);  // v0.10.41: the live map with every part of the floor
+                      kLiveMapAllRow = static_cast<std::size_t>(-59),  // v0.10.41: the live map with every part of the floor
+                      kLowResRow = static_cast<std::size_t>(-60),      // v0.10.42: low resolution for quick tests
+                      kWarpRow = static_cast<std::size_t>(-61),        // v0.10.42: warp to a map (the game's own map loader): the map
+                      kWarpGateRow = static_cast<std::size_t>(-62),    //   its gate
+                      kWarpGoRow = static_cast<std::size_t>(-63);      //   go
+std::size_t g_warp_pick = 0;   // v0.10.42: the Debug page's warp: the map (an index in ps2::warp_maps()) and the gate
+int g_warp_gate = 0;
 // (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
 constexpr const char *kGpuSwitchText[4] = {"GPU (merge): uploads in 8 x 8 squares (off: one thread a pixel, as before)",
                                            "GPU (merge): snapshot cut to the pages read (off: the one range, as before)",
@@ -1289,7 +1301,13 @@ void build(Page &p, std::uint32_t rec, std::uint64_t hash) {
             for (int k = 0; k < 9; ++k) std::fprintf(stderr, " %08X", ps2::ld32(a + 4 * k));
             std::fprintf(stderr, " flag %d\n", flag(static_cast<std::int32_t>(ps2::ld32(a + 8))) ? 1 : 0);
         }
-        if (s < nspr && (g_all || flag(static_cast<std::int32_t>(ps2::ld32(a + 8))))) shown[s] = 1;
+        // v0.10.42 (reverse engineered, the map screen's draw at 0x220E58): only the marks of kinds 4, 5 and 6 (the points, the notes
+        // and the labels) wait for their first flag; the others, kind 0 the floor's own drawing, are always drawn. The live map waited
+        // for every mark's flag, so a floor whose drawing's flag was never set (the map screen shows it anyway) stayed an empty sheet:
+        // a recording, "priority, fix minimap not showing textures, RE this"
+        const std::uint32_t kind = ps2::ld8(a);
+        const bool gated = kind == 4 || kind == 5 || kind == 6;
+        if (s < nspr && (g_all || !gated || flag(static_cast<std::int32_t>(ps2::ld32(a + 8))))) shown[s] = 1;
     }
     if (log)
         for (std::uint32_t k = 0; k < nspr; ++k) {
@@ -1331,6 +1349,7 @@ std::uint64_t marks_hash(std::uint32_t rec) {
     if (!ram(marks) || nmark > 256) return 0;
     std::uint64_t h = (1469598103934665603ull ^ rec) + (g_all ? 0x9E3779B97F4A7C15ull : 0ull);
     for (std::uint32_t m = 0; m < nmark; ++m) h = (h ^ (flag(static_cast<std::int32_t>(ps2::ld32(marks + 0x24 * m + 8))) ? m + 1 : 0)) * 1099511628211ull;
+    h = (h ^ 0x0A42u) * 1099511628211ull;   // (v0.10.42: the pages built before the kind rule are built again)
     return h;
 }
 
@@ -2082,6 +2101,16 @@ void remember_keys_time() {
 void sound_settings_changed();
 
 // Reads keys.ini; writes it with the defaults when it is missing. A line that cannot be read is logged and ignored.
+// v0.10.42 (asked: "a low res mode in the debug section to test things quick without frame drop"): Settings > Debug "Low
+// resolution for quick tests" (keys.ini low_res). On: the inner resolution 1x from the next start (the 'scale' line is kept as it
+// is, so turning it off gives the chosen one back) and, at once, the heavy work off: the ambient occlusion, the picture's effects
+// (bloom, depth of field, motion blur, colour grade, contact shadows, the hero's shadow) and frame generation. Off: those as keys.ini has them.
+void low_res_effects(bool on) {
+    ps2::set_ambient_occlusion(on ? 0 : g_keys.ambient_occlusion);
+    if (!std::getenv("PS2_POST"))
+        for (int k = 0; k < 6; ++k) ps2::set_post_effect(k, on ? 0 : g_keys.post[k]);
+    if (ps2::os::env("PS2_FRAME_GEN").empty()) ps2::set_frame_generation(on ? 0 : g_keys.frame_generation);
+}
 void load_keys() {
     std::string text;
     bool have = false;
@@ -2156,6 +2185,7 @@ void load_keys() {
     ps2::set_ambient_occlusion(g_keys.ambient_occlusion);
     if (!std::getenv("PS2_POST"))
         for (int k = 0; k < 6; ++k) ps2::set_post_effect(k, g_keys.post[k]);   // v0.10.36
+    if (g_keys.low_res) low_res_effects(true);   // v0.10.42
     g_master_volume = std::clamp(g_keys.master_volume, 0, 100);
     lens_rain::set_level(g_keys.lens_rain);
     g_overscan = std::clamp(g_keys.overscan, 0, kOverscanCount - 1);
@@ -2759,6 +2789,35 @@ void poll_port(int port) {
         if (chosen_at && SDL_GetTicks() - chosen_at < 100) pressed |= kCross;
         else chosen_at = 0;
     }
+    // v0.10.42: the title screen's EXIT row (gs.cpp titlelist draws it from the game's own words): Down on OPTION moves onto it, Up
+    // back, Down again round to START GAME (the game's own wrap), Cross quits; the game gets none of the other presses meanwhile
+    if (port == 0) {
+        static std::uint16_t was = 0;
+        const std::uint16_t fresh = static_cast<std::uint16_t>(pressed & ~was);
+        was = pressed;
+        const bool on = !g_menu.is_open() && title_menu();
+        if (!on) {
+            g_title_quit = false;
+        } else if (!g_title_quit) {
+            if ((fresh & kDown) && ps2::ld16(0x490798u) == 3u) {
+                g_title_quit = true;
+                pressed &= static_cast<std::uint16_t>(~kDown);
+            }
+        } else if (fresh & kDown) {
+            g_title_quit = false;   // (the Down goes to the game: OPTION -> START GAME)
+        } else {
+            if (fresh & kUp) g_title_quit = false;
+            else if (fresh & kCross) {
+                std::fprintf(stderr, "[menu] Quit to desktop (EXIT on the title screen): the memory card is written, the game ends\n");
+                ps2::flush_memory_card();
+                ps2::halt("quit from the title screen");
+            }
+            pressed = 0;
+        }
+        static int told = -1;
+        const int state = on ? (g_title_quit ? 2 : 1) : (title_screen() ? 3 : 0);   // (3: its other lists, or the menu open: only higher)
+        if (state != told) told = state, ps2::set_title_row(state);
+    }
     // v0.10.36: the box's page closed: its cursor back on the row that opened it; the box closed under a page: the page closes
     if (port == 0) {
         if (g_boxed_back_row >= 0 && native_pause() && pause_rows::cursor() >= 0) pause_rows::set_cursor(g_boxed_back_row), g_boxed_back_row = -1;
@@ -2771,11 +2830,26 @@ void poll_port(int port) {
         cross_was = cross;
         if (!g_menu.is_open() && native_pause()) {
             const int r = pause_rows::row();
-            if (r > 0 && cross) {
+            // v0.10.42: QUIT TO DESKTOP (row 4): the first Cross makes the row ask again, a second within 8 s quits (the memory card
+            // written first, as the quick menu's Quit to desktop); the cursor moved off it or the box closed: asked no more
+            static Uint32 armed_at = 0;
+            if (armed_at && (r != 4 || SDL_GetTicks() - armed_at > 8000)) armed_at = 0, ps2::set_quit_armed(false);
+            if (r == 4 && cross) {
+                pressed &= static_cast<std::uint16_t>(~kCross);
+                if (fresh && armed_at) {
+                    std::fprintf(stderr, "[menu] Quit to desktop (the pause box): the memory card is written, the game ends\n");
+                    ps2::set_quit_armed(false);
+                    ps2::flush_memory_card();
+                    ps2::halt("quit from the pause box");
+                } else if (fresh) {
+                    armed_at = SDL_GetTicks() | 1u;
+                    ps2::set_quit_armed(true);
+                }
+            } else if (r > 0 && r < 4 && cross) {
                 pressed &= static_cast<std::uint16_t>(~kCross);
                 if (fresh) open_box_page(r);
             }
-        }
+        } else if (!native_pause()) ps2::set_quit_armed(false);
         // v0.10.37: F1 while playing: the game's own pause box is opened (Start for a tenth of a second) and its SETTINGS page shown
         // in it, so the settings are the game's box, not the window's panel; the overlay if the box does not come within 1.5 s
         if (g_f1_to_box && !g_menu.is_open()) {
@@ -3255,6 +3329,22 @@ void menu_paint(bool show_again) {
                                   !ps2::gpu_switch_applies(n) ? "  n/a  " : ps2::gpu_switch(n) ? "<  on  >" : "<  off >");
                     debug_row(kPreOrderRow, "GPU: palette loads after the uploads (fewer dispatches; off: in the game's order)", ps2::gpu_switch(4) ? "<  on  >" : "<  off >");
                 }
+                if (ps2::warp_available()) {   // v0.10.42: the warp (system.cpp warp)
+                    const std::vector<ps2::WarpMap> maps = ps2::warp_maps();
+                    if (!maps.empty()) {
+                        g_warp_pick = std::min(g_warp_pick, maps.size() - 1);
+                        const ps2::WarpMap &m = maps[g_warp_pick];
+                        debug_row(kWarpRow, "Warp: the map (" + std::to_string(g_warp_pick + 1) + " of " + std::to_string(maps.size()) + ", the game's own table)",
+                                  "< " + m.name + " >");
+                        debug_row(kWarpGateRow, "Warp: the gate (where in the map; 0 the first, -1 the map's own start)", "< " + std::to_string(g_warp_gate) + " >");
+                        const int st = ps2::warp_state();
+                        debug_row(kWarpGoRow, std::string("Warp: go (from the game itself; the map loads as from the developers' map select)") +
+                                                  (st >= 1 && st <= 4 ? "  ...under way" : st == 9 ? "  (last: not from the game)" : st == 8 ? "  (last: the map select did not come)" : ""),
+                                  "go");
+                    }
+                }
+                debug_row(kLowResRow, std::string("Low resolution for quick tests: 1x from the next start (now ") + std::to_string(g_scale_now == keymap::kScaleAuto ? 0 : g_scale_now) +
+                                          "x), the occlusion, effects and frame generation off at once", g_keys.low_res ? "<  on  >" : "<  off >");
                 {   // v0.10.41: the game's culling (docs/GRAPHICS.md "How the game culls")
                     std::uint64_t tests = 0, hidden = 0;
                     ps2::cull_counts(tests, hidden);
@@ -5330,6 +5420,33 @@ void menu_command(quickmenu::Command c, int step) {
             std::fprintf(stderr, "[cull] %s\n", g_recomp_note.c_str());
             break;
         }
+        if (row < g_recomp_row_section.size() && (g_recomp_row_section[row] == kWarpRow || g_recomp_row_section[row] == kWarpGateRow ||
+                                                   g_recomp_row_section[row] == kWarpGoRow)) {   // v0.10.42: the warp
+            const std::vector<ps2::WarpMap> maps = ps2::warp_maps();
+            if (maps.empty()) break;
+            if (g_recomp_row_section[row] == kWarpRow) {
+                g_warp_pick = (std::min(g_warp_pick, maps.size() - 1) + (step < 0 ? maps.size() - 1 : 1)) % maps.size();
+                g_warp_gate = 0;
+            } else if (g_recomp_row_section[row] == kWarpGateRow) {
+                g_warp_gate = std::clamp(g_warp_gate + (step < 0 ? -1 : 1), -1, 99);
+            } else {
+                const ps2::WarpMap &m = maps[std::min(g_warp_pick, maps.size() - 1)];
+                if (ps2::request_warp(m, g_warp_gate)) {
+                    close_menu("Warp");
+                    set_notice("Warp: " + m.name + ", gate " + std::to_string(g_warp_gate) + " (the story's scenes start from a save or a new game)");
+                }
+            }
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kLowResRow) {   // v0.10.42
+            g_keys.low_res = !g_keys.low_res;
+            low_res_effects(g_keys.low_res != 0);
+            const int v = g_keys.low_res;
+            rewrite_keys_file([v](const std::string &t) { return keymap::with_low_res(t, v); }, "low_res");
+            g_recomp_note = v ? "Low resolution on: the heavy effects are off now; restart the game for 1x"
+                              : "Low resolution off: the effects are back; restart the game for your resolution (scale = " + std::to_string(g_keys.scale) + ")";
+            break;
+        }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kLiveMapAllRow) {   // v0.10.41
             livemap::g_all = !livemap::g_all;
             g_recomp_note = livemap::g_all ? "Live map: every part of each floor" : "Live map: the parts found, as the game's map screen";
@@ -7006,8 +7123,12 @@ bool open_window(bool fullscreen) {
         ps2::os::set_env("PS2_SCALE", std::to_string(g_keys.scale));
         std::fprintf(stderr, "[video] resolution %dx from %s (scale = %d)\n", g_keys.scale, g_keys_path.c_str(), g_keys.scale);
     }
+    if (!g_scale_locked && g_keys.low_res) {   // v0.10.42: Settings > Debug "Low resolution for quick tests"
+        ps2::os::set_env("PS2_SCALE", "1");
+        std::fprintf(stderr, "[video] resolution 1x: low_res = on in %s (Settings > Debug; the 'scale' line is kept)\n", g_keys_path.c_str());
+    }
     // rawdanger-recomp (v0.10.5): frame generation (keys.ini frame_generation), unless PS2_FRAME_GEN is set
-    if (ps2::os::env("PS2_FRAME_GEN").empty()) ps2::set_frame_generation(g_keys.frame_generation);
+    if (ps2::os::env("PS2_FRAME_GEN").empty()) ps2::set_frame_generation(g_keys.low_res ? 0 : g_keys.frame_generation);
     else g_keys.frame_generation = ps2::frame_generation();
     // v0.10.7: the pictures a second (keys.ini fps_limit), unless PS2_FPS_LIMIT is set
     if (ps2::os::env("PS2_FPS_LIMIT").empty()) ps2::set_fps_limit(g_keys.fps_limit);

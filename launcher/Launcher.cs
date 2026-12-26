@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.41";
+        public const string Version = "0.10.42";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 
@@ -710,6 +710,9 @@ namespace RawDangerLauncher
                     // the developers' text through the US font sheet (texture base 3592): Shift-JIS strings shown in ASCII, and the map
                     // select's letters at the font's own size (engine patch 0024, gs.cpp sjis)
                     psi.EnvironmentVariables["PS2_SJIS_TEXT"] = "3592";
+                    // v0.10.42: Settings > Debug "Warp": the map table, the map select's remembered place, the next-scene word, the
+                    // scene word, MAP SEL and the game's scene (runtime system.cpp warp)
+                    psi.EnvironmentVariables["PS2_WARP"] = "3BD7F0,4922D0,48F48C,48F488,41,21";
                     // the memory-card check at start answers itself (scene MCCHECK, 3): no "Starting without System data" wait
                     psi.EnvironmentVariables["PS2_AUTO_CROSS"] = "0x48F488=3";
                     // and is never seen: run at full speed with a black picture (the card is still read: options, unlocks)

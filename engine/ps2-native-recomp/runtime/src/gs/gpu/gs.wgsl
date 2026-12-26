@@ -2451,39 +2451,7 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
             shade = 1.0 - hit * f32(prm(10u)) / 256.0 * 0.5 * (1.0 - smoothstep(8.0, 14.0, d0));
         }
     }
-    // v0.10.38: the hero's shadow (flag 32): his limbs laid on the floor along the light (system.cpp update_hero_shadow), each a
-    // capsule on the screen with the floor's depth at its ends; a pixel at that depth (the floor there, not him or a wall in front)
-    // inside one darkens, its edge soft
-    if ((flags & 32u) != 0u) {
-        let z0 = post_z(xi, yi, w, h);
-        let pp = vec2<f32>(f32(x) + 0.5, f32(y) + 0.5);
-        var dark = 0.0;
-        let plain = (prm(17u) & 0x8000u) != 0u;
-        for (var n = 0u; n < (prm(17u) & 0x7FFFu) && n < 11u; n = n + 1u) {
-            let w0 = prm(18u + 4u * n);
-            let w1 = prm(19u + 4u * n);
-            let a = vec2<f32>(f32(w0 & 0xFFFFu), f32(w0 >> 16u)) * 0.25 - vec2<f32>(4096.0);
-            let b = vec2<f32>(f32(w1 & 0xFFFFu), f32(w1 >> 16u)) * 0.25 - vec2<f32>(4096.0);
-            let rw = prm(20u + 4u * n);
-            let r = max(f32(rw & 0xFFFFu) * 0.25, 0.5);
-            let strength = f32(rw >> 24u) / 255.0;
-            let zw = prm(21u + 4u * n);
-            let za = f32(zw & 0xFFFFu) * 256.0;
-            let zb = f32(zw >> 16u) * 256.0;
-            let ab = b - a;
-            let t = clamp(dot(pp - a, ab) / max(dot(ab, ab), 1e-4), 0.0, 1.0);
-            let d = length(pp - (a + ab * t));
-            if (d > r * 1.4) {
-                continue;
-            }
-            let ze = mix(za, zb, t);
-            if (!plain && abs(z0 - ze) > ze * 0.06 + 64.0) {
-                continue;   // not the floor under him there (him, a step, a wall in front)
-            }
-            dark = max(dark, (1.0 - smoothstep(r * 0.85, r * 1.1, d)) * strength);   // (v0.10.40: a crisper edge)
-        }
-        shade = shade * (1.0 - dark * f32((prm(17u) >> 16u) & 0xFFu) / 256.0 * 0.85);
-    }
+    // (v0.10.38's hero shadow, flag 32, was here: v0.10.42 draws it in the game's own round shadow's place, gs.cpp heroblob)
     let n = SCALE * SCALE;
     for (var k = 0u; k < n; k = k + 1u) {
         let c = load_at(fl, k);

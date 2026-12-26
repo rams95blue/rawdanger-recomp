@@ -432,7 +432,7 @@ const char *entry_hint(Command c) {
     case Command::motion_blur: return "The picture smears as the camera turns";
     case Command::colour_grade: return "A film look laid over the whole picture";
     case Command::contact_shadows: return "Dark contact where feet and legs meet floors and walls";
-    case Command::hero_shadow: return "The hero's shadow in his own shape, with his pose (the game's is a round blob)";
+    case Command::hero_shadow: return "The hero's shadow in his own shape: being remade on the game's own shadow (v0.10.42); the game's shows meanwhile";
     case Command::fog: return "The game's haze far away: as made, half, or none";
     case Command::wet_look: return "The hero darkens when his clothes are soaked";
     case Command::wet_sheen: return "Soaked clothes glisten in the light";

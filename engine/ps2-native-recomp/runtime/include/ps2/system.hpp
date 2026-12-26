@@ -181,6 +181,15 @@ bool first_view_available();
 // over PAUSE, each row's help on the box's help line, the cursor on `cursor`); on false the box's own list again
 bool pause_pages_available();
 bool hero_shadow_feet(float &x, float &y);
+void set_quit_armed(bool on);
+// v0.10.42: Settings > Debug "Warp" (system.cpp warp): the game's map table, and a warp through its map select (PS2_WARP)
+struct WarpMap { std::uint32_t area = 0, a = 0, b = 0; std::string name; };
+std::vector<WarpMap> warp_maps();
+bool warp_available();
+bool request_warp(const WarpMap &m, int gate);
+int warp_state();   // 0 idle, 1-4 under way, 11 done, 9 not from the game, 8 the map select did not come
+void set_title_row(int state);   // v0.10.42: the title screen's list: 0 as the game draws it, 1 higher with EXIT, 2 EXIT chosen, 3 higher (gs.cpp)
+int pause_pc_rows();   // v0.10.42: the PC rows of the pause box (4 with QUIT TO DESKTOP, 3 in an older build)   // v0.10.42: the pause box's QUIT TO DESKTOP row asks again (its first Cross)
 void set_cull_mode(int mode);   // v0.10.41: the game's box tests (0 the game's, 1 generous: boxes 30 % larger, 2 off)
 int cull_mode();
 void cull_counts(std::uint64_t &tests, std::uint64_t &hidden);   // box tests and boxes left out since the start   // v0.10.40: the point under the hero's hips on the screen (GS pixels, with the offset)

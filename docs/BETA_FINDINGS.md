@@ -72,6 +72,15 @@ Discs: `.iso` or a demo's `.cue`/`.bin` (raw sectors are read as they are). Prog
 
 ---
 
+### The title screen's unused words (v0.10.42)
+
+The title screen (overlay RD_TITLE at 0x744000) draws each row of its list as two 160 x 32 strips over VIF1 DIRECT (a bar, then the
+words) from three sheets. Besides the US list's START GAME, LOAD GAME, TUTORIAL, OPTION and EASY / NORMAL, they hold words the US
+game never draws: on 0x3CB8 (4-bit) GAME, NAME EDIT, SAVE/LOAD, **EXIT** (v 128, now drawn as the title's EXIT row), FROM THE
+BEGINNING and AFTER TYPE - A; on 0x3D39 (4-bit) COLLECTION, MEMORIES, GAME, FREE MODE and EPILOGUE; on 0x3DBA (8-bit) NEW,
+CONTINUE, SETTINGS, INSTALL and HARD. A collection or memories screen, a free mode, an epilogue entry, a hard difficulty and an
+install choice were planned for the menu at some point.
+
 ## Not restorable: written down
 
 ### Downtown Station's underground (Isaac's chapter)

@@ -1046,7 +1046,29 @@ namespace RawDangerLauncher
                 if (c == DialogResult.Cancel) return;
                 if (c == DialogResult.Yes) { BuildDiscs(new List<DiscInfo>(new DiscInfo[] { d }), false); return; }
             }
+            else if (LacksQuitRow(d.GameName))
+            {
+                // v0.10.42: the pause box's QUIT TO DESKTOP row: the game's EXIT check moves to the sixth row (pnach [Pause menu: PC rows])
+                DialogResult q = MessageBox.Show(Lang.L("This game was built before v0.10.42, whose pause box has a QUIT TO DESKTOP row (the title screen's EXIT needs nothing). The row lives in the game's code: rebuild it now? Saves and settings are kept. (Yes: rebuild, " + BuildTime.Minutes(BuildTime.Estimate(settings, d.GameName, false, out known)) + "; No: play anyway, with the three rows as before)",
+                                                        "このゲームは v0.10.42 より前のビルドです。v0.10.42 ではポーズ画面に「QUIT TO DESKTOP」の行があります（タイトル画面の EXIT は再ビルド不要）。この行はゲームのコードに入るため、今すぐ再ビルドしますか？セーブと設定は残ります。（はい：再ビルド、" + BuildTime.Minutes(BuildTime.Estimate(settings, d.GameName, false, out known)) + "　いいえ：これまでの3行のままプレイ）"),
+                                                 Program.AppName, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                if (q == DialogResult.Cancel) return;
+                if (q == DialogResult.Yes) { BuildDiscs(new List<DiscInfo>(new DiscInfo[] { d }), false); return; }
+            }
             PlayInBackground(d.GameName, null, null);
+        }
+
+        // v0.10.42: a build with the pause box's PC rows whose EXIT check is still on the fifth row (24030004 at 0x183454)
+        bool LacksQuitRow(string game)
+        {
+            try
+            {
+                string file = Path.Combine(Games.Folder(settings, game), "patches.txt");
+                if (!File.Exists(file)) return false;
+                string text = File.ReadAllText(file).ToUpperInvariant();
+                return text.Contains("00183454 4 24030004");
+            }
+            catch (Exception) { return false; }
         }
 
         // v0.10.41: a build of the US program's code (it has [Head follows camera]'s word, 0x323EA4) without [Culling]'s (0x237F30)

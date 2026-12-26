@@ -179,6 +179,43 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.42: quit rows, warp, low resolution, Amber's soft regions, the December 26 evening recordings
+
+New in Settings > Debug:
+
+| Row | What |
+|---|---|
+| Warp: the map / the gate / go | any of the 45 maps of the game's own table (0x3BD7F0, seven areas of 32-byte records: file, folder and name, area, the map's two numbers), at a gate (0 the first, -1 the map's own start). Go (from the game itself) writes the place into the map select's remembered place (0x4922D0), asks for MAP SEL (scene 41) and presses Cross for it in the game's frames: the game's own loader (0x11C3E0) does the rest, as F7 by hand. `PS2_WARP="TABLE,SELECT,NEXT,NOW,MAPSEL,GAME"` (the launcher: `3BD7F0,4922D0,48F48C,48F488,41,21`); tests: `PS2_WARP_TEST="FRAME,AREA,A,B,GATE"` |
+| Low resolution for quick tests | keys.ini `low_res = on`: the ambient occlusion, the picture's effects and frame generation off at once, and 1x from the next start (the `scale` line is kept, so turning it off gives your resolution back) |
+
+The map select itself (0x1881F0) and what was found: it starts on the place at 0x4922D0 (area, the two numbers, the gate; set by
+0x11C720, read by its start 0x1884C0, which finds the record with 0x11C010), takes Cross through the pad's pressed word (0x6C344C,
+the game's buttons byte-swapped: 0x40 Cross), and needs about a second and a half after its scene starts before it answers (a press
+earlier is lost; the warp presses from 1.5 s on, eight frames in every forty, until the scene changes). The place running is kept
+at 0x4922C0.
+
+Quit to desktop, natively: the pause box's fourth PC row **QUIT TO DESKTOP** (Cross arms it, "QUIT? CROSS AGAIN", a second Cross
+within 8 s closes the game after the memory card is written; the game's EXIT check moves to the sixth row, `24030005` at 0x183454:
+a rebuild, which the launcher offers), and **EXIT** under OPTION on the title screen, drawn from the game's own unused EXIT word
+(the title list is reverse engineered in docs/BETA_FINDINGS.md; the list is also drawn 24 pixels higher, clear of the art).
+
+Debug environment variables added: `PS2_SOFT_DUMP=1` (with `PS2_SOFT_LOG`: every torso vertex around the chest with its weights),
+`PS2_SKIP_TBP=hex[,hex]` (draws textured from those blocks left out: what is a texture?), `PS2_PROBE_XY=x,y` (every draw over that
+point, in the GS's pixels with the offset, logged each 30th frame; `PS2_PROBE_REACH=n`: small draws within n pixels),
+`PS2_SHADOW_RESHAPE=1` (the unfinished hero shadow below).
+
+The recordings (notes.txt):
+
+| Note | Done |
+|---|---|
+| priority, the minimap shows no textures (RE) | the map screen (scene 27, its sprite draw 0x220E58) checks a mark's "found" flag only for kinds 4, 5 and 6 (doors, items, marks); kind 0, the floor's drawing, is always drawn: the live map waited for a flag kind 0 never has. Fixed (the recording's ATL_02_06_00_A: 0 drawn, now 1) |
+| Amber Brazil has no jiggle (RE, maybe more) | her model (430 vertices) puts the front of her chest on the spine bone alone, 8 cm under the chest bone: the chest's band had nothing at 0.6 on the chest, so her regions were never made although her name made her a bust. When the strict test finds no sides, the band is read again a little lower with the chest's and spine's weights together, in front of the chest only (her regions now: 5 and 3 vertices). All 29 recordings' states were run through it: every woman of the table now has both sides (Information Clerk, Waitress, Woman, Female Customer, Stephanie, Sophia, Amber); the men, the kids and the crowd labels unchanged |
+| dampness should change the physics; trembling more subtle | soaked clothes: the bust held closer (stiffer, more damping, a third less reach), soaked hair heavier and slower (more sag, more damping), the partner's and the guests' coats and skirts damped more (the heroes' layouts keep worn things; the people around keep none, so they stay dry). The cold shiver under half as wide and in waves (a burst every four seconds or so), the wrists' tremor about 40 % |
+| the hero shadow should replace the original, the one made from the ground up deleted | v0.10.38's shadow (a darkening in the picture's effects pass) is deleted. The replacement on the game's own shadow is not finished: the draws v0.10.40 took for the hero's round shadow (64 x 64, 8-bit, 0x3753, fans, middle alpha 0x2C) are the floor's light patches on the rain recording; the dark round shadow under the hero stayed with all of them left out, and the next lead is the fans over his feet textured from 0x34C0 (512 x 256, 32-bit, a picture the game draws itself). The game's own shadow shows meanwhile (the reshaping, a grid in the hero's shape drawn with the round shadow's own state, is kept for tests: `PS2_SHADOW_RESHAPE=1`) |
+| flashing subtitles (frame generation off), prompts, glitches, shadow pop-in, the PS2 filter at other resolutions, level geometry | written down for the next build: their frames are in the recordings |
+| culling at generous fixes the vanishing models | kept as the choice in Settings > Debug > Culling |
+| taxi deformation | already there (as you found) |
+
 ## v0.10.41: culling reverse engineered, the logged recordings worked
 
 - **Culling** (*"Reverse engineer how the Model culling works, so it can be enhanced"*): written up in docs/GRAPHICS.md, "How the

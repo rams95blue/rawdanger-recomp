@@ -1814,9 +1814,8 @@ void run_post(std::uint32_t zbp, std::uint32_t zpsm) {
     const int bloom = g_post[kPostBloom].load(std::memory_order_relaxed), dof = g_post[kPostDof].load(std::memory_order_relaxed);
     const int motion = g_post[kPostMotion].load(std::memory_order_relaxed), grade_look = g_post[kPostGrade].load(std::memory_order_relaxed);
     const int contact = g_post[kPostContact].load(std::memory_order_relaxed), shadow = g_post[kPostShadow].load(std::memory_order_relaxed);
-    if (!(bloom || dof || motion || grade_look || contact || shadow) || !gpu_on() || !g_scene_bp || g_scene_bw < 8 || g_scene_bw > 16) return;
-    std::vector<float> shadow_caps;
-    if (shadow) shadow_caps = ps2::hero_shadow_capsules();
+    (void)shadow;   // (v0.10.42: the hero's shadow is drawn in the game's own round shadow's place, heroblob below, not here)
+    if (!(bloom || dof || motion || grade_look || contact) || !gpu_on() || !g_scene_bp || g_scene_bw < 8 || g_scene_bw > 16) return;
     std::uint32_t flags = 0;
     if (bloom) flags |= 1u;
     if (dof == 2) flags |= 2u;
@@ -1838,28 +1837,11 @@ void run_post(std::uint32_t zbp, std::uint32_t zpsm) {
     }
     if (grade_look) flags |= 8u;
     if (contact) flags |= 16u;
-    if (!shadow_caps.empty()) flags |= 32u;
     if (!flags) return;
     static const bool log = std::getenv("PS2_POST_LOG") != nullptr;
     if (log) std::fprintf(stderr, "[post] frame %llu flags %X frame bp %X bw %u depth %X psm %02X motion %.1f %.1f thread %zx draws %u\n", static_cast<unsigned long long>(trace::g_frame), flags,
                           g_scene_bp, g_scene_bw, zbp, zpsm, mx, my, std::hash<std::thread::id>{}(std::this_thread::get_id()) & 0xFFFF, g_ao_draws);
     std::uint32_t p[64] = {g_scene_bp, g_scene_bw, g_scene_bw * 64u, 448u, zbp, zpsm, 0u, flags};
-    if (!shadow_caps.empty()) {   // v0.10.38: the hero's shadow: prm 17 the count | strength << 16, 18 on 4 words a limb (as the wet look's)
-        const float ofx = static_cast<float>(g_scene_xyoffset & 0xFFFFu) / 16.0f, ofy = static_cast<float>((g_scene_xyoffset >> 32) & 0xFFFFu) / 16.0f;
-        const auto pos = [](float v) { return static_cast<std::uint32_t>(std::clamp((v + 4096.0f) * 4.0f, 0.0f, 65535.0f)); };
-        const auto depth = [](float v) { return static_cast<std::uint32_t>(std::clamp(v / 256.0f, 0.0f, 65535.0f)); };
-        std::uint32_t n = 0;
-        for (std::size_t i = 0; i + 8 <= shadow_caps.size() && n < 11; i += 8, ++n) {
-            const float *c = shadow_caps.data() + i;
-            p[18 + 4 * n] = pos(c[0] - ofx) | pos(c[1] - ofy) << 16;
-            p[19 + 4 * n] = pos(c[2] - ofx) | pos(c[3] - ofy) << 16;
-            p[20 + 4 * n] = static_cast<std::uint32_t>(std::clamp(c[4] * 4.0f, 0.0f, 65535.0f)) | static_cast<std::uint32_t>(std::clamp(c[7], 0.0f, 1.0f) * 255.0f) << 24;
-            p[21 + 4 * n] = depth(c[5]) | depth(c[6]) << 16;
-        }
-        p[17] = n | (shadow >= 2 ? 230u : 160u) << 16;
-        static const bool plain = std::getenv("PS2_SHADOW_PLAIN") != nullptr;   // (tests: the capsules drawn whatever the depth)
-        if (plain) p[17] |= 0x8000u;
-    }
     p[8] = bloom >= 2 ? 160u : 100u, p[9] = bloom >= 2 ? 160u : 180u;
     p[10] = contact >= 2 ? 200u : 130u;
     p[11] = dof == 2 ? 6u * 16u : 8u * 16u;
@@ -2435,9 +2417,47 @@ void interp_step(const float *data, int n) {
 }
 
 // v0.10.40: the game's round shadow under the hero, left out while his own shadow is on (Settings > Picture > Hero's shadow): a
-// recording, "shadows are duped". Each character's is 8 see-through triangles (a 2 x 2 grid) of a 64 x 64 8-bit texture with a low
+// recording, "shadows are duped". Each character's is 8 see-through triangles (a 2 x 2 grid; v0.10.42: drawn as fans, the middle
+// vertex alpha 0x2C and the rim 0, prim 5: v0.10.40 looked at triangle lists only and caught none) of a 64 x 64 8-bit texture with a low
 // vertex alpha (about 0x0C), blended over the floor (A0 B1 C0 D1); the hero's is the one whose triangles touch the point under his
 // hips (system.cpp hero_shadow_feet). The guests keep theirs. PS2_SHADOW_BLOB=1 keeps the hero's too.
+// v0.10.42: the title screen's list (reverse engineered: the overlay RD_TITLE draws each row as two strips over VIF1 DIRECT, 160 x 32
+// at x 488 and y 264 + 22 per row: first a bar from the 4-bit sheet at block 0x3CB8 (palette 0x3D38; v 192 to 224, the white fill,
+// its alpha 0x7F for the chosen row and 0 for the others), then the row's words, from that sheet or from 0x3D39 / 0x3DBA. The
+// sheet 0x3CB8 also holds, unused by the US game, GAME, NAME EDIT, SAVE/LOAD, OPTION (v 96), EXIT (v 128), FROM THE BEGINNING,
+// AFTER TYPE - A; 0x3D39 START GAME, LOAD GAME, COLLECTION, MEMORIES, GAME, FREE MODE, EPILOGUE; 0x3DBA NEW, CONTINUE, TUTORIAL,
+// SETTINGS, INSTALL, EASY, NORMAL, HARD: docs/BETA_FINDINGS.md). Here: the whole list is drawn 24 pixels higher, clear of the
+// RAW DANGER art under it (asked), and under OPTION a fifth row, EXIT, is drawn from the game's own words (OPTION's strips again,
+// 22 pixels lower and 32 texels further down the sheet) with its own bar; host/window.cpp moves the cursor onto it and quits.
+// g_state: 0 not the title's list, 1 the list with EXIT, 2 EXIT chosen (OPTION's bar is put out, EXIT's lit), 3 another list of the
+// title (START GAME / EASY / NORMAL...): only higher.
+namespace titlelist {
+std::atomic<int> g_state{0};
+constexpr int kLift = 24, kRow = 22;
+// 0: not the list; 1 a bar of row 3 (OPTION); 2 OPTION's words; 3 another piece of the list
+int classify(const State &s, std::uint64_t attr, int needed) {
+    if (!(attr & 0x10u) || !(attr & 0x100u)) return 0;   // (textured, UV)
+    const Context &c = s.ctx[(attr >> 9) & 1u];
+    const std::uint32_t tbp = static_cast<std::uint32_t>(c.tex0 & 0x3FFFu);
+    const std::uint32_t psm = static_cast<std::uint32_t>((c.tex0 >> 20) & 0x3Fu);   // (4-bit sheets, 0x3DBA 8-bit)
+    if ((psm != 0x14u && psm != 0x13u) || (tbp != 0x3CB8u && tbp != 0x3D39u && tbp != 0x3DBAu)) return 0;
+    const float ofx = static_cast<float>(c.xyoffset & 0xFFFFu) / 16.0f, ofy = static_cast<float>((c.xyoffset >> 32) & 0xFFFFu) / 16.0f;
+    float x0 = 1e9f, y0 = 1e9f, y1 = -1e9f, v0 = 1e9f, v1 = -1e9f;
+    for (int i = 0; i < needed; ++i) {
+        x0 = std::min(x0, static_cast<float>(s.queue[i].x) / 16.0f - ofx);
+        const float y = static_cast<float>(s.queue[i].y) / 16.0f - ofy;
+        y0 = std::min(y0, y), y1 = std::max(y1, y);
+        const float v = static_cast<float>(s.queue[i].v) / 16.0f;
+        v0 = std::min(v0, v), v1 = std::max(v1, v);
+    }
+    if (x0 < 470.0f || y0 < 240.0f || y1 > 380.0f) return 0;
+    const bool row3 = y0 >= 264.0f + 3 * kRow - 2.0f && y0 <= 264.0f + 3 * kRow + 2.0f;
+    if (row3 && tbp == 0x3CB8u && v0 >= 190.0f && v1 <= 226.0f) return 1;
+    if (row3 && tbp == 0x3CB8u && v0 >= 94.0f && v1 <= 130.0f) return 2;
+    return 3;
+}
+}  // namespace titlelist
+
 namespace heroblob {
 bool hide(const State &s, std::uint64_t attr) {
     static const bool keep = std::getenv("PS2_SHADOW_BLOB") != nullptr;
@@ -2454,7 +2474,114 @@ bool hide(const State &s, std::uint64_t attr) {
         x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
     }
     const float dx = std::max({x0 - fx, 0.0f, fx - x1}), dy = std::max({y0 - fy, 0.0f, fy - y1});
+    if (static const bool log = std::getenv("PS2_SHADOW_LOG") != nullptr; log && (ps2::frame_count() % 30) == 0)
+        std::fprintf(stderr, "[shadow] a round shadow at %.0f..%.0f, %.0f..%.0f (alpha %u), the hips' point %.0f, %.0f\n", x0, x1, y0, y1, s.queue[0].a, fx, fy);
     return dx * dx + dy * dy < 20.0f * 20.0f && x1 - x0 < 260.0f && y1 - y0 < 200.0f;
+}
+// v0.10.42 (a recording: "hero shadow just only replace the original one with more accuracy to the model, this one made by the
+// ground up should be deleted"): v0.10.38's shadow, a darkening in the picture's effects pass, is gone. The game's own round shadow
+// of the hero is reshaped instead: at its first triangle each frame, a mesh in the hero's shape is drawn in its place with its own
+// state (the same texture, its middle texel, the same blending, the same depth test), and the round one's triangles are left out.
+// The shape is his limbs laid on the floor (system.cpp update_hero_shadow: two ends on the screen and a radius each) as a grid of
+// 3-pixel cells whose corners carry the darkness in their alpha (the union of the limbs: each pixel darkened once, with a soft
+// edge a cell wide); the depth is the round shadow's own plane (its triangle's three corners), so it lies on the floor as it did.
+// Its darkness: the round shadow's middle vertex alpha (Settings > Picture > Hero's shadow: soft 1.5 times, strong 2.2 times).
+// NOT FINISHED, so for tests only (PS2_SHADOW_RESHAPE=1): on the December 24 rain recording (6857) the draws this catches (texture
+// 0x3753, 64 x 64, 8-bit, fans with the middle at alpha 0x2C and the rim 0, drawn again from 0x370F) are the floor's light patches,
+// not the hero's shadow; the dark round shadow under him stayed with every texture of those draws left out (PS2_SKIP_TBP), and the
+// fans over his feet textured from 0x34C0 (512 x 256, 32-bit: a picture the game draws itself) are the next lead (docs/GRAPHICS.md).
+std::uint64_t g_done = ~0ull;
+std::vector<float> g_caps;
+bool reshape(State &s, int strength_setting) {
+    const std::uint64_t frame = ps2::frame_count();
+    if (g_done == frame) return true;   // (this frame's shape drawn: the round shadow's other triangles left out)
+    // (the template must be a triangle with the fan's middle in it: its rim-only pieces are all alpha 0, invisible anyway)
+    if (std::max({s.queue[0].a, s.queue[1].a, s.queue[2].a}) < 0x20u) return false;
+    g_caps = ps2::hero_shadow_capsules();
+    if (g_caps.size() < 8) return false;   // (no shape this frame: the round one stays)
+    g_done = frame;
+    float fx = 0, fy = 0;
+    ps2::hero_shadow_feet(fx, fy);
+    // the middle: the corner with the most alpha (the fan's middle, the texture's darkest), else the nearest to the point under his hips
+    int mid = 0;
+    float best = 1e30f;
+    double X[3], Y[3], Z[3];
+    for (int i = 0; i < 3; ++i) {
+        X[i] = s.queue[i].x / 16.0, Y[i] = s.queue[i].y / 16.0, Z[i] = static_cast<double>(s.queue[i].z);
+        // (the fan's middle has the most alpha, 0x2C, the rim 0: by that first, then the nearest)
+        const float d = static_cast<float>((X[i] - fx) * (X[i] - fx) + (Y[i] - fy) * (Y[i] - fy)) - 1e6f * static_cast<float>(s.queue[i].a);
+        if (d < best) best = d, mid = i;
+    }
+    // the floor's plane on the screen from the three corners (depth = a x + b y + c)
+    double pa = 0.0, pb = 0.0, pc = Z[mid];
+    {
+        const double ux = X[1] - X[0], uy = Y[1] - Y[0], uz = Z[1] - Z[0], vx = X[2] - X[0], vy = Y[2] - Y[0], vz = Z[2] - Z[0];
+        const double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        if (std::fabs(nz) > 1e-6) pa = -nx / nz, pb = -ny / nz, pc = Z[0] - pa * X[0] - pb * Y[0];
+    }
+    const Vertex tmpl = s.queue[mid];
+    const float gain = strength_setting >= 2 ? 2.2f : 1.5f;
+    const float top_alpha = std::min(127.0f, static_cast<float>(tmpl.a) * gain);
+    static const bool log = std::getenv("PS2_SHADOW_LOG") != nullptr;
+    // the cells: the limbs' box, 3 pixels a cell (a 200 x 150 pixel box at most: 66 x 50 cells)
+    float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    for (std::size_t i = 0; i + 8 <= g_caps.size(); i += 8) {
+        const float *c = g_caps.data() + i, r = c[4] * 1.2f + 3.0f;
+        bx0 = std::min({bx0, c[0] - r, c[2] - r}), bx1 = std::max({bx1, c[0] + r, c[2] + r});
+        by0 = std::min({by0, c[1] - r, c[3] - r}), by1 = std::max({by1, c[1] + r, c[3] + r});
+    }
+    const float cell = 3.0f;
+    const int nx = std::clamp(static_cast<int>((bx1 - bx0) / cell) + 2, 1, 120), ny = std::clamp(static_cast<int>((by1 - by0) / cell) + 2, 1, 100);
+    if (!(bx1 > bx0) || bx1 - bx0 > 600.0f || by1 - by0 > 500.0f) return false;
+    std::vector<float> cover(static_cast<std::size_t>((nx + 1) * (ny + 1)), 0.0f);
+    for (int gy = 0; gy <= ny; ++gy)
+        for (int gx = 0; gx <= nx; ++gx) {
+            const float px = bx0 + gx * cell, py = by0 + gy * cell;
+            float most = 0.0f;
+            for (std::size_t i = 0; i + 8 <= g_caps.size(); i += 8) {
+                const float *c = g_caps.data() + i;
+                const float abx = c[2] - c[0], aby = c[3] - c[1], l2 = abx * abx + aby * aby;
+                const float t = l2 > 1e-4f ? std::clamp(((px - c[0]) * abx + (py - c[1]) * aby) / l2, 0.0f, 1.0f) : 0.0f;
+                const float dx = px - (c[0] + abx * t), dy = py - (c[1] + aby * t), d = std::sqrt(dx * dx + dy * dy), r = std::max(c[4], 1.0f);
+                // (inside to 0.9 of the radius full, gone a cell past it: a crisp edge, a little soft)
+                const float e = std::clamp((r + cell * 0.5f - d) / (r * 0.1f + cell), 0.0f, 1.0f);
+                most = std::max(most, e * e * (3.0f - 2.0f * e) * std::clamp(c[7], 0.0f, 1.0f));
+            }
+            cover[static_cast<std::size_t>(gy * (nx + 1) + gx)] = most;
+        }
+    // drawn with the round shadow's state; Gouraud on (the alphas blend across a cell), put back after
+    const std::uint64_t prim_was = s.prim, prmode_was = s.prmode;
+    s.prim |= 8u, s.prmode |= 8u;
+    const auto corner = [&](int gx, int gy) {
+        Vertex v = tmpl;
+        const double px = bx0 + gx * cell, py = by0 + gy * cell;
+        v.x = static_cast<std::uint32_t>(std::lround(px * 16.0)), v.y = static_cast<std::uint32_t>(std::lround(py * 16.0));
+        v.z = static_cast<std::uint32_t>(std::clamp(pa * px + pb * py + pc, 0.0, 4294967295.0));
+        v.a = static_cast<std::uint8_t>(std::lround(top_alpha * cover[static_cast<std::size_t>(gy * (nx + 1) + gx)]));
+        return v;
+    };
+    int tris = 0;
+    for (int gy = 0; gy < ny; ++gy)
+        for (int gx = 0; gx < nx; ++gx) {
+            const float c00 = cover[static_cast<std::size_t>(gy * (nx + 1) + gx)], c10 = cover[static_cast<std::size_t>(gy * (nx + 1) + gx + 1)];
+            const float c01 = cover[static_cast<std::size_t>((gy + 1) * (nx + 1) + gx)], c11 = cover[static_cast<std::size_t>((gy + 1) * (nx + 1) + gx + 1)];
+            if (c00 + c10 + c01 + c11 < 0.004f) continue;
+            const Vertex a = corner(gx, gy), b = corner(gx + 1, gy), c = corner(gx, gy + 1), d = corner(gx + 1, gy + 1);
+            const Vertex t1[3] = {a, b, c}, t2[3] = {b, d, c};
+            for (const Vertex *t : {t1, t2}) {
+                if (cpu_raster()) raster::draw(s, t, 3);
+#ifdef PS2_GPU
+                if (gpu_on()) gpu::draw(s, t, 3);
+#endif
+                ++tris;
+            }
+        }
+    s.prim = prim_was, s.prmode = prmode_was;
+    static int calls = 0;
+    if (log && calls++ % 60 == 0)
+        std::fprintf(stderr, "[shadow] frame %llu: the round shadow reshaped: middle alpha %u (drawn %.0f), uv %u,%u stq %.3f %.3f %.3f, depth plane %.2f %.2f, %zu limbs, %d triangles\n",
+                     static_cast<unsigned long long>(frame), tmpl.a, top_alpha, tmpl.u >> 4, tmpl.v >> 4, tmpl.s, tmpl.t, tmpl.q, pa, pb, g_caps.size() / 8, tris);
+    return true;
 }
 }  // namespace heroblob
 
@@ -2522,20 +2649,86 @@ bool hide(const State &s, std::uint64_t attr) {
     }
     if (draw && (ui::g_on.load(std::memory_order_relaxed) || ui::g_for_frames.load(std::memory_order_relaxed))) [[unlikely]] ui::add(s, needed);
 #ifdef PS2_GPU
-    if (draw && prim == 3 && rdfilter::g_post[rdfilter::kPostShadow].load(std::memory_order_relaxed) > 0) [[unlikely]] {
+    // (PS2_PROBE_XY=x,y in the GS's own pixels, with the offset: every draw over that point is logged, each 30th frame; docs/DEBUG.md)
+    if (static const std::pair<float, float> probe = [] {
+            const char *e = std::getenv("PS2_PROBE_XY");
+            return e && std::strchr(e, ',') ? std::pair<float, float>{std::strtof(e, nullptr), std::strtof(std::strchr(e, ',') + 1, nullptr)} : std::pair<float, float>{-1.0f, -1.0f};
+        }(); probe.first >= 0.0f && draw && needed >= 2 && ps2::frame_count() % 30 == 0) [[unlikely]] {
         const std::uint64_t attr = (s.prmodecont & 1u) ? s.prim : ((s.prim & 7u) | (s.prmode & ~7ull));
-        if ((attr & 0x50u) == 0x50u && heroblob::hide(s, attr)) draw = false;   // (TME and ABE)
+        const Context &c = s.ctx[(attr >> 9) & 1u];
+        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+        for (int i = 0; i < needed; ++i)
+            x0 = std::min(x0, s.queue[i].x / 16.0f), x1 = std::max(x1, s.queue[i].x / 16.0f), y0 = std::min(y0, s.queue[i].y / 16.0f), y1 = std::max(y1, s.queue[i].y / 16.0f);
+        static const float reach = std::getenv("PS2_PROBE_REACH") ? std::strtof(std::getenv("PS2_PROBE_REACH"), nullptr) : 0.0f;   // (and a box that far round it, small draws only)
+        if (reach > 0.0f ? (x1 >= probe.first - reach && x0 <= probe.first + reach && y1 >= probe.second - reach && y0 <= probe.second + reach && x1 - x0 < 4 * reach && y1 - y0 < 4 * reach)
+                         : (probe.first >= x0 && probe.first <= x1 && probe.second >= y0 && probe.second <= y1))
+            std::fprintf(stderr, "[probe] f%llu prim %u attr %llX tbp %llX psm %02X %ux%u alpha %02llX test %llX frame %llX box %.0f..%.0f %.0f..%.0f a %u %u %u\n", static_cast<unsigned long long>(ps2::frame_count()), prim,
+                         static_cast<unsigned long long>(attr), static_cast<unsigned long long>(c.tex0 & 0x3FFFu), static_cast<unsigned>((c.tex0 >> 20) & 0x3Fu), 1u << ((c.tex0 >> 26) & 0xFu), 1u << ((c.tex0 >> 30) & 0xFu),
+                         static_cast<unsigned long long>(c.alpha & 0xFFu), static_cast<unsigned long long>(c.test), static_cast<unsigned long long>(c.frame & 0x1FFu), x0, x1, y0, y1, s.queue[0].a, s.queue[1].a, needed > 2 ? s.queue[2].a : 0u);
+    }
+    // (PS2_SKIP_TBP=hex[,hex...]: draws textured from those blocks left out, to find what a texture is; docs/DEBUG.md)
+    if (static const std::vector<long> skip = [] {
+            std::vector<long> v;
+            if (const char *e = std::getenv("PS2_SKIP_TBP"))
+                for (const char *c = e; *c;) { char *end = nullptr; v.push_back(std::strtol(c, &end, 16)); if (end == c) break; c = *end ? end + 1 : end; }
+            return v;
+        }(); !skip.empty() && draw) [[unlikely]] {
+        const std::uint64_t attr = (s.prmodecont & 1u) ? s.prim : ((s.prim & 7u) | (s.prmode & ~7ull));
+        if ((attr & 0x10u) && std::find(skip.begin(), skip.end(), static_cast<long>(s.ctx[(attr >> 9) & 1u].tex0 & 0x3FFFu)) != skip.end()) draw = false;
+    }
+    static const bool reshape_on = std::getenv("PS2_SHADOW_RESHAPE") != nullptr;   // (v0.10.42: tests only, heroblob below)
+    if (reshape_on && draw && prim >= 3 && prim <= 5 && rdfilter::g_post[rdfilter::kPostShadow].load(std::memory_order_relaxed) > 0) [[unlikely]] {
+        const std::uint64_t attr = (s.prmodecont & 1u) ? s.prim : ((s.prim & 7u) | (s.prmode & ~7ull));
+        if ((attr & 0x50u) == 0x50u && heroblob::hide(s, attr) && heroblob::reshape(s, rdfilter::g_post[rdfilter::kPostShadow].load(std::memory_order_relaxed)))
+            draw = false;   // (TME and ABE: the round shadow left out, its shape drawn once in its place)
     }
 #endif
+    // v0.10.42: the title screen's list higher, with its fifth row EXIT (titlelist above)
+    std::uint32_t title_y[3];
+    std::uint8_t title_a[3];
+    bool title_moved = false;
+    Vertex title_extra[3];
+    bool title_extra_on = false;
+    if (draw && needed == 3 && titlelist::g_state.load(std::memory_order_relaxed) > 0) [[unlikely]] {
+        const std::uint64_t attr = (s.prmodecont & 1u) ? s.prim : ((s.prim & 7u) | (s.prmode & ~7ull));
+        const int kind = titlelist::classify(s, attr, needed);
+        if (kind) {
+            const int st = titlelist::g_state.load(std::memory_order_relaxed);
+            const bool chosen = st == 2;
+            if ((kind == 1 || kind == 2) && st <= 2) {   // the copy for EXIT: a row lower, the words 32 texels further down the sheet
+                for (int i = 0; i < 3; ++i) {
+                    title_extra[i] = s.queue[i];
+                    title_extra[i].y -= static_cast<std::uint32_t>((titlelist::kLift - titlelist::kRow) * 16);
+                    if (kind == 2) title_extra[i].v += 32u * 16u;
+                    else title_extra[i].a = chosen ? 0x7Fu : 0u;
+                }
+                title_extra_on = true;
+            }
+            for (int i = 0; i < 3; ++i) {
+                title_y[i] = s.queue[i].y, title_a[i] = s.queue[i].a;
+                s.queue[i].y -= static_cast<std::uint32_t>(titlelist::kLift * 16);
+                if (kind == 1 && chosen) s.queue[i].a = 0;   // (OPTION's bar out while EXIT is chosen; put back below)
+            }
+            title_moved = true;
+        }
+    }
     if (draw) {
         if (!trace::any() || trace::draw(s, needed)) {
             if (cpu_raster()) raster::draw(s, s.queue, needed);
 #ifdef PS2_GPU
             if (gpu_on()) gpu::draw(s, s.queue, needed);
 #endif
+            if (title_extra_on) {
+                if (cpu_raster()) raster::draw(s, title_extra, needed);
+#ifdef PS2_GPU
+                if (gpu_on()) gpu::draw(s, title_extra, needed);
+#endif
+            }
         }
         ++g_primitives;
     }
+    if (title_moved) [[unlikely]]
+        for (int i = 0; i < 3; ++i) s.queue[i].y = title_y[i], s.queue[i].a = title_a[i];
     if (hud_moved) [[unlikely]]
         for (int i = 0; i < needed; ++i) s.queue[i].x = hud_x[i];
     if (hud_z_moved) [[unlikely]]
@@ -4526,6 +4719,7 @@ int fog() { return ps2::gs::g_fog_mode.load(std::memory_order_relaxed); }
 void set_debug_view(int view) { ps2::gs::rdfilter::g_debug_view = std::clamp(view, 0, 3); }
 int debug_view() { return ps2::gs::rdfilter::g_debug_view.load(); }
 void set_ambient_occlusion(int level) { ps2::gs::rdfilter::g_ao.store(std::clamp(level, 0, 3), std::memory_order_relaxed); }
+void set_title_row(int state) { ps2::gs::titlelist::g_state.store(std::clamp(state, 0, 3), std::memory_order_relaxed); }   // v0.10.42
 void set_post_effect(int which, int value) { if (which >= 0 && which < ps2::gs::rdfilter::kPostEffects) ps2::gs::rdfilter::g_post[which].store(std::max(value, 0), std::memory_order_relaxed); }
 int post_effect(int which) { return which >= 0 && which < ps2::gs::rdfilter::kPostEffects ? ps2::gs::rdfilter::g_post[which].load(std::memory_order_relaxed) : 0; }
 void set_post_motion(float dx, float dy) {

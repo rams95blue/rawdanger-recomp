@@ -92,6 +92,7 @@ struct Config {
     int sound_quality = 1;     // v0.10.29: keys.ini sound_quality = high (cubic: the voices read between their samples on a curve) / original (linear)
     int ai_voices = 1;         // rawdanger-recomp v0.10.28: Extra voices on (keys.ini extra_voices, ai_voices before v0.10.29; the launcher reads it at a build)
     int overscan = 0;          // rawdanger-recomp v0.10.29: upstream's overscan crop (keys.ini overscan: off, 3, 5, 7 or 10 per cent)
+    int low_res = 0;           // v0.10.42: Settings > Debug "Low resolution for quick tests" (keys.ini low_res): 1x from the start, the heavy effects off
     int record_ask = 1;        // rawdanger-recomp v0.10.28: F9 asks what is tested before it records (keys.ini record_note)
     int record_pictures = 1;   // rawdanger-recomp v0.10.28: F9 recordings keep the pictures (keys.ini record_pictures; off: a few MB)
     int texture_packs = 1;     // rawdanger-recomp v0.10.28: the texture packs in textures\ (keys.ini texture_packs)
@@ -196,6 +197,7 @@ std::string with_tile_thread(const std::string &file_text, int mode);   // v0.10
 std::string with_char_light(const std::string &file_text, int soft);   // v0.10.29: the 'character_light' line (soft / game)   // v0.10.29: the 'hud' line (moving / always)   // v0.10.29 (ai_voices before)
 std::string with_overscan(const std::string &file_text, int preset);  // the 'overscan' line (off, 3, 5, 7, 10)
 std::string with_record_ask(const std::string &file_text, int on);
+std::string with_low_res(const std::string &file_text, int on);   // v0.10.42
 std::string with_record_pictures(const std::string &file_text, int on);
 std::string with_texture_packs(const std::string &file_text, int on);
 std::string with_live_map(const std::string &file_text, const Config &config);   // the four live_map lines

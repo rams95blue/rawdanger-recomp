@@ -257,6 +257,82 @@ void pad_init() {
 
 std::atomic<bool> g_drive_back{true};   // v0.10.32: keys.ini drive_back (latch_pads)
 std::atomic<bool> g_drive_steer{true};  // v0.10.33: keys.ini drive_steer (latch_pads)
+// v0.10.42 (asked: "a warp map selection for quick navigation"): Settings > Debug "Warp". Reverse engineered: the game's map table
+// is 7 pointers at 0x3BD7F0 (areas 0 to 6; area 0 is empty), each to 32-byte records until a zero word: +0 the map's data,
+// +4 its file ("M2_03_00.BIN"), +8 its folder and name ("AREA02\M2_03_00"), +0x10 the area, +0x14 and +0x18 the map's two numbers
+// (45 maps on the US disc). The developers' map select (scene 41, 0x1881F0) starts on the place remembered at 0x4922D0 (area, the
+// two numbers, the gate: written by 0x11C720, read by its start 0x1884C0, which finds the record with 0x11C010), and its Cross
+// loads it with 0x11C3E0 (area, numbers, gate), which keeps the place running at 0x4922C0. The warp writes the place chosen into
+// 0x4922D0, asks for scene 41 (the next-scene word), and once it runs presses Cross for it, in the game's own frames: the game's own
+// loader does the rest, as from the map select by hand. PS2_WARP="TABLE,SELECT,NEXT,NOW,MAPSEL,GAME" (the launcher, US program:
+// "3BD7F0,4922D0,48F48C,48F488,41,21"); from the game itself only (scene GAME), as the map select.
+namespace warp {
+struct Spec { bool set = false; std::uint32_t table = 0, sel = 0, next = 0, now = 0, mapsel = 0, game = 0; };
+const Spec &spec() {
+    static const Spec s = [] {
+        Spec r;
+        unsigned long v[6] = {};
+        if (const char *e = std::getenv("PS2_WARP"); e && std::sscanf(e, "%lx,%lx,%lx,%lx,%lu,%lu", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6)
+            r = {true, static_cast<std::uint32_t>(v[0]), static_cast<std::uint32_t>(v[1]), static_cast<std::uint32_t>(v[2]), static_cast<std::uint32_t>(v[3]),
+                 static_cast<std::uint32_t>(v[4]), static_cast<std::uint32_t>(v[5])};
+        return r;
+    }();
+    return s;
+}
+std::atomic<int> g_phase{0};   // 0 idle, 1 asked, 2 waiting for the map select, 3 in it (Cross soon), 4 Cross given
+std::atomic<int> g_result{0};  // 1 done, -1 not from the game, -2 the map select did not come
+std::uint32_t g_area = 0, g_a = 0, g_b = 0, g_gate = 0;
+std::uint64_t g_at = 0;
+bool g_cross = false;
+// once a frame (latch_pads): returns whether Cross is held for the game
+bool request(std::uint32_t area, std::uint32_t a, std::uint32_t b, int gate);
+bool step() {
+    const Spec &s = spec();
+    // (tests: PS2_WARP_TEST="FRAME,AREA,A,B,GATE": the warp asked for at that frame)
+    if (static const char *t = std::getenv("PS2_WARP_TEST"); t && *t) {
+        static bool asked = false;
+        unsigned long long f = 0;
+        unsigned long ar = 0, a = 0, b = 0;
+        int gate = 0;
+        if (!asked && std::sscanf(t, "%llu,%lu,%lu,%lu,%d", &f, &ar, &a, &b, &gate) == 5 && g_frames >= f) asked = request(ar, a, b, gate) || true;
+    }
+    const int ph = g_phase.load();
+    if (!s.set || ph == 0) return false;
+    const std::uint32_t now = ld32(s.now);
+    if (ph == 1) {
+        if (now != s.game) { g_phase = 0, g_result = -1; return false; }
+        st32(s.sel, g_area), st32(s.sel + 4, g_a), st32(s.sel + 8, g_b), st32(s.sel + 12, g_gate);
+        st32(s.next, s.mapsel);
+        g_phase = 2, g_at = g_frames;
+        std::fprintf(stderr, "[warp] area %u map %u-%u gate %d: asking for the map select\n", g_area, g_a, g_b, static_cast<int>(g_gate));
+        return false;
+    }
+    if (ph == 2) {
+        if (now == s.mapsel) { g_phase = 3, g_at = g_frames; return false; }
+        if (g_frames - g_at > 300) { g_phase = 0, g_result = -2; return false; }
+        st32(s.next, s.mapsel);
+        return false;
+    }
+    if (ph == 3) {   // (its start and fade first: Cross from 1.5 s on, eight frames down in every 40, until it leaves)
+        const std::uint64_t t = g_frames - g_at;
+        if (now != s.mapsel || t > 600) g_phase = 4;
+        return now == s.mapsel && t >= 90 && (t - 90) % 40 < 8;
+    }
+    if (now != s.mapsel || g_frames - g_at > 240) {   // (gone to the map's loading: done)
+        g_result = now != s.mapsel ? 1 : -2;
+        g_phase = 0;
+        std::fprintf(stderr, "[warp] %s\n", now != s.mapsel ? "loading the map" : "the map select did not answer");
+    }
+    return false;
+}
+bool request(std::uint32_t area, std::uint32_t a, std::uint32_t b, int gate) {
+    if (!spec().set || g_phase.load() != 0) return false;
+    g_area = area, g_a = a, g_b = b, g_gate = static_cast<std::uint32_t>(gate);
+    g_result = 0;
+    g_phase = 1;
+    return true;
+}
+}  // namespace warp
 void latch_pads() {
     PadSample pads[kPads];
     unsigned apply;
@@ -290,6 +366,14 @@ void latch_pads() {
             if (down != was_on) apply |= 1u;
             pads[0].buttons = want;
             was_on = down;
+        }
+    }
+    {   // v0.10.42: the warp's Cross in the map select (warp::step above)
+        const bool down = warp::step();
+        if (down || warp::g_cross) {
+            if (down != warp::g_cross) apply |= 1u;
+            if (down) pads[0].buttons = static_cast<std::uint16_t>(pads[0].buttons | (1u << 14));
+            warp::g_cross = down;
         }
     }
     // rawdanger-recomp v0.10.32: the stick pulled back reverses the car. The game steers its taxi the way the hero walks (the stick
@@ -2434,8 +2518,12 @@ struct Row { const char *text, *help; };
 // (v0.10.40: short, the box's help line shows about 30 letters; F1 is the window's own menu now)
 constexpr Row kRows[] = {{"SETTINGS", "Picture, sound and options."},
                          {"CONTROLS", "Keys and controller buttons."},
-                         {"DEBUG", "Test switches and logs."}};
-constexpr int kCount = 2 + static_cast<int>(std::size(kRows));
+                         {"DEBUG", "Test switches and logs."},
+                         {"QUIT TO DESKTOP", "Close the game (saves stay)."}};   // v0.10.42: Cross twice (host/window.cpp)
+std::atomic<bool> g_quit_armed{false};   // v0.10.42: the first Cross on QUIT TO DESKTOP: its row asks again
+// v0.10.42: QUIT TO DESKTOP only in a build whose EXIT check is on the sixth row (0x183454 "addiu v1, zero, 5"); an older build keeps
+// its three PC rows and EXIT fifth
+int pc_rows() { return ld32(0x183454u) == 0x24030005u ? static_cast<int>(std::size(kRows)) : 3; }
 // the pnach section is in the program (its word in memory: the program is loaded patched)
 bool on() { return ld32(kPatched) == kPatchedWord; }
 
@@ -2459,7 +2547,9 @@ std::uint32_t g_title_was = 0;   // the PAUSE record's own text pointer while a 
 // first line (text cells), the title's line, the glyph and advance of the title and rows, and of the help line
 // (and the cursor's x: its line is the game's own, (cursor + 13) * 18, so a page keeps the first line 13 and 18 pixels a line)
 struct Geometry { std::uint32_t x, y, w, h, column, first, glyph_w, glyph_h, step_x, step_y, help_glyph, help_step_x, help_step_y, title_y, cursor_x; };
-constexpr Geometry kGame = {0x100, 0xC6, 0x82, 0x74, 0x11, 0xD, 0xE, 0x12, 0x10, 0x12, 0x14, 0x14, 0x16, 0xC6, 0x100};
+// (v0.10.42: six rows, CONTINUE to EXIT with QUIT TO DESKTOP: 18 pixels taller, and wide enough for its 15 letters (16 pixels a
+// letter: the box from x 176 to 464, the rows from 192, the cursor at the box's left as before); it was 0x82 x 0x74 at x 256)
+constexpr Geometry kGame = {0xB0, 0xC6, 0x120, 0x86, 0xC, 0xD, 0xE, 0x12, 0x10, 0x12, 0x14, 0x14, 0x16, 0xC6, 0xB0};
 void put_geometry(const Geometry &g) {
     const std::uint32_t words[] = {g.x, g.y, g.w, g.h, g.column, g.first, g.glyph_w, g.glyph_h, g.step_x, g.step_y, g.help_glyph, g.help_step_x, g.help_step_y, g.title_y, g.cursor_x};
     for (std::size_t i = 0; i < std::size(words); ++i)
@@ -2549,6 +2639,9 @@ void write() {
         if (g_title_was) st32(kTitleText, g_title_was), g_title_was = 0;
     }
     static bool texts = false;
+    static bool armed_was = false;
+    const bool armed = g_quit_armed.load(std::memory_order_relaxed);
+    if (armed != armed_was) texts = false, armed_was = armed;   // (the QUIT row's words changed: written again)
     std::uint32_t text = kTexts;
     const auto put = [&](const char *s) {
         const std::uint32_t at = text;
@@ -2557,10 +2650,12 @@ void write() {
         text = (text + 3u) & ~3u;
         return at;
     };
-    for (int r = 0; r < static_cast<int>(std::size(kRows)); ++r) {
+    const int rows = pc_rows(), kCount = 2 + rows;
+    for (int r = 0; r < rows; ++r) {
         for (int k = 0; k < 2; ++k) {   // a record: flags, text, voice, voiced, number, three zeros (the game's own form)
             const std::uint32_t rec = kRecords + static_cast<std::uint32_t>(r * 2 + k) * 0x20u;
-            const std::uint32_t t = put(k ? kRows[r].help : kRows[r].text);
+            const bool asking = armed && r == 3;
+            const std::uint32_t t = put(k ? (asking ? "Cross again to close the game." : kRows[r].help) : (asking ? "QUIT? CROSS AGAIN" : kRows[r].text));
             if (texts) continue;
             st32(rec, 0x0100FFFFu);
             st32(rec + 4, t);
@@ -2572,7 +2667,7 @@ void write() {
         const std::uint32_t list = kList[f], orig = kOriginal[f];
         st32(list + 0, ld32(orig + 0));   // CONTINUE
         st32(list + 4, ld32(orig + 4));
-        for (int r = 0; r < static_cast<int>(std::size(kRows)); ++r) {
+        for (int r = 0; r < rows; ++r) {
             st32(list + 8 + 8u * r, kRecords + static_cast<std::uint32_t>(r * 2) * 0x20u);
             st32(list + 12 + 8u * r, kRecords + static_cast<std::uint32_t>(r * 2 + 1) * 0x20u);
         }
@@ -3013,6 +3108,31 @@ void set_cull_mode(int mode) { g_cull_mode.store(std::clamp(mode, 0, 2)); }
 int cull_mode() { return g_cull_mode.load(); }
 void cull_counts(std::uint64_t &tests, std::uint64_t &hidden) { tests = g_cull_tests.load(), hidden = g_cull_hidden.load(); }
 bool pause_pages_available() { return pause_rows::on() && pause_rows::pages_patched(); }
+void set_quit_armed(bool on) { pause_rows::g_quit_armed.store(on); }
+std::vector<WarpMap> warp_maps() {
+    std::vector<WarpMap> out;
+    const warp::Spec &s = warp::spec();
+    if (!s.set) return out;
+    const auto text = [](std::uint32_t p) {
+        std::string t;
+        for (int i = 0; i < 40 && p >= 0x100000u && p < kRamSize; ++i, ++p) {
+            const char c = static_cast<char>(ld8(p));
+            if (!c) break;
+            t += c;
+        }
+        return t;
+    };
+    for (std::uint32_t k = 0; k < 7; ++k) {
+        std::uint32_t r = ld32(s.table + 4u * k);
+        for (int n = 0; n < 99 && r >= 0x100000u && r + 0x20u < kRamSize && ld32(r); ++n, r += 0x20u)
+            out.push_back({ld32(r + 0x10), ld32(r + 0x14), ld32(r + 0x18), text(ld32(r + 8))});
+    }
+    return out;
+}
+bool warp_available() { return warp::spec().set; }
+bool request_warp(const WarpMap &m, int gate) { return warp::request(m.area, m.a, m.b, gate); }
+int warp_state() { const int p = warp::g_phase.load(); return p ? p : warp::g_result.load() == 0 ? 0 : 10 + warp::g_result.load(); }
+int pause_pc_rows() { return pause_rows::pc_rows(); }
 void set_pause_page(bool on, const std::string &title, const std::vector<std::string> &text, const std::vector<std::string> &help, int cursor) {
     std::lock_guard<std::mutex> hold(pause_rows::g_page_lock);
     pause_rows::g_page.on = on;
@@ -3960,7 +4080,10 @@ void anim_layers(int i, std::uint32_t bone) {
         else body_turn(bone, g_hb.chain_ang[c][j - 1][0] * g, g_hb.chain_ang[c][j - 1][1] * g, 0.0f);
     } else if (i == 6) {   // the chest: breathing, the hunch, the shiver
         const float breath = breath_now() * 0.018f;
-        const float shiver = g_hb.cold * 0.012f;
+        // v0.10.42 (a recording: "trembiling should be more subtle"): under half as wide (0.012 rad before), and in waves: a burst
+        // every four seconds or so, nearly still between, as a body shivers
+        const float wave = 0.5f + 0.5f * std::sin(g_hb.drift_phase[0] * 4.0f + 0.7f * std::sin(g_hb.drift_phase[1] * 5.0f));
+        const float shiver = g_hb.cold * 0.005f * (0.25f + 0.75f * wave * wave);
         body_turn(bone, (breath + g_hb.bounce + 0.06f * g_hb.wet + 0.04f * g_hb.cold + 0.06f * g_hb.hurt) * g, shiver * g * std::sin(g_hb.shiver_phase * 1.7f),
                   shiver * g * std::sin(g_hb.shiver_phase));
     } else if (i == 16 || i == 23) {   // the collarbones: the shoulders rise with each breath, and are drawn up when cold
@@ -3971,7 +4094,9 @@ void anim_layers(int i, std::uint32_t bone) {
         const float lift = (0.035f * std::max(0.0f, breath_now()) * (0.3f + g_hb.exertion) + 0.06f * g_hb.cold) * g;
         turn_toward(bone, g_hb.forward, to, up, lift);
     } else if (i == 19 || i == 26) {   // v0.10.24, the wrists: a fine tremor when cold, hurt or out of breath (about 9 a second)
-        const float amount = (0.02f * g_hb.cold + 0.012f * g_hb.hurt + 0.006f * g_hb.exertion) * g;
+        // (v0.10.42: subtler, about 40 % of v0.10.24's, coming and going with the chest's shiver waves)
+        const float wave = 0.5f + 0.5f * std::sin(g_hb.drift_phase[0] * 4.0f + 0.7f * std::sin(g_hb.drift_phase[1] * 5.0f));
+        const float amount = (0.008f * g_hb.cold * (0.3f + 0.7f * wave) + 0.005f * g_hb.hurt + 0.0025f * g_hb.exertion) * g;
         if (amount > 1e-4f) {
             float axis[3] = {word_float(ld32(bone + 0x10)), word_float(ld32(bone + 0x14)), word_float(ld32(bone + 0x18))};
             const float l = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
@@ -4155,6 +4280,7 @@ struct Other {
     float ang[12][4][2] = {}, spd[12][4][2] = {};   // the chains' joints (up to 4 each): two angles, a spring each
     // v0.10.24: as the hero: out of breath, hurt and cold (their own health and temperature), the shiver, the upper body giving with
     // each footfall, the arms a little behind a turn
+    float wet = 0.0f, wet_want = 0.0f, wet_check = 0.0f;   // v0.10.42: their top's wetness (the heroes' layouts keep worn things; the people around none), eased
     float exertion = 0.0f, hurt = 0.0f, cold = 0.0f, shiver = 0.0f, vy = 0.0f, bounce = 0.0f, bounce_spd = 0.0f, arm = 0.0f, arm_spd = 0.0f;
     float pivot_prev[12][3] = {}, pivot_vel[12][3] = {}, pivot_acc[12][3] = {};   // v0.10.37: each chain's top (as the hero's)
     bool have_pivot = false;
@@ -4269,6 +4395,18 @@ void others_step(float dt, const float player[3]) {
             const std::int32_t temp = static_cast<std::int32_t>(ld32(ch + 0x370));   // (0 where the game keeps none: warm)
             const float cold = temp > 1000 && temp <= 30000 ? std::clamp((24000.0f - static_cast<float>(temp)) / 10000.0f, 0.0f, 1.0f) : 0.0f;
             o.cold += (cold - o.cold) * std::min(1.0f, dt * 0.5f);
+            // v0.10.42 (a recording: "phsycs in general should change depending on the dampness"): a hero's top as wet as the game
+            // keeps it (read twice a second: the pool walk is not free), soaked cloth swinging less and settling sooner
+            if ((o.wet_check -= dt) <= 0.0f) {
+                float t[8];
+                o.wet_check = 0.5f, o.wet_want = 0.0f;
+                for (std::uint32_t c = 0; c < 235; ++c)
+                    if (ld32(g_head.table + 4u * c) == ch) {
+                        if (worn_wetness(static_cast<std::int32_t>(c), t, 8) > 0) o.wet_want = std::clamp(t[0], 0.0f, 1.0f);
+                        break;
+                    }
+            }
+            o.wet += (o.wet_want - o.wet) * std::min(1.0f, dt * 0.5f);
         }
         o.shiver = std::fmod(o.shiver + dt * 6.28318531f * 7.0f, 6.28318531f);
         std::copy(hips, hips + 3, o.hips_prev);
@@ -4339,7 +4477,7 @@ void others_step(float dt, const float player[3]) {
             }
             const float off[3] = {top[0] - hips[0], top[1] - hips[1], top[2] - hips[2]};
             const ChainPush push = hair ? ChainPush{std::clamp(0.06f * fwd_speed + 0.03f * fwd_acc, -0.3f, 0.5f), std::clamp(-0.025f * side_acc - 0.05f * o.yaw_rate, -0.3f, 0.3f)}
-                                        : chain_push(o.pivot_acc[c], off, o.forward, o.right, fwd_speed, thigh, 0.0f, 0.4f * o.idle * (0.5f + 0.5f * std::sin(o.shift * 3.0f + c)), static_cast<int>(c));
+                                        : chain_push(o.pivot_acc[c], off, o.forward, o.right, fwd_speed, thigh, o.wet, 0.4f * o.idle * (0.5f + 0.5f * std::sin(o.shift * 3.0f + c)), static_cast<int>(c));
             for (std::size_t j = 0; j < r.chains[c].size() && j < 4; ++j) {
                 for (int k = 0; k < 2; ++k) {
                     float want;
@@ -4348,7 +4486,8 @@ void others_step(float dt, const float player[3]) {
                     } else {
                         want = o.ang[c][j - 1][k] * 0.55f;
                     }
-                    const float stiff = j == 0 ? 40.0f : 24.0f, damp = j == 0 ? 7.0f : 4.5f;
+                    // (wet, v0.10.42: hair heavier and slower, cloth clinging; both damped more)
+                    const float stiff = (j == 0 ? 40.0f : 24.0f) * (hair ? 1.0f - 0.3f * o.wet : 1.0f + 0.2f * o.wet), damp = (j == 0 ? 7.0f : 4.5f) * (1.0f + 0.9f * o.wet);
                     if (o.fresh) {
                         o.spd[c][j][k] += ((want - o.ang[c][j][k]) * stiff - o.spd[c][j][k] * damp) * dt;
                         o.ang[c][j][k] = std::clamp(o.ang[c][j][k] + o.spd[c][j][k] * dt, -0.5f, 0.5f);
@@ -4395,7 +4534,8 @@ void other_layers(std::uint32_t bone, std::uint32_t where, bool body) {
     }
     if (i == r.chest) {
         // (a model with no spine bone between the hips and the chest takes the weight shift here as well)
-        const float shiver = 0.01f * o.cold * g;
+        const float wave = 0.5f + 0.5f * std::sin(o.shift * 2.0f + 1.3f * std::sin(o.shift));   // (v0.10.42: subtler, in waves)
+        const float shiver = 0.0042f * o.cold * g * (0.25f + 0.75f * wave * wave);
         body_turn_axes(bone, o.right, o.forward,
                        (std::sin(o.breath) * (0.014f + 0.02f * o.exertion) * (0.4f + 0.6f * o.idle) + o.bounce + 0.05f * o.hurt + 0.03f * o.cold) * g,
                        (r.spine < 0 ? std::sin(o.shift) * 0.02f * o.idle * g : 0.0f) + shiver * std::sin(o.shiver), shiver * std::sin(o.shiver * 1.7f));
@@ -4464,7 +4604,8 @@ void hero_hair_step(float dt, bool fresh) {
                 const float want = j == 0 ? (k == 0 ? std::clamp(0.07f * fwd_speed + 0.03f * fwd_acc + 0.02f * std::sin(g_hb.breath_phase), -0.35f, 0.5f)
                                                     : std::clamp(-0.03f * side_acc - 0.06f * g_hair.yaw_rate, -0.4f, 0.4f))
                                           : g_hair.ang[h][j - 1][k] * 0.6f;
-                const float stiff = j == 0 ? 30.0f : 20.0f, damp = j == 0 ? 5.0f : 3.5f;
+                // (wet, v0.10.42: the hair heavier, slower and damped more, clumped: it hangs instead of swinging)
+                const float stiff = (j == 0 ? 30.0f : 20.0f) * (1.0f - 0.3f * g_hb.wet), damp = (j == 0 ? 5.0f : 3.5f) * (1.0f + 0.9f * g_hb.wet);
                 if (fresh) {
                     g_hair.spd[h][j][k] += ((want - g_hair.ang[h][j][k]) * stiff - g_hair.spd[h][j][k] * damp) * dt;
                     g_hair.ang[h][j][k] = std::clamp(g_hair.ang[h][j][k] + g_hair.spd[h][j][k] * dt, -0.6f, 0.6f);
@@ -4553,6 +4694,7 @@ struct SoftModel {
     std::uint64_t seen = 0, failed = 0;
     std::uint32_t span = 0;   // the model file's length (to the next one)
     std::vector<std::uint32_t> bones;
+    float wet = 0.0f, wet_want = 0.0f, wet_check = 0.0f;   // v0.10.42: the top's wetness (heroes' layouts; 0 for the people around), eased
 };
 std::unordered_map<std::uint32_t, SoftModel> g_soft;   // by the character's record
 std::atomic<bool> g_soft_on{[] { const char *v = std::getenv("PS2_SOFT"); return !(v && *v == '0'); }()};
@@ -4764,10 +4906,39 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
     // the bust: the chest's vertices in a band around the chest bone, the front-most in the middle (the sternum) and at the sides
     bool bust = false;
     float side_c[2][3] = {}, side_n[2] = {};
-    {
+    // v0.10.42 (a recording: "amber brazil dont have jiggle ... RE THIS"): Amber Brazil's model (430 vertices) puts the front of her
+    // bust on the spine bone alone, a point 8 cm below the chest bone, (+-0.063, -1.145, -0.117) in its own space; in the chest's band
+    // no vertex was on the chest at 0.6 (the most 0.50, half on the spine, and those at her back), so her regions were never made
+    // though the name made her a bust. When the strict test finds no sides, the band is read again a little lower, taking the chest's
+    // and the spine's vertices together, in front of the chest bone only.
+    bool loose = false;
+    const auto chesty = [&](const auto &v) {
+        if (!loose) return v.wc >= 0.6f && v.p[1] >= chest[1] - 0.14f && v.p[1] <= chest[1] + 0.08f;
+        return v.wc + v.ws >= 0.6f && front(v.p) > front(chest) + 0.02f && v.p[1] >= chest[1] - 0.14f && v.p[1] <= chest[1] + 0.11f;
+    };
+    for (int pass = 0; pass < 2; ++pass) {
+        loose = pass == 1;
+        if (loose && (!bust || (side_n[0] >= 2.0f && side_n[1] >= 2.0f))) break;
+        for (int s = 0; s < 2; ++s) side_c[s][0] = side_c[s][1] = side_c[s][2] = side_n[s] = 0.0f;
         float sternum = -1e9f, side = -1e9f;
+        if (log && !loose) {   // (v0.10.42: what the chest's band holds, to see a model whose chest weights went elsewhere)
+            int band = 0, heavy = 0;
+            float best_wc = 0.0f, best_ws = 0.0f, ymin = 1e9f, ymax = -1e9f;
+            for (const V &v : all) {
+                ymin = std::min(ymin, v.p[1]), ymax = std::max(ymax, v.p[1]);
+                if (v.p[1] < chest[1] - 0.14f || v.p[1] > chest[1] + 0.08f) continue;
+                ++band, heavy += v.wc >= 0.6f;
+                best_wc = std::max(best_wc, v.wc), best_ws = std::max(best_ws, v.ws);
+            }
+            if (std::getenv("PS2_SOFT_DUMP"))
+                for (const V &v : all)
+                    if (v.p[1] > chest[1] - 0.30f && v.p[1] < chest[1] + 0.25f && std::fabs(v.p[0]) < 0.22f)
+                        std::fprintf(stderr, "[softv] %+.3f %+.3f %+.3f wc %.2f ws %.2f wh %.2f\n", v.p[0], v.p[1], v.p[2], v.wc, v.ws, v.wh);
+            std::fprintf(stderr, "[soft]   chest y %.3f (bone %d, spine %d, head %d): %d vertices in its band, %d on the chest, the most on it %.2f, on the spine %.2f; vertices y %.2f..%.2f\n",
+                         chest[1], r.chest, r.spine, r.head, band, heavy, best_wc, best_ws, ymin, ymax);
+        }
         for (const V &v : all) {
-            if (v.wc < 0.6f || v.p[1] < chest[1] - 0.14f || v.p[1] > chest[1] + 0.08f) continue;
+            if (!chesty(v)) continue;
             const float ax = std::fabs(v.p[0]);
             if (ax < 0.025f) sternum = std::max(sternum, front(v.p));
             if (ax >= 0.05f && ax < 0.12f) side = std::max(side, front(v.p));
@@ -4788,13 +4959,14 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
             }   // (PS2_SOFT_TEST: that character gets a bust whatever its shape, to see the region)
         for (std::uint32_t c = 0; c < 235 && !tested; ++c) tested = ld32(g_head.table + 4u * c) == ch && g_soft_test == static_cast<int>(c);
         const bool lobes = sternum > -1e8f && side > -1e8f && side - sternum >= 0.03f;
-        if (who.who == kWhoMinor) bust = false;                                   // (never: not a list, not a test)
+        if (loose) {}                                                             // (the second read only finds the sides: who gets a bust is the first's)
+        else if (who.who == kWhoMinor) bust = false;                                   // (never: not a list, not a test)
         else if (who.who == kWhoWoman) bust = true;                               // (the game says so; its models' sizes vary: no height test)
         else if (who.who == kWhoOther) bust = height >= 1.5f && (listed || tested);   // (a man or a crowd label: only by hand)
         else bust = height >= 1.5f && (lobes || listed || tested);                // (no name: the shape or a list, adults' sizes only)
         if (bust) {
             for (const V &v : all) {
-                if (v.wc < 0.6f || v.p[1] < chest[1] - 0.14f || v.p[1] > chest[1] + 0.08f) continue;
+                if (!chesty(v)) continue;
                 const float ax = std::fabs(v.p[0]);
                 if (ax < 0.03f || ax > 0.14f || front(v.p) < side - 0.05f) continue;
                 const int s = v.p[0] > 0.0f ? 0 : 1;
@@ -4803,10 +4975,10 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
             }
         }
         if (log)
-            std::fprintf(stderr, "[soft] character %u (%06X, %s%s) model %06X: %zu vertices, %.2f m, chest front: sternum %.3f sides %.3f (lobes %.3f)%s, signature %016llX\n",
+            std::fprintf(stderr, "[soft] character %u (%06X, %s%s) model %06X: %zu vertices, %.2f m, chest front%s: sternum %.3f sides %.3f (lobes %.3f)%s (sides %.0f/%.0f), signature %016llX\n",
                          index, ch, who.label.empty() ? "no name" : who.label.c_str(),
-                         who.who == kWhoWoman ? ", a woman" : who.who == kWhoMinor ? ", a minor" : "", model, all.size(), height, sternum, side, side - sternum,
-                         bust ? ", a bust" : "", static_cast<unsigned long long>(sig));
+                         who.who == kWhoWoman ? ", a woman" : who.who == kWhoMinor ? ", a minor" : "", model, all.size(), height, loose ? " (blended)" : "", sternum, side, side - sternum,
+                         bust ? ", a bust" : "", side_n[0], side_n[1], static_cast<unsigned long long>(sig));
     }
     for (int s = 0; s < 2 && bust; ++s) {
         if (side_n[s] < 2.0f) continue;
@@ -5004,6 +5176,17 @@ void soft_step_inner(float dt) {
         m.seen = now;
         if (ch == g_soft_nearest) g_soft_nearest_sig = m.span ? soft_signature(m.file, m.span) : 0;
         if (m.regions.empty()) continue;
+        if ((m.wet_check -= dt) <= 0.0f) {   // (twice a second: the character's number, its worn things)
+            m.wet_check = 0.5f, m.wet_want = 0.0f;
+            for (std::uint32_t c = 0; c < 235; ++c)
+                if (ld32(g_head.table + 4u * c) == ch) {
+                    float t[8];
+                    if (worn_wetness(static_cast<std::int32_t>(c), t, 8) > 0) m.wet_want = std::clamp(t[0], 0.0f, 1.0f);
+                    break;
+                }
+            if (const float forced = g_wet_force.load(std::memory_order_relaxed); forced >= 0.0f) m.wet_want = std::clamp(forced, 0.0f, 1.0f);
+        }
+        m.wet += (m.wet_want - m.wet) * std::min(1.0f, dt * 0.5f);
         if (!m.copy[0]) {   // the two copies, made once (the window full: every model is read again, and this one waits)
             m.copy[0] = soft_alloc(m.span), m.copy[1] = m.copy[0] ? soft_alloc(m.span) : 0;
             if (!m.copy[1]) {
@@ -5064,15 +5247,21 @@ void soft_step_inner(float dt) {
             }
             // v0.10.37: gravity as the bone is turned from upright (the model is made upright, its shape already hanging): bending
             // over, lying, a head tilted: the soft part sags or the hair hangs toward the ground (y down: gravity +9.8 in y)
-            for (int i = 0; i < 3; ++i) ab[i] -= 9.8f * rot[i][1] * (r.kind == 0 ? 0.6f : 0.5f) - (i == 1 ? 9.8f * (r.kind == 0 ? 0.6f : 0.5f) : 0.0f);
+            const float sag = r.kind == 0 ? 0.6f : 0.5f * (1.0f + 0.6f * m.wet);   // (v0.10.42: wet hair hangs heavier)
+            for (int i = 0; i < 3; ++i) ab[i] -= 9.8f * rot[i][1] * sag - (i == 1 ? 9.8f * sag : 0.0f);
             // a bust: about 2.5 Hz, lightly damped (it swings two or three times after a step); hair: about 1.3 Hz, softer
             // (a walk's footfalls, 2-4 m/s2 at the chest about twice a second, swing a bust by 1-2 cm; a run's, up to the limit).
             // v0.10.37: a bust per axis (up and down the softest, 2 Hz; side to side the stiffest, 2.8 Hz; in and out between), and
             // the two sides a few per cent apart, so they drift out of step after a few swings instead of moving as one block
+            // v0.10.42 (a recording: "jiggle physics and phsycs in general should change depending on the dampness"): a soaked top
+            // clings, so a bust is held closer (stiffer, damped more, less reach); soaked hair is heavier and clumps (slower, damped
+            // more, a shorter swing, hanging lower)
+            const float wet = m.wet;
             const float side_tune = r.kind == 0 ? (r.centre[0] > 0.0f ? 1.04f : 0.96f) : 1.0f;
-            const float stiff3[3] = {r.kind == 0 ? 310.0f : 70.0f, r.kind == 0 ? 165.0f : 60.0f, r.kind == 0 ? 240.0f : 75.0f};
-            const float damp = r.kind == 0 ? 7.0f : 5.0f, push = r.kind == 0 ? 0.5f : 0.8f;
-            const float limit3[3] = {r.kind == 0 ? 0.016f : 0.06f, r.kind == 0 ? 0.03f : 0.05f, r.kind == 0 ? 0.022f : 0.06f};
+            const float wet_k = r.kind == 0 ? 1.0f + 0.5f * wet : 1.0f - 0.3f * wet, wet_reach = 1.0f - 0.35f * wet;
+            const float stiff3[3] = {(r.kind == 0 ? 310.0f : 70.0f) * wet_k, (r.kind == 0 ? 165.0f : 60.0f) * wet_k, (r.kind == 0 ? 240.0f : 75.0f) * wet_k};
+            const float damp = (r.kind == 0 ? 7.0f : 5.0f) * (1.0f + 0.8f * wet), push = r.kind == 0 ? 0.5f : 0.8f;
+            const float limit3[3] = {(r.kind == 0 ? 0.016f : 0.06f) * wet_reach, (r.kind == 0 ? 0.03f : 0.05f) * wet_reach, (r.kind == 0 ? 0.022f : 0.06f) * wet_reach};
             const int sub = 4;
             const float h = dt / sub;
             for (int n = 0; n < sub; ++n)
