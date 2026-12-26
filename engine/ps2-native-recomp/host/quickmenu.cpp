@@ -122,8 +122,8 @@ constexpr int kAchievementRows = 7;   // rawdanger-recomp: achievements lines sh
 constexpr Command kDisplay[] = {Command::scale, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::popup_size, Command::back};
 constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "F11", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
 // v0.10.33: grouped by use: the picture's look, the sound, the camera (both views and the mouse), then the controls (keys, driving)
-constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::anim_layers, Command::black_bars, Command::lens_rain, Command::back};
-constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::anim_layers, Command::black_bars, Command::lens_rain, Command::back};
+constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::sound_space, Command::subtitles, Command::ai_voices, Command::back};
 constexpr const char *kSoundKeys[] = {"", "", "", "", "", "", "Esc"};
 constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::back};
@@ -432,6 +432,7 @@ const char *entry_hint(Command c) {
     case Command::motion_blur: return "The picture smears as the camera turns";
     case Command::colour_grade: return "A film look laid over the whole picture";
     case Command::contact_shadows: return "Dark contact where feet and legs meet floors and walls";
+    case Command::hero_shadow: return "The hero's shadow in his own shape, with his pose (the game's is a round blob)";
     case Command::fog: return "The game's haze far away: as made, half, or none";
     case Command::wet_look: return "The hero darkens when his clothes are soaked";
     case Command::wet_sheen: return "Soaked clothes glisten in the light";
@@ -519,6 +520,7 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::motion_blur: return std::string("Motion blur:  < ") + keymap::post_effect_value(2, v.post[2]) + " >";
     case Command::colour_grade: return std::string("Colour grade:  < ") + (v.post[3] == 4 ? "bleach bypass" : keymap::post_effect_value(3, v.post[3])) + " >";
     case Command::contact_shadows: return std::string("Contact shadows:  < ") + keymap::post_effect_value(4, v.post[4]) + " >";
+    case Command::hero_shadow: return std::string("Hero's shadow:  < ") + keymap::post_effect_value(5, v.post[5]) + " >";
     case Command::filter_pass: return std::string("  drawn:  < ") + (v.filter_pass ? "one GPU pass" : "the game's draws (slow)") + " >";
     case Command::popup_size: {
         static const char *const kSizes[] = {"small", "normal", "large", "huge"};
@@ -841,7 +843,8 @@ Command Menu::side() const {
                    c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
                    c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
                    c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::sound_quality || c == Command::sound_space ||
-                   c == Command::bloom || c == Command::depth_of_field || c == Command::motion_blur || c == Command::colour_grade || c == Command::contact_shadows
+                   c == Command::bloom || c == Command::depth_of_field || c == Command::motion_blur || c == Command::colour_grade || c == Command::contact_shadows ||
+                   c == Command::hero_shadow
                ? c : Command::none;
 }
 

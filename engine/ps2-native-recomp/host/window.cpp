@@ -2152,7 +2152,7 @@ void load_keys() {
     if (g_keys.filter_pass >= 0) ps2::set_game_filter_pass(g_keys.filter_pass);
     ps2::set_ambient_occlusion(g_keys.ambient_occlusion);
     if (!std::getenv("PS2_POST"))
-        for (int k = 0; k < 5; ++k) ps2::set_post_effect(k, g_keys.post[k]);   // v0.10.36
+        for (int k = 0; k < 6; ++k) ps2::set_post_effect(k, g_keys.post[k]);   // v0.10.36
     g_master_volume = std::clamp(g_keys.master_volume, 0, 100);
     lens_rain::set_level(g_keys.lens_rain);
     g_overscan = std::clamp(g_keys.overscan, 0, kOverscanCount - 1);
@@ -3070,7 +3070,7 @@ void menu_paint(bool show_again) {
         v.popup_size = g_keys.popup_size;
         v.filter_pass = ps2::game_filter_pass();
         v.ambient_occlusion = ps2::ambient_occlusion();
-        for (int k = 0; k < 5; ++k) v.post[k] = ps2::post_effect(k);
+        for (int k = 0; k < 6; ++k) v.post[k] = ps2::post_effect(k);
         v.wet_look = g_keys.wet_look;
         v.anim_layers = ps2::head_follow_available() ? g_keys.anim_layers : -1;
         v.field_of_view = g_keys.field_of_view;
@@ -4493,11 +4493,11 @@ void native_option_rows() {
             }, command(Command::ambient_occlusion));
         // v0.10.36: the picture's effects
         {
-            static const char *const kNames[5][2] = {{"Bloom", "Bright lights glow"}, {"Depth of field", "Soft near and far, in scenes"},
+            static const char *const kNames[6][2] = {{"Bloom", "Bright lights glow"}, {"Depth of field", "Soft near and far, in scenes"},
                                                      {"Motion blur", "Smears as the camera turns"}, {"Colour grade", "A film look over the picture"},
-                                                     {"Contact shadows", "Dark contact under feet and legs"}};
-            static const Command kCommands[5] = {Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::contact_shadows};
-            for (int k = 0; k < 5; ++k)
+                                                     {"Contact shadows", "Dark contact under feet and legs"}, {"Hero's shadow", "In his own shape"}};
+            static const Command kCommands[6] = {Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::contact_shadows, Command::hero_shadow};
+            for (int k = 0; k < 6; ++k)
                 spin(kNames[k][0], kNames[k][1], [k] {
                         std::string s = k == 1 && g_keys.post[1] == 1 ? "IN SCENES" : k == 3 && g_keys.post[3] == 4 ? "BLEACH BYPASS" : keymap::post_effect_value(k, g_keys.post[k]);
                         for (char &ch : s) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
@@ -4587,8 +4587,8 @@ void set_fog_mode(int mode) {
     rewrite_keys_file([](const std::string &t) { return keymap::with_fog(t, g_keys.fog); }, "fog");
 }
 void set_post_effect_value(int which, int value) {   // v0.10.36
-    static const char *const kWhat[5] = {"Bloom", "Depth of field", "Motion blur", "Colour grade", "Contact shadows"};
-    static const char *const kFile[5] = {"bloom", "depth of field", "motion blur", "colour grade", "contact shadows"};
+    static const char *const kWhat[6] = {"Bloom", "Depth of field", "Motion blur", "Colour grade", "Contact shadows", "Hero's shadow"};
+    static const char *const kFile[6] = {"bloom", "depth of field", "motion blur", "colour grade", "contact shadows", "hero's shadow"};
     g_keys.post[which] = value;
     if (!std::getenv("PS2_POST")) ps2::set_post_effect(which, value);
     rewrite_keys_file([which](const std::string &t) { return keymap::with_post_effect(t, which, g_keys.post[which]); }, kFile[which]);
@@ -4985,8 +4985,9 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::depth_of_field:
     case Command::motion_blur:
     case Command::colour_grade:
-    case Command::contact_shadows: {   // v0.10.36
-        const int which = c == Command::bloom ? 0 : c == Command::depth_of_field ? 1 : c == Command::motion_blur ? 2 : c == Command::colour_grade ? 3 : 4;
+    case Command::contact_shadows:
+    case Command::hero_shadow: {   // v0.10.36
+        const int which = c == Command::bloom ? 0 : c == Command::depth_of_field ? 1 : c == Command::motion_blur ? 2 : c == Command::colour_grade ? 3 : c == Command::contact_shadows ? 4 : 5;
         const int n = keymap::post_effect_values(which);
         set_post_effect_value(which, (std::clamp(g_keys.post[which], 0, n - 1) + (step < 0 ? n - 1 : 1)) % n);
         break;

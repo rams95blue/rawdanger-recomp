@@ -1605,7 +1605,7 @@ int g_wet_age = 0;
 std::atomic<int> g_debug_view{[] { const char *v = std::getenv("PS2_DEBUG_VIEW"); return v ? std::atoi(v) : 0; }()};   // v0.10.32: PS2_DEBUG_VIEW=N starts with it (tests)   // v0.9.6 (Settings > Debug): 0 the picture, 1 the AO alone, 2 the depth, 3 the hero's capsules   // pictures since they came: the capsules of a hero no longer drawn (another scene, the title) are dropped
 std::atomic<int> g_ao{[] { const char *v = std::getenv("PS2_AO"); return v ? std::atoi(v) : 0; }()};   // 0 off, 1 light, 2 strong, 3 high (v0.10.36)
 // v0.10.36: the picture's effects after the 3D (gs.wgsl game_post; Settings > Picture; PS2_POST="bloom,dof,motion,grade,contact")
-enum PostEffect { kPostBloom, kPostDof, kPostMotion, kPostGrade, kPostContact, kPostEffects };
+enum PostEffect { kPostBloom, kPostDof, kPostMotion, kPostGrade, kPostContact, kPostShadow, kPostEffects };
 std::atomic<int> g_post[kPostEffects] = {};
 std::atomic<std::uint32_t> g_post_motion[2] = {};   // float bits: how far the picture moved since the last game step, game pixels
 const bool g_post_env = [] {
@@ -1813,8 +1813,10 @@ void run_ao(std::uint32_t zbp, std::uint32_t zpsm) {
 void run_post(std::uint32_t zbp, std::uint32_t zpsm) {
     const int bloom = g_post[kPostBloom].load(std::memory_order_relaxed), dof = g_post[kPostDof].load(std::memory_order_relaxed);
     const int motion = g_post[kPostMotion].load(std::memory_order_relaxed), grade_look = g_post[kPostGrade].load(std::memory_order_relaxed);
-    const int contact = g_post[kPostContact].load(std::memory_order_relaxed);
-    if (!(bloom || dof || motion || grade_look || contact) || !gpu_on() || !g_scene_bp || g_scene_bw < 8 || g_scene_bw > 16) return;
+    const int contact = g_post[kPostContact].load(std::memory_order_relaxed), shadow = g_post[kPostShadow].load(std::memory_order_relaxed);
+    if (!(bloom || dof || motion || grade_look || contact || shadow) || !gpu_on() || !g_scene_bp || g_scene_bw < 8 || g_scene_bw > 16) return;
+    std::vector<float> shadow_caps;
+    if (shadow) shadow_caps = ps2::hero_shadow_capsules();
     std::uint32_t flags = 0;
     if (bloom) flags |= 1u;
     if (dof == 2) flags |= 2u;
@@ -1836,11 +1838,28 @@ void run_post(std::uint32_t zbp, std::uint32_t zpsm) {
     }
     if (grade_look) flags |= 8u;
     if (contact) flags |= 16u;
+    if (!shadow_caps.empty()) flags |= 32u;
     if (!flags) return;
     static const bool log = std::getenv("PS2_POST_LOG") != nullptr;
     if (log) std::fprintf(stderr, "[post] frame %llu flags %X frame bp %X bw %u depth %X psm %02X motion %.1f %.1f thread %zx draws %u\n", static_cast<unsigned long long>(trace::g_frame), flags,
                           g_scene_bp, g_scene_bw, zbp, zpsm, mx, my, std::hash<std::thread::id>{}(std::this_thread::get_id()) & 0xFFFF, g_ao_draws);
-    std::uint32_t p[32] = {g_scene_bp, g_scene_bw, g_scene_bw * 64u, 448u, zbp, zpsm, 0u, flags};
+    std::uint32_t p[64] = {g_scene_bp, g_scene_bw, g_scene_bw * 64u, 448u, zbp, zpsm, 0u, flags};
+    if (!shadow_caps.empty()) {   // v0.10.38: the hero's shadow: prm 17 the count | strength << 16, 18 on 4 words a limb (as the wet look's)
+        const float ofx = static_cast<float>(g_scene_xyoffset & 0xFFFFu) / 16.0f, ofy = static_cast<float>((g_scene_xyoffset >> 32) & 0xFFFFu) / 16.0f;
+        const auto pos = [](float v) { return static_cast<std::uint32_t>(std::clamp((v + 4096.0f) * 4.0f, 0.0f, 65535.0f)); };
+        const auto depth = [](float v) { return static_cast<std::uint32_t>(std::clamp(v / 256.0f, 0.0f, 65535.0f)); };
+        std::uint32_t n = 0;
+        for (std::size_t i = 0; i + 8 <= shadow_caps.size() && n < 11; i += 8, ++n) {
+            const float *c = shadow_caps.data() + i;
+            p[18 + 4 * n] = pos(c[0] - ofx) | pos(c[1] - ofy) << 16;
+            p[19 + 4 * n] = pos(c[2] - ofx) | pos(c[3] - ofy) << 16;
+            p[20 + 4 * n] = static_cast<std::uint32_t>(std::clamp(c[4] * 4.0f, 0.0f, 65535.0f)) | static_cast<std::uint32_t>(std::clamp(c[7], 0.0f, 1.0f) * 255.0f) << 24;
+            p[21 + 4 * n] = depth(c[5]) | depth(c[6]) << 16;
+        }
+        p[17] = n | (shadow >= 2 ? 230u : 160u) << 16;
+        static const bool plain = std::getenv("PS2_SHADOW_PLAIN") != nullptr;   // (tests: the capsules drawn whatever the depth)
+        if (plain) p[17] |= 0x8000u;
+    }
     p[8] = bloom >= 2 ? 160u : 100u, p[9] = bloom >= 2 ? 160u : 180u;
     p[10] = contact >= 2 ? 200u : 130u;
     p[11] = dof == 2 ? 6u * 16u : 8u * 16u;

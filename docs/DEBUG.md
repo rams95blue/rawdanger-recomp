@@ -179,6 +179,28 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.39: the hero's shadow, the tutorial's slow start
+
+- **The hero's shadow** (Settings > Picture > *Hero's shadow*, keys.ini `hero_shadow = off | soft | dark`, default *soft*): the
+  game's round dark sprite stays, and a shadow with the hero's shape and pose is laid over the floor round it. Each frame his
+  eleven limbs (the same capsules the wet look uses: pelvis, spine, chest, head, upper and lower arms, thighs, shins) are projected
+  along one slanted light onto the plane under his feet (the lowest of his feet and ankles, plus 6 cm), then onto the screen; the
+  effects pass darkens the pixels near those projected limbs, but only where the depth there is the floor's (within 6 % of the
+  depth of the limb's foot of the projection), so walls, rails and the hero himself are not painted. Higher limbs throw a wider,
+  lighter shadow. Only with the GPU renderer, the hero only (the guests keep the game's sprite).
+  - `PS2_SHADOW_LOG=1` prints the limbs' screen positions every 60 frames (`[shadow] n=11 ...`).
+  - `PS2_SHADOW_PLAIN=1` darkens without the depth test (to see the whole projected shape, over everything).
+  - `PS2_POST=bloom,dof,motion,grade,contact,shadow` (numbers, as in keys.ini's order) sets the six effects for a test run.
+- **The tutorial's slow start** (*"it always starts with slow fps in a timer, if you pause and wait a bit the slowdown goes away"*):
+  the log of that run shows the game's code at 0x744000 (624 KiB, loaded for that mission) translated in the background about 29 s
+  in, and about 100 of the vector unit's programs compiled from 28 to 42 s: until then they run in the interpreter, slowly, and the
+  pause leaves the compiler the processors. What was translated is kept in the game's folder (`ee-live`, `vu1-live`, `iop-live`)
+  and loaded at the next start, but a new build makes that folder again, so each new version started without it. The launcher
+  now keeps those three folders in `%LOCALAPPDATA%\RawDangerPC\live-cache\<game>` after each run and copies them back before the
+  next one when the game's folder lacks them (launcher.log: `live cache: N files ...`). The runner checks each library's stamp and
+  drops the ones another version of the translator made, so a new engine simply compiles again once. The first run of each
+  mission after a translator change still starts slowly.
+
 ## v0.10.38: the December 26 recordings
 
 The four recordings (the folders were gone from the PC when read, so their notes and logs only):

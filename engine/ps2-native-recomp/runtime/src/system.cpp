@@ -2903,6 +2903,9 @@ struct FreeCameraSetup {
 FreeCameraSetup g_free_camera_setup;
 }  // namespace
 // v0.10.36: the pause box's pages (see pause_rows)
+// v0.10.38: the hero's shadow capsules for the picture's effects pass (empty when they are older than a few frames)
+namespace { std::vector<float> shadow_copy(); }
+std::vector<float> hero_shadow_capsules() { return shadow_copy(); }
 bool pause_pages_available() { return pause_rows::on() && pause_rows::pages_patched(); }
 void set_pause_page(bool on, const std::string &title, const std::vector<std::string> &text, const std::vector<std::string> &help, int cursor) {
     std::lock_guard<std::mutex> hold(pause_rows::g_page_lock);
@@ -3293,6 +3296,81 @@ void model_capsules(const std::uint32_t bones[48], float upper, float lower, std
         ++made;
     }
 }
+// v0.10.38: the hero's shadow in his own shape (Settings > Picture "Hero's shadow"; docs/GRAPHICS.md). His limbs (the wet look's,
+// without the coat's capsule and the neck) are laid along the light onto the floor under his feet, and each is put on the screen
+// there: two ends, its radius and the depth at each end. The picture's effects pass (gs.wgsl game_post) darkens the floor's pixels
+// inside them, softer and lighter the higher the limb is over the floor. 8 floats a capsule, as the wet look's.
+std::mutex g_shadow_lock;
+std::vector<float> g_shadow_caps;
+std::uint64_t g_shadow_frame = 0;
+void update_hero_shadow(const std::uint32_t bones[48]) {
+    const HeroWet &h = hero_wet_setup();
+    float m[16];
+    for (int i = 0; i < 16; ++i) m[i] = word_float(ld32(h.matrix + 4u * i));
+    struct P { float x, y, z; bool ok; };
+    const auto project = [&](const float *v) {
+        const float px = v[0] * m[0] + v[1] * m[4] + v[2] * m[8] + m[12], py = v[0] * m[1] + v[1] * m[5] + v[2] * m[9] + m[13];
+        const float pz = v[0] * m[2] + v[1] * m[6] + v[2] * m[10] + m[14], pw = v[0] * m[3] + v[1] * m[7] + v[2] * m[11] + m[15];
+        if (!(pw > 0.05f) || !std::isfinite(px) || !std::isfinite(py)) return P{0, 0, 0, false};
+        return P{px / pw, py / pw, pz / pw, true};
+    };
+    const auto place = [&](int i, float out[3]) {
+        if (i < 0 || i >= 48 || !in_ram(bones[i])) return false;
+        for (int k = 0; k < 3; ++k) out[k] = word_float(ld32(bones[i] + 0x40u + 4u * k));
+        return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+    };
+    // the floor: under the lower foot (the toes and ankles: bones 10, 11, 14, 15; y points down), 6 cm under the toe bone
+    float floor_y = -1e9f;
+    for (int b : {10, 11, 14, 15}) {
+        float f[3];
+        if (place(b, f)) floor_y = std::max(floor_y, f[1]);
+    }
+    std::vector<float> caps;
+    if (floor_y > -1e8f) {
+        floor_y += 0.06f;
+        // the light: from above, a little to one side (the rooms' main lights come from above: docs/MODELS.md, Lighting)
+        float L[3] = {0.55f, 1.0f, 0.38f};   // (about 50 degrees up: long enough to show his shape)
+        const float ll = std::sqrt(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+        for (float &v : L) v /= ll;
+        static const int kShadowLimbs[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};   // (kLimbs: the torso, the shoulders, the head, the arms, the legs)
+        for (int li : kShadowLimbs) {
+            const Limb &l = kLimbs[li];
+            float a[3], b[3];
+            if (!place(l.from, a)) continue;
+            if (l.to == -1) b[0] = a[0], b[1] = a[1] - 0.2f, b[2] = a[2];
+            else if (!place(l.to, b)) continue;
+            float fa[3], fb[3];
+            const float ha = std::max(0.0f, floor_y - a[1]), hb = std::max(0.0f, floor_y - b[1]);   // how high over the floor
+            for (int k = 0; k < 3; ++k) fa[k] = a[k] + L[k] * ha / L[1], fb[k] = b[k] + L[k] * hb / L[1];
+            fa[1] = fb[1] = floor_y;
+            const P pa = project(fa), pb = project(fb);
+            if (!pa.ok || !pb.ok) continue;
+            const float side[3] = {fa[0] + l.radius * 1.1f, floor_y, fa[2]};
+            const float side2[3] = {fa[0], floor_y, fa[2] + l.radius * 1.1f};
+            const P ps = project(side), ps2 = project(side2);
+            if (!ps.ok || !ps2.ok) continue;
+            const float r = std::max(std::hypot(ps.x - pa.x, ps.y - pa.y), std::hypot(ps2.x - pa.x, ps2.y - pa.y));
+            const float high = 0.5f * (ha + hb);
+            const float strength = std::clamp(1.15f - high / 3.5f, 0.55f, 1.0f);   // (the head's shadow a little lighter than the feet's)
+            caps.insert(caps.end(), {pa.x, pa.y, pb.x, pb.y, r * (1.0f + 0.12f * high), pa.z, pb.z, strength});
+        }
+    }
+    static const bool log = std::getenv("PS2_SHADOW_LOG") != nullptr;
+    if (log && frame_count() % 60 == 0) {
+        std::fprintf(stderr, "[shadow] frame %llu: floor y %.2f, %zu limbs:", static_cast<unsigned long long>(frame_count()), floor_y, caps.size() / 8);
+        for (std::size_t i = 0; i + 8 <= caps.size(); i += 8)
+            std::fprintf(stderr, " (%.0f,%.0f)-(%.0f,%.0f) r%.1f z%.0f/%.0f s%.2f", caps[i], caps[i + 1], caps[i + 2], caps[i + 3], caps[i + 4], caps[i + 5], caps[i + 6], caps[i + 7]);
+        std::fprintf(stderr, "\n");
+    }
+    std::lock_guard<std::mutex> hold(g_shadow_lock);
+    g_shadow_caps.swap(caps);
+    g_shadow_frame = frame_count();
+}
+std::vector<float> shadow_copy() {
+    std::lock_guard<std::mutex> hold(g_shadow_lock);
+    if (frame_count() > g_shadow_frame + 10) return {};
+    return g_shadow_caps;
+}
 void update_wet_look(std::uint32_t head) {
     static const bool bones_log = std::getenv("PS2_HERO_BONES_LOG") != nullptr;
     if (bones_log) log_hero_bones();
@@ -3301,6 +3379,10 @@ void update_wet_look(std::uint32_t head) {
     const HeroWet &h = hero_wet_setup();
     if (!h.set) return;
     const std::uint32_t pid = ld32(g_head.player);
+    if (post_effect(5) > 0) {   // v0.10.38: the hero's shadow
+        std::uint32_t sb[48] = {};
+        if (model_bones(ld32(g_head.table + 4u * pid), sb) && sb[g_head.index < 48 ? g_head.index : 0] == head) update_hero_shadow(sb);
+    }
     float things[8] = {};
     int nthings = worn_wetness(static_cast<std::int32_t>(pid), things, 8);
     if (nthings == 0) nthings = hero_wet_each(things, 8);   // (the set by its owner not found: every thing, as before)

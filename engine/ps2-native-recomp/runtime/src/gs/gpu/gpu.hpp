@@ -64,7 +64,7 @@ int frame_generation_view();
 void set_frame_generation_log(bool on);
 bool frame_generation_log();
 void dump_presents(const std::string &base, int count);
-void game_post(const std::uint32_t *p);   // rawdanger-recomp (v0.10.36): bloom, depth of field, motion blur, colour grade (32 words)
+void game_post(const std::uint32_t *p);   // rawdanger-recomp (v0.10.36): bloom, depth of field, motion blur, colour grade, shadow (64 words)
 void game_ao(const std::uint32_t *p);   // rawdanger-recomp: ambient occlusion from the game's depth, before its colour filter, and the wet look (64 words)   // rawdanger-recomp: the game's colour filter in one pass (gs.cpp rdfilter; n words)
 void load_clut(std::uint64_t tex0, std::uint64_t texclut);
 // Where the upload under way stands: false when none is; else the pixel it is at, counted from the rectangle's corner, and the bytes of that

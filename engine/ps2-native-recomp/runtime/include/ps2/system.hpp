@@ -180,6 +180,7 @@ bool first_view_available();
 // v0.10.36: the pause box's pages (pnach [Pause menu: PC rows] with its page words): a page of rows the box draws itself (its title
 // over PAUSE, each row's help on the box's help line, the cursor on `cursor`); on false the box's own list again
 bool pause_pages_available();
+std::vector<float> hero_shadow_capsules();   // v0.10.38: 8 floats a limb (screen ends, radius, depths, strength)
 void set_pause_page(bool on, const std::string &title, const std::vector<std::string> &text, const std::vector<std::string> &help, int cursor);   // v0.10.33: the first-person camera's words are known (PS2_FIRST_LOOK), host call or not   // the first-person view is on (camera mode 1)
 bool first_person_body_on();
 void set_camera_orbit(bool on);

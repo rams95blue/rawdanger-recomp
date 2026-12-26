@@ -421,19 +421,19 @@ std::string with_ambient_occlusion(const std::string &file_text, int level) {
     return with_line(file_text, "ambientocclusion", std::string("ambient_occlusion = ") + kNames[level < 0 ? 0 : level > 3 ? 3 : level]);
 }
 namespace {
-const char *const kPostKeys[5] = {"bloom", "depthoffield", "motionblur", "colourgrade", "contactshadows"};
-const char *const kPostLines[5] = {"bloom", "depth_of_field", "motion_blur", "colour_grade", "contact_shadows"};
-const char *const kPostWords[5][6] = {{"off", "soft", "strong"}, {"off", "scenes", "always"}, {"off", "light", "strong"},
-                                      {"off", "film", "cold", "warm", "bleach", "noir"}, {"off", "light", "strong"}};
-const int kPostCounts[5] = {3, 3, 3, 6, 3};
+const char *const kPostKeys[6] = {"bloom", "depthoffield", "motionblur", "colourgrade", "contactshadows", "heroshadow"};
+const char *const kPostLines[6] = {"bloom", "depth_of_field", "motion_blur", "colour_grade", "contact_shadows", "hero_shadow"};
+const char *const kPostWords[6][6] = {{"off", "soft", "strong"}, {"off", "scenes", "always"}, {"off", "light", "strong"},
+                                      {"off", "film", "cold", "warm", "bleach", "noir"}, {"off", "light", "strong"}, {"off", "soft", "dark"}};
+const int kPostCounts[6] = {3, 3, 3, 6, 3, 3};
 }
-int post_effect_values(int which) { return which >= 0 && which < 5 ? kPostCounts[which] : 1; }
+int post_effect_values(int which) { return which >= 0 && which < 6 ? kPostCounts[which] : 1; }
 const char *post_effect_value(int which, int value) {
-    if (which < 0 || which >= 5) return "off";
+    if (which < 0 || which >= 6) return "off";
     return kPostWords[which][value < 0 || value >= kPostCounts[which] ? 0 : value];
 }
 std::string with_post_effect(const std::string &file_text, int which, int value) {
-    if (which < 0 || which >= 5) return file_text;
+    if (which < 0 || which >= 6) return file_text;
     return with_line(file_text, kPostKeys[which], std::string(kPostLines[which]) + " = " + post_effect_value(which, value));
 }
 std::string with_popup_size(const std::string &file_text, int size) {
@@ -1139,7 +1139,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         }
         {   // v0.10.36: bloom, depth_of_field, motion_blur, colour_grade (color_grade), contact_shadows
             int which = -1;
-            for (int k = 0; k < 5; ++k)
+            for (int k = 0; k < 6; ++k)
                 if (name == kPostKeys[k]) which = k;
             if (name == "colorgrade" || name == "colorgrading" || name == "colourgrading") which = 3;
             if (which >= 0) {

@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.38";
+        public const string Version = "0.10.39";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 
@@ -746,13 +746,78 @@ namespace RawDangerLauncher
             string gameIcon = Icons.ForGame(s, name);
             if (gameIcon != "") psi.EnvironmentVariables["PS2_WINDOW_ICON"] = gameIcon;
             Program.Trace("play " + name + (env != null ? " (performance report)" : "") + ": " + exe + " " + a);
+            LiveCache.Restore(s, name);   // v0.10.38: the code and vector programs translated in earlier runs, kept across new builds
             Process game = Process.Start(psi);
             LanguageSwitch.Watch(s, name, game);
+            LiveCache.KeepAfter(s, name, game);
             return null;
         }
 
         public static string Get(Dictionary<string, string> d, string key) { string v; return d != null && d.TryGetValue(key, out v) && v != null ? v : ""; }
         public static string Quote(string s) { return "\"" + s + "\""; }
+    }
+
+    // v0.10.38: what the game translates while it runs (ee-live: the code a build lacks, vu1-live: the vector programs, iop-live: the
+    // sound processor's hot blocks) lives in the game's folder, so a fresh folder (a new version unpacked, the game built again) had
+    // none: the first minute of play (the tutorial) ran slowly while it was all compiled again, and a pause let it catch up. These
+    // folders are now kept in %LOCALAPPDATA%\RawDangerPC\live-cache\<game> after each run and copied back before the next when the game's
+    // folder lacks them; the runner checks each file's stamp and drops the ones another version made.
+    public static class LiveCache
+    {
+        static readonly string[] Kinds = { "ee-live", "vu1-live", "iop-live" };
+        static string Store(string name)
+        {
+            return Path.Combine(Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RawDangerPC"), "live-cache"), name);
+        }
+        static int CopyNew(string from, string to)
+        {
+            if (!Directory.Exists(from)) return 0;
+            int copied = 0;
+            foreach (string f in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
+            {
+                string rel = f.Substring(from.Length).TrimStart('\\', '/');
+                if (rel.StartsWith("work-")) continue;   // (a compile that was not finished)
+                string dest = Path.Combine(to, rel);
+                try
+                {
+                    if (File.Exists(dest) && File.GetLastWriteTimeUtc(dest) >= File.GetLastWriteTimeUtc(f) && new FileInfo(dest).Length == new FileInfo(f).Length) continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    File.Copy(f, dest, true);
+                    ++copied;
+                }
+                catch (Exception) { }
+            }
+            return copied;
+        }
+        public static void Restore(Settings s, string name)
+        {
+            try
+            {
+                int n = 0;
+                foreach (string k in Kinds) n += CopyNew(Path.Combine(Store(name), k), Path.Combine(Games.Folder(s, name), k));
+                if (n > 0) Program.Trace("live cache: " + n + " files back into " + Games.Folder(s, name));
+            }
+            catch (Exception e) { Program.Trace("live cache restore: " + e.Message); }
+        }
+        public static void KeepAfter(Settings s, string name, Process game)
+        {
+            if (game == null) return;
+            try
+            {
+                game.EnableRaisingEvents = true;
+                game.Exited += delegate
+                {
+                    try
+                    {
+                        int n = 0;
+                        foreach (string k in Kinds) n += CopyNew(Path.Combine(Games.Folder(s, name), k), Path.Combine(Store(name), k));
+                        if (n > 0) Program.Trace("live cache: " + n + " files kept in " + Store(name));
+                    }
+                    catch (Exception e) { Program.Trace("live cache keep: " + e.Message); }
+                };
+            }
+            catch (Exception e) { Program.Trace("live cache: " + e.Message); }
+        }
     }
 
     // Just enough JSON for app.json: a flat object of strings (and the sections array, kept as | separated text).

@@ -8520,7 +8520,7 @@ void game_ao(const std::uint32_t *p) {
 
 // rawdanger-recomp (v0.10.36): the picture's effects after the 3D (gs.wgsl game_post): the colours and the depth copied into the
 // scratch area (from word 0: nothing else holds it between two of these runs), then the effects read their neighbours there
-void game_post(const std::uint32_t *p) {
+void game_post(const std::uint32_t *p) {   // (64 words)
     g_why = kWhyCopy;
     flush_all();
     g_why = kWhyFlush;
@@ -8538,10 +8538,10 @@ void game_post(const std::uint32_t *p) {
     if (hwcache::g_on) hwcache::write_region(p[0], p[1], 0x00, 0, 0, w - 1, h - 1, hwcache::kCopy);
     mark_rendered(frame);
     if (g_dec_on) stamp_pages(frame, true);
-    const bool copy_needed = (p[7] & (7u | 18u)) != 0;   // v0.10.37: the colour grade alone reads no neighbour: one dispatch
+    const bool copy_needed = (p[7] & (7u | 18u | 32u)) != 0;   // v0.10.37: the colour grade alone reads no neighbour: one dispatch
     for (std::uint32_t phase = copy_needed ? 0u : 1u; phase < 2; ++phase) {
         std::array<std::uint32_t, kParamStride / 4> record{};
-        for (std::size_t i = 0; i < 32; ++i) record[i] = p[i];
+        for (std::size_t i = 0; i < record.size(); ++i) record[i] = p[i];
         record[6] = phase, record[16] = 0;
         g_param_records.push_back(record);
         dispatch_linear(kGamePost, static_cast<std::uint32_t>(w * h), static_cast<std::uint32_t>(g_param_records.size() - 1));
