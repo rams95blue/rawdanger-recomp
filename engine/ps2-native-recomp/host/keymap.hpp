@@ -80,7 +80,7 @@ struct Config {
     // v0.10.36: the picture's effects (keys.ini bloom, depth_of_field, motion_blur, colour_grade, contact_shadows; order of
     // ps2::set_post_effect): bloom off/soft/strong, depth of field off/scenes/always, motion blur off/light/strong, colour grade
     // off/film/cold/warm/bleach/noir, contact shadows off/light/strong
-    int post[5] = {0, 1, 0, 0, 0};
+    int post[5] = {0, 0, 0, 0, 0};   // (v0.10.37: depth of field off by default, was "in scenes")
     int popup_size = 1;        // rawdanger-recomp: pop-ups (achievements, notes, the keys on screen): 0 small, 1 normal, 2 large, 3 huge
     int keys_on_screen = 0;    // rawdanger-recomp: the list of the player's keys stays on the screen while playing (F10)
     int pause_unfocused = 0;   // rawdanger-recomp: the quick menu opens (the game waits) when the window goes to the background (v0.10.3: off by default)

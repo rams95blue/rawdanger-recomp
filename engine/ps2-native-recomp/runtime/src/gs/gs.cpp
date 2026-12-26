@@ -1921,6 +1921,19 @@ void note_flat_draw(const Context &c, std::uint32_t fbp, bool sprite, bool textu
     g_scene_bp = n.fbp, g_scene_bw = n.fbw, g_scene_xyoffset = n.xyoffset;
     run_ao(n.zbp, n.zpsm);
 }
+// v0.10.37: the same test for a sprite the engine then leaves out (the HUD faded out to nothing, the cinema bars hidden, a subtitle
+// box): it marks the end of the 3D as well. Without it, with the PS2 filter off, a frame whose HUD was faded or a scene whose bars
+// were hidden had its AO and effects put on the next frame's first sprite: on the picture already shown, so the blur of the depth
+// of field came and went in scenes and the subtitles flashed (the recordings of December 26).
+void early_flat(const State &s) {
+    std::uint64_t attr = s.prim;
+    if (!(s.prmodecont & 1u)) attr = (s.prim & 7u) | (s.prmode & ~7ull);
+    if ((attr & 7u) != 6u || g_walk.active) return;
+    const Context &c = s.ctx[(attr >> 9) & 1u];
+    const std::uint32_t fbp = static_cast<std::uint32_t>(c.frame & 0x1FFu) * 32u, fbw = static_cast<std::uint32_t>(c.frame >> 16) & 0x3Fu;
+    const std::uint32_t fpsm = static_cast<std::uint32_t>(c.frame >> 24) & 0x3Fu;
+    if (fbw > 1 && fpsm == 0x00) note_flat_draw(c, fbp, true, (attr & 0x10u) != 0);
+}
 bool step(const State &s, std::uint64_t attr) {
     const Context &c = s.ctx[(attr >> 9) & 1u];
     const std::uint32_t fbp = static_cast<std::uint32_t>(c.frame & 0x1FFu) * 32u, fbw = static_cast<std::uint32_t>(c.frame >> 16) & 0x3Fu;
@@ -2409,6 +2422,7 @@ void interp_step(const float *data, int n) {
     if (s.count < needed) return;
     if (draw && prim == 6 && g_watch_bars.load(std::memory_order_relaxed) && cinema_bar(s)) [[unlikely]]
         g_bars_ms.store(now_ms(), std::memory_order_relaxed);
+    if (draw && prim == 6 && rdfilter::g_on && rdfilter::g_mode.load(std::memory_order_relaxed) >= 0) [[unlikely]] rdfilter::early_flat(s);
     if (draw && prim == 6) {
         const int opacity = g_bar_opacity.load(std::memory_order_relaxed);
         if (opacity < 100) {

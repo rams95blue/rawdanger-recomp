@@ -295,7 +295,7 @@ std::function<WGPUComputePipeline(int, bool, int, bool)> g_make_pipeline_at;   /
 // turned off while playing to find which one draws wrong there. 0 uploads in 8 x 8 squares, 1 the snapshot cut to the pages read (else the one
 // range, as before the merge), 2 DXC's sums written as fma(), 3 the 2D edge clamp of upscaled pieces. The last two are constants of the
 // programs: changing them makes the programs again (g_remake_request).
-std::atomic<bool> g_gpu_switch[4] = {true, true, true, true};
+std::atomic<bool> g_gpu_switch[5] = {true, true, true, true, true};   // [4] v0.10.37: palette loads after the uploads
 std::atomic<bool> g_remake_request{false};
 bool g_fma_possible = false;   // DXC is the compiler (and PS2_EXPLICIT_FMA is not 0)
 bool fma_now() { return g_fma_possible && g_gpu_switch[2].load(std::memory_order_relaxed); }
@@ -4800,6 +4800,29 @@ bool upload_in_squares(const std::uint32_t *q) {
 }
 
 void emit_pre() {
+    // v0.10.37: the palette loads after the uploads that follow them, when none of those uploads writes the palette a load reads: an
+    // upload and its palette load used to alternate (upload, palette, upload, palette...), each its own dispatch, so a frame of
+    // Raw Danger at 3x had 874 uploads and 552 palette loads, 7.6 of its 33.9 ms on an RTX 3060 (the user's measure, December 26).
+    // In order the uploads merge into one dispatch and the loads into one. The loads keep their own order, and the uploads theirs.
+    static const bool reorder_env = os::env("PS2_GPU_PRE_ORDER") != "0";
+    if (reorder_env && g_gpu_switch[4].load(std::memory_order_relaxed) && g_pre.size() > 2 && !hwcache::g_on && !g_live && !(g_bench.capturing && hw::enabled())) {
+        bool mixed = false, safe = true;
+        for (std::size_t k = 1; k < g_pre.size(); ++k) mixed = mixed || (g_pre[k].clut != g_pre[k - 1].clut && g_pre[k - 1].clut);
+        for (std::size_t k = 0; mixed && safe && k < g_pre.size(); ++k) {
+            if (!g_pre[k].clut) continue;
+            for (std::size_t j = k + 1; j < g_pre.size() && safe; ++j)
+                if (!g_pre[j].clut && g_pre[j].range.overlaps(g_pre[k].range.lo, g_pre[k].range.hi)) safe = false;
+        }
+        if (mixed && safe) std::stable_partition(g_pre.begin(), g_pre.end(), [](const PreOp &op) { return !op.clut; });
+        static const bool pre_log = os::env("PS2_GPU_PRE_LOG") == "1";
+        static int logged = 0;
+        if (pre_log && logged < 60) {
+            ++logged;
+            std::string seq;
+            for (const PreOp &op : g_pre) seq += op.clut ? 'c' : 'u';
+            std::fprintf(stderr, "[pre] %s%s%s\n", seq.c_str(), mixed ? " mixed" : "", mixed && !safe ? " (a load reads what a later upload writes: kept in order)" : "");
+        }
+    }
     std::size_t i = 0;
     while (i < g_pre.size()) {
         const bool clut = g_pre[i].clut;
@@ -10307,11 +10330,11 @@ namespace ps2 {
 // rawdanger-recomp v0.10.28: upstream's skip of unchanged pictures (PS2_PRESENT_SKIP), switched in Settings > Debug
 void set_present_skip(bool on) { ps2::gs::gpu::g_present_skip = on ? 1 : 0; }
 // rawdanger-recomp (v0.10.29): the merge's GPU changes, each switched off while playing (Settings > Debug)
-bool gpu_switch(int which) { return which >= 0 && which < 4 && ps2::gs::gpu::g_gpu_switch[which].load(); }
+bool gpu_switch(int which) { return which >= 0 && which < 5 && ps2::gs::gpu::g_gpu_switch[which].load(); }
 bool gpu_switch_applies(int which) { return which != 2 || ps2::gs::gpu::g_fma_possible; }
 void set_gpu_switch(int which, bool on) {
-    if (which < 0 || which >= 4) return;
-    if (ps2::gs::gpu::g_gpu_switch[which].exchange(on) != on && which >= 2) ps2::gs::gpu::g_remake_request = true;
+    if (which < 0 || which >= 5) return;
+    if (ps2::gs::gpu::g_gpu_switch[which].exchange(on) != on && which >= 2 && which <= 3) ps2::gs::gpu::g_remake_request = true;
 }
 bool present_skip() { return ps2::gs::gpu::g_present_skip.load() != 0; }
 void present_skip_counts(unsigned long long &shown, unsigned long long &skipped) { shown = ps2::gs::gpu::g_same.shown; skipped = ps2::gs::gpu::g_same.skipped; }

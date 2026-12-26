@@ -223,7 +223,8 @@ void set_head_test(float radians);   // debug: a fixed turn of the head (0: foll
 // into turns (system.cpp; keys.ini anim_layers, on; needs [Head follows camera]'s call)
 void set_anim_layers(bool on);
 // v0.10.26: soft regions (a bust's sides, long hair: springs moving a copy of the model's vertices, system.cpp)
-int soft_mode();                  // Settings > Debug: 0 off, 1 on, 2 the nearest character's held up (to see them), 3 everyone's
+int soft_mode();                  // Settings > Debug: 0 off, 1 on, 2 the nearest character's held up (to see them), 3 everyone's, 4 the nearest shaken (v0.10.37)
+std::string soft_status();        // v0.10.37: with mode 4, the nearest character's regions as moved now ("bust left +1.2 -3.0 +0.4 mm;...")
 void set_soft_mode(int mode);
 bool soft_log();                  // each region and its swing in the log
 void set_soft_log(bool on);

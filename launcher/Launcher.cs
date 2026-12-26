@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.37";
+        public const string Version = "0.10.38";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 
@@ -741,7 +741,7 @@ namespace RawDangerLauncher
             LanguageSwitch.SavesBefore(s, name);   // the card image made from the saves folder (saves without the memory card)
             // the F1 menu's look follows the launcher's skin (Japanese: blue on white) until it is changed in the menu (keys.ini)
             Lang.Choose(s);
-            psi.EnvironmentVariables["PS2_MENU_SKIN"] = Lang.JP ? "japanese" : "hazard";
+            if (Lang.JP) psi.EnvironmentVariables["PS2_MENU_SKIN"] = "japanese";   // v0.10.37: "hazard" no longer forced (the menu takes the pause box's look)
             // the game window's icon in the taskbar (builds before v0.8.1 have none of their own)
             string gameIcon = Icons.ForGame(s, name);
             if (gameIcon != "") psi.EnvironmentVariables["PS2_WINDOW_ICON"] = gameIcon;

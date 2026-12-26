@@ -271,6 +271,7 @@ bool native_pause() {
 namespace pause_rows {   // (the list is written by the runtime, ps2::write_pause_rows, each game frame)
 constexpr std::uint32_t kObject = 0x48F504u, kPatched = 0x182AC0u, kPatchedWord = 0x24C64040u, kListStep = 0x183380u;
 constexpr int kRows = 3;
+bool on() { return ps2::ld32(kPatched) == kPatchedWord; }   // (v0.10.37) the box has the PC rows
 // the PC row the box's cursor is on (1 to 3), -1 when the box is not on its list (the box's step, +0x10, is its list's: 0x183380; the
 // tutorial's box has another and keeps its two rows)
 // v0.10.33: the box's cursor on its list (0 CONTINUE ... 4 EXIT), -1 when the box is not on it
@@ -306,6 +307,7 @@ int row() {
 }
 }  // namespace pause_rows
 // v0.10.36: the PC settings drawn by the game's pause box itself (its pages: SETTINGS, CONTROLS, DEBUG), not by the window
+std::uint64_t g_f1_to_box = 0;   // v0.10.37: F1 asked for the game's pause box (the game's frame when, + 1; 0 none)
 bool g_boxed = false;
 int g_boxed_row = 1, g_boxed_back_row = -1;   // the box's row that opened the page; set back on it when the page closes
 int g_boxed_top = 0;                          // the page's first line shown (the box shows 7)
@@ -325,7 +327,8 @@ std::vector<std::size_t> g_recomp_row_section;  // the Game options page's lines
 // item...) is only a table of values in the retail program (0x3BC810, 37 lines of 56 bytes): the code that drew it was taken out
 // before release, and of its values only line 5 (R2 LAND PATH) is still read. The launcher offers both ("0x48F48C;40;41").
 // Opened from Settings > Game (lines at the end), F7 (map select) or Shift+F7 (the debug menu).
-// In the map select: up / down the line, left / right the value, Cross loads the map at that gate.
+// In the map select (the game's own code, 0x1881F0): Up / Down the area (+0x80), Left / Right the map (+0x90), L1 / R1 the gate
+// (+0x8C, -1 to 99; v0.10.37: the keyboard's - and + too), Cross loads the map at that gate.
 constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = static_cast<std::size_t>(-3), kInfoRow = static_cast<std::size_t>(-4),
                       kHealRow = static_cast<std::size_t>(-5), kKeepRow = static_cast<std::size_t>(-6),
                       // v0.9.5: the Debug tab's test switches
@@ -370,7 +373,8 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kWetSheenRow = static_cast<std::size_t>(-53),    // v0.10.29: the wet sheen
                       kDebugModelsRow = static_cast<std::size_t>(-54), // v0.10.29: the developers' debug models (collision, water, triggers)
                       kDebugTextRow = static_cast<std::size_t>(-55),   // v0.10.29: the developers' debug text consoles
-                      kHudShapeRow = static_cast<std::size_t>(-56);    // v0.10.29: the HUD's shape in widescreen
+                      kHudShapeRow = static_cast<std::size_t>(-56),    // v0.10.29: the HUD's shape in widescreen
+                      kPreOrderRow = static_cast<std::size_t>(-57);    // v0.10.37: the GPU's palette loads after the uploads
 // (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
 constexpr const char *kGpuSwitchText[4] = {"GPU (merge): uploads in 8 x 8 squares (off: one thread a pixel, as before)",
                                            "GPU (merge): snapshot cut to the pages read (off: the one range, as before)",
@@ -495,7 +499,7 @@ std::atomic<bool> g_noclip_slow{false};   // v0.10.29: R2 held: a third of the s
 std::atomic<int> g_noclip_speed{2};       // v0.10.29: the base speed's step (PageUp / PageDown while noclip is on): 0..5
 const float kNoclipSpeeds[] = {1.0f, 2.5f, 5.0f, 8.0f, 12.0f, 20.0f};   // metres a second
 std::uint32_t hero_address();
-namespace dynhud { bool scene_playing(); }   // below
+namespace dynhud { bool scene_playing(); bool scene_playing_bars(); }   // below
 void noclip_step() {
     static bool held = false;
     static float at[3] = {};
@@ -512,8 +516,12 @@ void noclip_step() {
     }
     const std::uint32_t hero = hero_address();
     // v0.10.33: while a scene plays the hero is the scene's: the camera flies instead (system.cpp fly_camera), the same keys
-    if (dynhud::scene_playing() || !hero) {
+    if (dynhud::scene_playing_bars() || !hero) {   // (v0.10.37: by the bars; the HUD's absence was also a faded HUD)
         held = false;
+        static std::uint64_t fly_said = 0;
+        if (test && *test && ps2::frames_run() >= fly_said + 30)
+            fly_said = ps2::frames_run(), std::fprintf(stderr, "[noclip] frame %llu: the camera flies (%s)\n", static_cast<unsigned long long>(fly_said),
+                                                        hero ? "a scene plays" : "no hero");
         const float base = kNoclipSpeeds[std::clamp(g_noclip_speed.load(), 0, 5)] * (g_noclip_fast.load() ? 3.0f : 1.0f) * (g_noclip_slow.load() ? 1.0f / 3.0f : 1.0f);
         ps2::set_fly_camera(true, g_noclip_x.load() / 127.0f, g_noclip_y.load() / 127.0f, static_cast<float>(g_noclip_rise.load()), base,
                             g_noclip_rx.load() / 127.0f, g_noclip_ry.load() / 127.0f);
@@ -595,14 +603,16 @@ void noclip_step() {
     const float sx = g_noclip_x.load() / 127.0f, sy = -g_noclip_y.load() / 127.0f;   // stick up: forward
     at[0] += (fx * sy + rx * sx) * speed;
     at[2] += (fz * sy + rz * sx) * speed;
+    const float game_y = getf(hero + n.place + 4u);   // (where the game put him since the last pass: the tests' log)
     at[1] -= static_cast<float>(g_noclip_rise.load()) * speed;   // the game's y grows downwards
     for (std::uint32_t a : copies)
         for (int k = 0; k < 3; ++k) putf(a + 4u * static_cast<std::uint32_t>(k), at[k]);
     static Uint32 said = 0;
-    if (test && *test && now - said >= 1000) {
-        said = now;
-        std::fprintf(stderr, "[noclip] frame %llu: at %.3f %.3f %.3f (forward %.2f %.2f, right %.2f %.2f), the game's health %.1f\n",
-                     static_cast<unsigned long long>(ps2::frames_run()), at[0], at[1], at[2], fx, fz, rx, rz, getf(hero + 0x368));
+    static std::uint64_t said_frame = 0;
+    if (test && *test && (now - said >= 1000 || frame >= said_frame + 10)) {
+        said = now, said_frame = frame;
+        std::fprintf(stderr, "[noclip] frame %llu: at %.3f %.3f %.3f (the game had y %.3f; forward %.2f %.2f, right %.2f %.2f), the game's health %.1f\n",
+                     static_cast<unsigned long long>(ps2::frames_run()), at[0], at[1], at[2], game_y, fx, fz, rx, rz, getf(hero + 0x368));
     }
 }
 // the player's character (0 when there is none: not playing)
@@ -824,7 +834,7 @@ std::string g_recomp_note;  // the Recomp options page's message line
 void toggle_noclip() {
     g_noclip = !g_noclip.load();
     if (g_noclip.load() && !hero_address() && ps2::ld32(0x48F488u) != 21u) g_noclip = false, g_recomp_note = "Noclip: only in the game (playing or in its scenes)";
-    else g_recomp_note = g_noclip.load() ? "Noclip on: the left stick moves the hero along the camera through anything, R1 up, L1 down, L2 faster, R2 slower, "
+    else g_recomp_note = g_noclip.load() ? "Noclip on: the left stick moves the hero along the camera through anything, Space or R1 up, Left Ctrl, X or L1 down, L2 faster, R2 slower, "
                                            "PageUp / PageDown the speed (Ctrl+N switches it off where he should stand)"
                                          : "Noclip off: the game moves the hero again";
     std::fprintf(stderr, "[debug] noclip %s\n", g_noclip.load() ? "on" : "off");
@@ -986,6 +996,7 @@ void add_subtitle_picture(int w, int h, quickmenu::Picture &out) {
 //   13004, the hero's ring 13100 and arrow 13101, the title bar 13301, the icons 13102 to 13112.
 namespace dynhud {
 bool scene_playing();   // v0.10.29: a scene plays (the game's HUD put away), below
+bool scene_playing_bars();   // v0.10.37: by the cinema bars
 bool driving();
 }
 namespace livemap {
@@ -1520,6 +1531,9 @@ bool g_needed = false;   // something the HUD tells is not as it should be (wet,
 // while while playing: a scene plays, the game has put its HUD away), and whether he drives (the camera's mode 17, *(0x48F4E0)+0x3EC)
 std::uint64_t g_hud_seen = 0;
 bool scene_playing() { return ps2::ld32(0x48F488u) == 21 && g_frame > g_hud_seen + 20; }
+// v0.10.37: a scene by its cinema bars (drawn in the last second, even when hidden): for noclip and F1, which must not take a
+// faded or switched-off HUD (or a run without the HUD's textures known) for a scene
+bool scene_playing_bars() { return ps2::ld32(0x48F488u) == 21 && ps2::ms_since_cinema_bars() < 1000; }
 bool driving() {
     const std::uint32_t cam = ps2::ld32(0x48F4E0u);
     return livemap::ram(cam) && ps2::ld32(cam + 0x3ECu) == 17u;
@@ -2563,17 +2577,8 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     }
     if (g_keep_hero || g_noclip.load()) heal_hero();
     noclip_step();
-    {   // v0.10.33: once a session, when play first begins: where the debug switches are
-        static bool told = false;
-        static std::uint64_t playing_since = 0;
-        const bool playing = debug_info().set && ps2::ld32(debug_info().scene) == 21u && hero_address() != 0;
-        if (!playing) playing_since = 0;
-        else if (!playing_since) playing_since = ps2::frames_run();
-        if (!told && playing_since && ps2::frames_run() - playing_since > 180 && !g_menu.is_open()) {
-            told = true;
-            set_notice("Tip: F1 opens the settings; its Debug tab has noclip, heal, map select and the developers' menus");
-        }
-    }
+    // (v0.10.33-v0.10.36 showed a tip once a session, "F1 opens the settings...": taken out in v0.10.37, asked for; the settings are
+    // in the game's pause box)
     debug_models_step();   // v0.10.29
     debug_text_step();     // v0.10.29
     {
@@ -2664,6 +2669,19 @@ bool pad_bind_pressed(SDL_GameController *pad, const keymap::PadBind &bind, std:
     }
 }
 
+// v0.10.36: a page of the pause box (1 SETTINGS, 2 CONTROLS, 3 DEBUG): drawn by the box itself when the program has the pages' words
+// (pnach [Pause menu: PC rows]); else the window's panel in the game's look
+void open_box_page(int r) {
+    g_boxed = ps2::pause_pages_available();   // (before open_menu: its first painting must not draw the panel)
+    g_boxed_row = r, g_boxed_top = 0;
+    open_menu(r == 1 ? "the pause box: SETTINGS" : r == 2 ? "the pause box: CONTROLS" : "the pause box: DEBUG");
+    if (r == 1) g_menu.open_native();
+    else if (r == 2) { g_menu.open_native_keys(); g_key_note.clear(); }
+    else g_menu.open_native_tab(quickmenu::Menu::kDebugTab);
+    // (without the pages' words: the panel in the pause box's look, skin 3; v0.10.36 gave it the Options screen's, skin 2)
+    if (!g_boxed && quickmenu::game_font_loaded()) quickmenu::set_skin(3);
+    menu_paint();
+}
 void poll_port(int port) {
     static bool plugged[4] = {};
     SDL_GameController *pad = g_pads[port];
@@ -2751,18 +2769,22 @@ void poll_port(int port) {
             const int r = pause_rows::row();
             if (r > 0 && cross) {
                 pressed &= static_cast<std::uint16_t>(~kCross);
-                if (fresh) {
-                    g_boxed = ps2::pause_pages_available();   // (before open_menu: its first painting must not draw the panel)
-                    g_boxed_row = r, g_boxed_top = 0;
-                    open_menu(r == 1 ? "the pause box: SETTINGS" : r == 2 ? "the pause box: CONTROLS" : "the pause box: DEBUG");
-                    if (r == 1) g_menu.open_native();
-                    else if (r == 2) { g_menu.open_native_keys(); g_key_note.clear(); }
-                    else g_menu.open_native_tab(quickmenu::Menu::kDebugTab);
-                    // v0.10.36: drawn by the box itself when the program has the pages' words (pnach [Pause menu: PC rows]); else the
-                    // window's panel in the game's look, as before
-                    if (!g_boxed && quickmenu::game_font_loaded()) quickmenu::set_skin(2);
-                    menu_paint();
-                }
+                if (fresh) open_box_page(r);
+            }
+        }
+        // v0.10.37: F1 while playing: the game's own pause box is opened (Start for a tenth of a second) and its SETTINGS page shown
+        // in it, so the settings are the game's box, not the window's panel; the overlay if the box does not come within 1.5 s
+        if (g_f1_to_box && !g_menu.is_open()) {
+            const std::uint64_t since = ps2::frames_run() + 1 - g_f1_to_box;   // (the game's frames: the same at any speed)
+            if (native_pause() && pause_rows::cursor() >= 0) {
+                g_f1_to_box = 0;
+                pause_rows::set_cursor(1);
+                open_box_page(1);
+            } else if (since < 8) {
+                pressed |= kStart;
+            } else if (since > 90) {
+                g_f1_to_box = 0;
+                open_menu("key F1 (the pause box did not open)");
             }
         }
     }
@@ -2776,15 +2798,30 @@ void poll_port(int port) {
         menu_paint();
     }
     // (the memory-card check at start, PS2_AUTO_CROSS: answered in the runtime, ps2::latch_pads, in the game's own frames)
+    // v0.10.37: in the developers' map select (scene 41) the gate goes down with L1 and up with R1 (the game's own code, 0x1882C4:
+    // its +0x8C, from -1 to 99); the keyboard's - and + do the same
+    if (port == 0 && !g_menu.is_open() && ps2::ld32(0x48F488u) == 41u) {
+        const Uint8 *ks = SDL_GetKeyboardState(nullptr);
+        if (ks[SDL_SCANCODE_MINUS] || ks[SDL_SCANCODE_KP_MINUS]) pressed |= kL1;
+        if (ks[SDL_SCANCODE_EQUALS] || ks[SDL_SCANCODE_KP_PLUS]) pressed |= kR1;
+    }
     if (port == 0 && g_noclip.load() && !g_menu.is_open()) {   // v0.10.20: noclip takes the left stick, L1, R1 and L2 from the game
         g_noclip_x = static_cast<int>(lx) - 128, g_noclip_y = static_cast<int>(ly) - 128;
         g_noclip_rise = ((pressed & kR1) ? 1 : 0) - ((pressed & kL1) ? 1 : 0);
+        {   // v0.10.37: the usual flying keys as well: Space up, Left Ctrl or X down (the game's Cross is not given while they are held)
+            const Uint8 *ks = SDL_GetKeyboardState(nullptr);
+            const bool kup = ks[SDL_SCANCODE_SPACE] != 0, kdown = ks[SDL_SCANCODE_LCTRL] != 0 || ks[SDL_SCANCODE_X] != 0;
+            if (kup || kdown) {
+                g_noclip_rise = (kup ? 1 : 0) - (kdown ? 1 : 0);
+                pressed &= static_cast<std::uint16_t>(~kCross);
+            }
+        }
         g_noclip_fast = (pressed & kL2) != 0;
         g_noclip_slow = (pressed & kR2) != 0;
         if (std::abs(g_noclip_x.load()) < 24) g_noclip_x = 0;
         if (std::abs(g_noclip_y.load()) < 24) g_noclip_y = 0;
         lx = ly = 0x80;
-        if (dynhud::scene_playing() || !hero_address()) {   // v0.10.33: in a scene the right stick turns the flying camera
+        if (dynhud::scene_playing_bars() || !hero_address()) {   // v0.10.33: in a scene the right stick turns the flying camera
             g_noclip_rx = std::abs(static_cast<int>(rx) - 128) < 24 ? 0 : static_cast<int>(rx) - 128;
             g_noclip_ry = std::abs(static_cast<int>(ry) - 128) < 24 ? 0 : static_cast<int>(ry) - 128;
             rx = ry = 0x80;
@@ -2947,7 +2984,8 @@ std::vector<std::pair<std::string, std::string>> debug_tip_rows(std::string &tit
         };
         title = "NOCLIP   (Ctrl+N or Settings > Debug switches it off)";
         rows = {{both("Left stick", {keymap::LeftUp, keymap::LeftLeft, keymap::LeftDown, keymap::LeftRight}), "move along the camera"},
-                {both("R1", {keymap::R1}) + ", " + both("L1", {keymap::L1}), "up / down"},
+                {"Space / Left Ctrl, X", "up / down"},
+                {both("R1", {keymap::R1}) + ", " + both("L1", {keymap::L1}), "up / down (the pad)"},
                 {both("L2 held", {keymap::L2}), "three times as fast"},
                 {both("R2 held", {keymap::R2}), "a third of the speed"},
                 {"PageUp / PageDown", "speed: " + std::to_string(static_cast<int>(kNoclipSpeeds[std::clamp(g_noclip_speed.load(), 0, 5)] + 0.5f)) + " m/s"},
@@ -2958,13 +2996,27 @@ std::vector<std::pair<std::string, std::string>> debug_tip_rows(std::string &tit
     // v0.10.33: the developers' map select (F7): its keys, and what it does not do
     if (title.empty() && debug_scenes().set && debug_scenes().mapsel && ps2::ld32(debug_scenes().address - 4) == debug_scenes().mapsel) {
         title = "MAP SELECT   (the developers', on the disc)";
-        rows = {{"Up / Down", "the line"},
-                {"Left / Right", "its value (area, map, gate)"},
+        rows = {{"Up / Down", "the area"},
+                {"Left / Right", "the map"},
+                {"L1 / R1, - / +", "the gate"},
                 {"Cross", "go there"},
                 {"Note", "it loads the place only: the story's scenes start from a save or a new game"},
                 {"F1", "Settings > Debug: noclip, heal, the debug menu"}};
     }
     const bool capsules = ps2::wet_show(), big = ps2::anim_gain() > 1.5f;
+    if (title.empty() && ps2::soft_mode() == 4) {   // v0.10.37: the jiggle test: the nearest character's regions, live
+        title = "SOFT REGIONS TEST   (Settings > Debug > Soft regions)";
+        const std::string st = ps2::soft_status();
+        if (st.empty()) rows.push_back({"Nearest", "no soft region (more than 20 m away, a minor, or Body language off)"});
+        for (std::size_t at = 0; at < st.size();) {
+            const std::size_t end = std::min(st.find(';', at), st.size());
+            const std::string part = st.substr(at, end - at);
+            const std::size_t sp = part.find(' ', part.find(' ') + 1);
+            rows.push_back({part.substr(0, sp), part.substr(sp + 1)});
+            at = end + 1;
+        }
+        rows.push_back({"Kicks", "down, to the side, in and out, one every 1.5 s: each should swing, overshoot and settle"});
+    }
     if (capsules || big || g_force_vblanks > 0 || ps2::head_test() != 0.0f) {
         if (title.empty()) title = "DEBUG   (F1, Settings > Debug)";
         if (capsules) rows.push_back({"Capsules", "the wet look's limbs, drawn plainly"});
@@ -3157,7 +3209,7 @@ void menu_paint(bool show_again) {
                 }
                 if (debug_info().set) debug_row(kInfoRow, "Where am I (scene, camera, place, wetness: for reports)", "show");
                 if (debug_hero().set && noclip_config().set)
-                    debug_row(kNoclipRow, "Noclip: fly through walls (Ctrl+N; left stick along the camera, R1 up, L1 down, L2 faster, R2 slower, PageUp / PageDown the speed)", g_noclip.load() ? "<  on  >" : "<  off >");
+                    debug_row(kNoclipRow, "Noclip: fly through walls (Ctrl+N; left stick along the camera, Space / R1 up, Left Ctrl / X / L1 down, L2 faster, R2 slower, PageUp / PageDown the speed)", g_noclip.load() ? "<  on  >" : "<  off >");
                 if (debug_hero().set) {
                     debug_row(kHealRow, "Heal, warm and dry the hero", "now");
                     debug_row(kKeepRow, "Keep the hero healthy and warm", g_keep_hero ? "<  on  >" : "<  off >");
@@ -3179,8 +3231,9 @@ void menu_paint(bool show_again) {
                     const float t = ps2::head_test();
                     debug_row(kAnimGainRow, "Body language: the layers' size", ps2::anim_gain() > 1.5f ? "<  x4 (to see them)  >" : "<  as made  >");
                     debug_row(kHeadTestRow, "Head follows camera: a fixed turn", t == 0.0f ? "<  off  >" : "<  " + std::to_string(static_cast<int>(std::lround(t * 57.29578f))) + " deg  >");
-                    static const char *const kSoftModes[] = {"<  off  >", "<  on  >", "<  the nearest held up (to see it)  >", "<  everyone's held up  >"};
-                    debug_row(kSoftRow, "Soft regions (a bust's sides, long hair; with Body language)", kSoftModes[std::clamp(ps2::soft_mode(), 0, 3)]);
+                    static const char *const kSoftModes[] = {"<  off  >", "<  on  >", "<  the nearest held up (to see it)  >", "<  everyone's held up  >",
+                                                             "<  the nearest shaken (a test of the springs)  >"};
+                    debug_row(kSoftRow, "Soft regions (a bust's sides, long hair; with Body language)", kSoftModes[std::clamp(ps2::soft_mode(), 0, 4)]);
                     debug_row(kSoftMarkRow, "Soft regions: give the nearest character's model a bust (again: take it away)", "now");
                     debug_row(kSoftLogRow, "Soft regions: each model, region and swing in the log", ps2::soft_log() ? "<  on  >" : "<  off >");
                     debug_row(kRecordAskRow, "F9 recordings: ask what is tested first (notes.txt)", g_keys.record_ask ? "<  on  >" : "<  off >");
@@ -3196,6 +3249,7 @@ void menu_paint(bool show_again) {
                     for (int n = 0; n < 4; ++n)
                         debug_row(kGpuSwitchRow0 - static_cast<std::size_t>(n), kGpuSwitchText[n],
                                   !ps2::gpu_switch_applies(n) ? "  n/a  " : ps2::gpu_switch(n) ? "<  on  >" : "<  off >");
+                    debug_row(kPreOrderRow, "GPU: palette loads after the uploads (fewer dispatches; off: in the game's order)", ps2::gpu_switch(4) ? "<  on  >" : "<  off >");
                 }
                 {
                     std::size_t kept = 0;
@@ -3456,7 +3510,7 @@ void open_debug_scene(bool map_select) {
     }   // already there (it has no way out but loading a map: going back to the game scene leaves it running)
     g_scene_before_debug = now;
     g_scene_request = target;
-    set_notice(map_select ? "Map select: up/down a line, left/right its value, Cross loads the map"
+    set_notice(map_select ? "Map select: Up / Down the area, Left / Right the map, L1 / R1 (or - / +) the gate, Cross loads the map"
                           : "Debug menu: up/down a line, Cross or Circle chooses (Sound test does nothing on the released game)");
     g_scene_request_until = SDL_GetTicks() + 3000;
     ps2::st32(d.address, g_scene_request);
@@ -5158,6 +5212,11 @@ void menu_command(quickmenu::Command c, int step) {
             break;
         }
 #endif
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kPreOrderRow) {   // v0.10.37
+            ps2::set_gpu_switch(4, !ps2::gpu_switch(4));
+            g_recomp_note = ps2::gpu_switch(4) ? "Palette loads after the uploads: on (fewer GPU dispatches)" : "Palette loads after the uploads: off (in the game's order)";
+            break;
+        }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] <= kGpuSwitchRow0 && g_recomp_row_section[row] > kGpuSwitchRow0 - 4) {
             const int n = static_cast<int>(kGpuSwitchRow0 - g_recomp_row_section[row]);
             if (!ps2::gpu_switch_applies(n)) {
@@ -5180,11 +5239,12 @@ void menu_command(quickmenu::Command c, int step) {
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSoftRow) {
-            ps2::set_soft_mode((ps2::soft_mode() + (step < 0 ? 3 : 1)) % 4);
+            ps2::set_soft_mode((ps2::soft_mode() + (step < 0 ? 4 : 1)) % 5);
             static const char *const kNotes[] = {"Soft regions off: the models as made",
                                                  "Soft regions on: a bust's sides and long hair swing with the body (adult women whose models show it, and the models given one)",
                                                  "Soft regions: the nearest character's regions held up 8 cm and forward, to see which vertices move (a test)",
-                                                 "Soft regions: every near character given a bust and held up, to see the regions (a test)"};
+                                                 "Soft regions: every near character given a bust and held up, to see the regions (a test)",
+                                                 "Soft regions: the nearest character's springs kicked every 1.5 s (down, to the side, in and out); the debug box shows the swing in mm"};
             g_recomp_note = kNotes[ps2::soft_mode()];
             break;
         }
@@ -5444,6 +5504,12 @@ bool menu_event(const SDL_Event &e) {
     using quickmenu::Command;
     if (!g_menu.is_open()) {
         if (e.type == SDL_KEYDOWN && !e.key.repeat && is_menu_key(e.key.keysym.scancode)) {
+            // v0.10.37: while playing, the settings open in the game's own pause box (its SETTINGS page); Shift+F1 the window's menu
+            if (ps2::pause_pages_available() && hero_address() && ps2::ld32(0x48F488u) == 21u && !native_pause() && !dynhud::scene_playing_bars() &&
+                !(SDL_GetModState() & KMOD_SHIFT) && e.key.keysym.scancode == SDL_SCANCODE_F1) {
+                g_f1_to_box = ps2::frames_run() + 1;
+                return true;
+            }
             open_menu((std::string("key ") + SDL_GetScancodeName(e.key.keysym.scancode)).c_str());
             return true;
         }
@@ -5907,7 +5973,9 @@ void poll() {
     show_notice();
     g_gain.set(wanted_gain());  // (upstream: the window may have come to the front or left it: mute in the background)
     {
-        const bool want = !g_menu.is_open() && g_note_text.empty() && (native_scene() || native_pause());
+        // (v0.10.37: not over the pause box when it has the PC rows: SETTINGS, CONTROLS and DEBUG are in it; the "SELECT / Tab  PC
+        // settings" box there was asked away)
+        const bool want = !g_menu.is_open() && g_note_text.empty() && (native_scene() || (native_pause() && !pause_rows::on()));
         const int cursor = want ? native_cursor() : -1;
         const bool label = want && g_native_row.set && cursor >= 0 && cursor < 16;   // the list is up (not one of its pages)
         const bool selected = label && cursor == static_cast<int>(g_native_row.row);
@@ -6941,7 +7009,7 @@ bool open_window(bool fullscreen) {
         if (SDL_IsGameController(i)) open_pad(i);
     match_port1_controller();
     SDL_ShowCursor(SDL_DISABLE);  // no pointer over the game (the title bar and the window's edge still show it)
-    g_notice_text = kStartNotice;
+    // (v0.10.37: no "F1 = menu" over the title any more: the settings are in the game's pause box and its Options)
     std::fprintf(stderr, "[menu] the quick menu: F1%s on the keyboard, hold Select then press Start (or Guide) on a controller\n",
                  g_keys.inputs[keymap::Menu].empty() ? "" : (" or " + keymap::input_name(g_keys.inputs[keymap::Menu][0])).c_str());
     g_notice_until = SDL_GetTicks() + 30000;

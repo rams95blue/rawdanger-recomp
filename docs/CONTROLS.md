@@ -61,10 +61,19 @@ value, Cross picks, Tab / L1 / R1 switch the tabs, Circle / Esc go back to the b
 
 ## Noclip
 
-Settings > Debug or Ctrl+N. While playing, the left stick moves the hero along the camera through anything (R1 / L1 up and
-down, L2 held faster, R2 held slower, Page Up / Page Down the speed). v0.10.33: while a scene plays the hero is the scene's,
+Settings > Debug or Ctrl+N. While playing, the left stick moves the hero along the camera through anything (**Space** or R1 up,
+**Left Ctrl, X** or L1 down (v0.10.37: the keyboard's own up and down keys), L2 held faster, R2 held slower, Page Up / Page Down the
+speed). v0.10.37: a scene is told by its cinema bars (drawn in the last second, even when hidden), no longer by the HUD's absence:
+a faded or switched-off HUD made noclip take the camera instead of the hero. v0.10.33: while a scene plays the hero is the scene's,
 so noclip flies the camera instead, with the same keys, the right stick turning it; when the scene ends the camera is the
 game's again.
+
+## F1 while playing: the game's pause box (v0.10.37)
+
+While playing (the hero on screen, no scene), F1 opens the game's own pause box and shows its SETTINGS page in it (Start for a
+tenth of a second, then the page): the settings drawn by the game. **Shift+F1** opens the window's menu instead (as F1 does in
+the menus, the title, the scenes, and in a game build without the pause box's page words). The one-time tip "F1 opens the
+settings" and the "F1 = menu" note over the title are gone.
 
 ## The quick menu (F1) (v0.10.34)
 

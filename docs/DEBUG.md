@@ -12,7 +12,9 @@ Raw Danger's program still carries the menus its developers used. Two of them ar
 
 - **Open it**: press **F7** while playing (or F1 -> Settings -> Game -> *Developers' map select*). It opens only from the game
   itself (scene 21): over the title or the menus the map select shows but the title keeps the pad.
-- **Use it**: up / down picks a line, left / right changes its value, **Cross** (Space / Enter) loads the map.
+- **Use it** (the game's own code, 0x1881F0): **Up / Down** the area, **Left / Right** the map, **L1 / R1** the gate (down / up;
+  v0.10.37: the keyboard's **-** and **+** too), **Cross** (Space / Enter) loads the map. (Before v0.10.37 this said "up / down a
+  line, left / right its value": the map select has no lines to pick; each value has its own buttons.)
   - **AREA**: the part of the story (00 = "NO SCENE", nothing to load).
   - **MAP**: shown as `MAPaa-bb-cc` (area, block, sub-map, the names of the map files `AREAaa\Maa_bb_cc_*.DAT`) once an
     area is picked; left / right steps through them.
@@ -176,6 +178,44 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
   default 0.22,0.04; 0,0 the game's own place, which looks down into the collar).
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
+
+## v0.10.38: the December 26 recordings
+
+The four recordings (the folders were gone from the PC when read, so their notes and logs only):
+
+- *"broken BLUR during cutscene, subtitles flashing"*: with the PS2 filter off the end of the 3D was found by the first flat sprite
+  drawn into the picture after it; the engine leaves some out (the HUD faded to nothing, the cinema bars hidden), and those were
+  not seen, so the AO and the effects went on the next frame's first sprite, on the picture already shown: the depth of field came
+  and went. Now the same test runs on every sprite before the engine decides to leave it out (gs.cpp `early_flat`). **The depth of
+  field is off by default** (it was *in scenes*).
+- *"broken compass, missing verts in NPC and geometry in certain angles"*: the soft regions' wider ring (v0.10.37) took every
+  vertex near the chest at half; a rigid piece may keep its vertices in its own bone's space, so parts of a guest that only seemed
+  to sit at the chest moved. The ring now takes the chest's vertices and blended ones mostly on the spine below it, nothing else.
+  The picture's effects are all off by default (the contact shadows read the depth under the HUD).
+- *"study making the shadow crispier and equal to the player model"*: on the roadmap (22c) with what it takes.
+- *"bad performance, maybe the arrows"*: the measure taken there (Settings > Debug > GPU: measure one frame, an RTX 3060 at 3x):
+  33.9 ms a frame; the drawing runs 25.2 ms (two runs of 108 large see-through triangles, about 30 screens of overdraw, 1.6 ms
+  each, the biggest), the uploads and palette loads 7.6 ms (874 and 552 of them; a dispatch costs 2 us there). The uploads and
+  loads alternate because the game uploads a texture and its palette, loads the palette, and uploads the next palette to the same
+  place: they cannot be merged. `PS2_GPU_PRE_LOG=1` prints the order per batch (`[pre] uucuuc...`); Settings > Debug > *GPU:
+  palette loads after the uploads* (`PS2_GPU_PRE_ORDER=0`) merges them where no load reads what a later upload writes (rare here).
+
+Also asked:
+
+- **F1 while playing opens the game's pause box with its SETTINGS page** (Shift+F1: the window's menu); the tip and the title's
+  "F1 = menu" note are gone; the pause box's page falls back to the panel in the pause box's look (it took the Options screen's).
+  The launcher no longer sets `PS2_MENU_SKIN=hazard` (only `japanese` for the Japanese launcher).
+  The "SELECT / Tab  PC settings" box over the pause box is gone (its SETTINGS, CONTROLS and DEBUG rows are the way in); it stays
+  on the game's Options screen. Checked: F1 in the flooded hall opens the box and its SETTINGS DISPLAY page, drawn by the game.
+- **Noclip down**: Space up, Left Ctrl or X down (with R1 / L1); scenes told by the cinema bars, not by the HUD's absence (a faded
+  HUD made noclip fly the camera). Checked with `PS2_NOCLIP_TEST=0,0,-1` (the hero goes down through the flooded hall's floor).
+- **The map select's gate**: L1 / R1 (the game's own), - / + on the keyboard; the key box and the note say so.
+- **The cloth in every scenario**: the coat's and skirts' springs and hair bones now also in the scenes, with the fixed cameras and
+  in the first-person view (the body's own layers stay with the follow camera); `PS2_CLOTH_LOG=1` checked in all five test states.
+- **A jiggle test**: Settings > Debug > Soft regions > *the nearest shaken*: the nearest character's soft regions get a kick every
+  1.5 s (down, to the side, in and out) through their springs, and the debug box shows each region's offset in mm live
+  (`PS2_SOFT_SHAKE=1` with `PS2_SOFT_TEST=nearest` without the window). Checked on Stephanie: each kick swings 2 to 4 mm, overshoots
+  and settles in about a second, the two sides apart.
 
 ## v0.10.37: 90 degrees, the bodies, performance
 

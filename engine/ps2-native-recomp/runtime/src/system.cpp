@@ -3449,6 +3449,9 @@ int hero_bone_index(std::uint32_t bone) {
         if (g_hb.list[i] == bone) return i;
     return -1;
 }
+// v0.10.37: the cloth (the hanging chains, hair bones) in every scenario: the follow camera, the fixed cameras, the first-person
+// view and the scenes, the player and everyone near; the body's own layers (breath, leans, glances...) stay with anim_live
+bool physics_live() { return g_anim_on.load(std::memory_order_relaxed) && ld32(g_head.when) == g_head.when_value; }
 bool anim_live() {
     if (!g_anim_on.load(std::memory_order_relaxed) || ld32(g_head.when) != g_head.when_value) return false;
     const std::uint32_t cam = ld32(g_head.pointer);
@@ -4088,7 +4091,7 @@ void others_step(float dt, const float player[3]) {
     g_others.swap(next);
 }
 // after a character's bone is built: its layer
-void other_layers(std::uint32_t bone, std::uint32_t where) {
+void other_layers(std::uint32_t bone, std::uint32_t where, bool body) {
     const std::size_t slot = where >> 8;
     const int i = static_cast<int>(where & 0xFF);
     if (slot >= g_others.size()) return;
@@ -4097,6 +4100,15 @@ void other_layers(std::uint32_t bone, std::uint32_t where) {
     if (it == g_roles.end()) return;
     const Roles &r = it->second;
     const float g = g_anim_gain.load(std::memory_order_relaxed);
+    if (!body) {   // (v0.10.37: a scene, a fixed camera, the first-person view: the chains only, the body as the game makes it)
+        for (std::size_t c = 0; c < r.chains.size() && c < 12; ++c)
+            for (std::size_t j = 0; j < r.chains[c].size() && j < 4; ++j)
+                if (r.chains[c][j] == i) {
+                    body_turn_axes(bone, o.right, o.forward, o.ang[c][j][0] * g, o.ang[c][j][1] * g, 0.0f);
+                    return;
+                }
+        return;
+    }
     if (i == r.chest) {
         // (a model with no spine bone between the hips and the chest takes the weight shift here as well)
         const float shiver = 0.01f * o.cold * g;
@@ -4261,6 +4273,12 @@ int g_soft_test = [] {   // PS2_SOFT_TEST: a character's number, nearest (-2) or
     return std::strcmp(v, "all") == 0 ? 999 : std::strcmp(v, "nearest") == 0 ? -2 : std::atoi(v);
 }();
 const bool g_soft_test_still = std::getenv("PS2_SOFT_TEST_STILL") != nullptr;
+// v0.10.37: Settings > Debug "the nearest shaken": its regions are not held up but pushed through their springs, a kick every second
+// and a half (down, then to the side, then in and out), so the swing, the overshoot and the settling show; the debug box says
+// how far each region is moved (g_soft_status, read by the window's thread)
+std::atomic<bool> g_soft_shake{std::getenv("PS2_SOFT_SHAKE") != nullptr};
+std::mutex g_soft_status_lock;
+std::string g_soft_status;
 std::atomic<bool> g_soft_log{std::getenv("PS2_SOFT_LOG") != nullptr};   // (Settings > Debug: each region and its swing in the log)
 std::uint32_t g_soft_nearest = 0;   // the character nearest the player (Settings > Debug: show / mark it)
 std::atomic<std::uint64_t> g_soft_nearest_sig{0};   // its model's signature (read by the window's thread)
@@ -4380,7 +4398,7 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
         if (const std::uint32_t blk = ld32(m.bones[i] + 0xE4); in_ram(blk)) own[ld32(blk + 0xC)] = static_cast<int>(i);
     float chest[3], head[3];
     if (!soft_bind_place(m.bones[r.chest], chest) || !soft_bind_place(m.bones[r.head], head)) return false;
-    struct V { std::uint32_t at; float p[3]; float scale; float wc, wh; };
+    struct V { std::uint32_t at; float p[3]; float scale; float wc, wh, ws = 0.0f; };   // ws (v0.10.37): the weight on the spine bone below the chest (blended records only)
     std::vector<V> all;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> pieces;   // (call, end)
     float lowest = 0.0f;
@@ -4424,6 +4442,7 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
                             const float wt = static_cast<float>(static_cast<std::int16_t>(ld16(at + 24u + 2u * s))) / 4096.0f;
                             if (slot_bone[s] == r.chest) v.wc += wt;
                             if (slot_bone[s] == r.head) v.wh += wt;
+                            if (r.spine >= 0 && slot_bone[s] == r.spine) v.ws += wt;
                         }
                         lowest = std::min(lowest, v.p[1]);
                         all.push_back(v);
@@ -4501,13 +4520,16 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
         // follows a little, so the point no longer moves alone like a tent pole
         const float radius = 0.11f;
         for (const V &v : all) {
-            if (v.wh > 0.3f) continue;   // (never the head's)
+            // (the chest's, or a blended vertex mostly on the spine just below it: the ring under the bust. Not any other: a rigid
+            // piece's vertices may be kept in its own bone's space, so a hand or a leg could seem to sit at the chest; v0.10.37's first
+            // cut took every vertex near and moved some of the guests' other parts, "missing vertices" in the recordings)
+            if (v.wc < 0.3f && v.ws < 0.5f) continue;
             // (an egg: half the reach upward, so a collar, a bow or a badge above stays put; y is down)
             const float dx = v.p[0] - reg.centre[0], dy = (v.p[1] - reg.centre[1]) * (v.p[1] < reg.centre[1] ? 2.0f : 1.0f), dz = v.p[2] - reg.centre[2];
             const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
             if (dist >= radius || front(v.p) < front(reg.centre) - 0.06f) continue;
             const float t = 1.0f - dist / radius;
-            const float g = std::max(v.wc, 0.5f) * t * t * (3.0f - 2.0f * t);
+            const float g = std::max(v.wc, 0.5f * v.ws) * t * t * (3.0f - 2.0f * t);
             if (g < 0.02f) continue;
             reg.verts.push_back({v.at, {static_cast<std::int16_t>(ld16(v.at)), static_cast<std::int16_t>(ld16(v.at + 2)), static_cast<std::int16_t>(ld16(v.at + 4))}, g / v.scale, v.scale});
         }
@@ -4634,6 +4656,10 @@ void soft_step_inner(float dt) {
     const std::uint64_t now = frame_count();
     const std::uint32_t pid = ld32(g_head.player), pch = ld32(g_head.table + 4u * pid);
     const float px = word_float(ld32(pch + 0x40)), pz = word_float(ld32(pch + 0x48));
+    if (g_soft_shake.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> hold(g_soft_status_lock);
+        g_soft_status.clear();
+    }
     // the characters with a model, and how many share each model file
     std::vector<std::pair<std::uint32_t, std::uint32_t>> chars;   // (record, file)
     std::unordered_map<std::uint32_t, int> users;
@@ -4731,6 +4757,13 @@ void soft_step_inner(float dt) {
             // the world's acceleration in the bone's bind space (the rotation's rows are the bind axes in the world)
             float ab[3];
             for (int i = 0; i < 3; ++i) ab[i] = r.a[0] * rot[i][0] + r.a[1] * rot[i][1] + r.a[2] * rot[i][2];
+            const bool shake = test && g_soft_shake.load(std::memory_order_relaxed);
+            if (shake) {   // (the kicks in the bone's own directions: 30 m/s2 for a tenth of a second)
+                const std::uint64_t ph = now % 270;
+                if (ph < 6) ab[1] += 30.0f;
+                else if (ph >= 90 && ph < 96) ab[0] += 30.0f;
+                else if (ph >= 180 && ph < 186) ab[2] += 30.0f;
+            }
             // v0.10.37: gravity as the bone is turned from upright (the model is made upright, its shape already hanging): bending
             // over, lying, a head tilted: the soft part sags or the hair hangs toward the ground (y down: gravity +9.8 in y)
             for (int i = 0; i < 3; ++i) ab[i] -= 9.8f * rot[i][1] * (r.kind == 0 ? 0.6f : 0.5f) - (i == 1 ? 9.8f * (r.kind == 0 ? 0.6f : 0.5f) : 0.0f);
@@ -4753,7 +4786,14 @@ void soft_step_inner(float dt) {
             const float e = std::sqrt((r.d[0] / limit3[0]) * (r.d[0] / limit3[0]) + (r.d[1] / limit3[1]) * (r.d[1] / limit3[1]) + (r.d[2] / limit3[2]) * (r.d[2] / limit3[2]));
             if (e > 1.0f) for (int k = 0; k < 3; ++k) r.d[k] /= e, r.v[k] *= 0.5f;
             float off[3] = {r.d[0] * g, r.d[1] * g, r.d[2] * g};
-            if (test) {   // (PS2_SOFT_TEST: the region pushed up by 8 cm, and a bust's also forward, to see which vertices move)
+            if (shake) {
+                char line[160];
+                std::snprintf(line, sizeof line, "%s%s %+5.1f %+5.1f %+5.1f mm", g_soft_status.empty() ? "" : ";", r.kind == 0 ? (r.centre[0] > 0.0f ? "bust left" : "bust right") : "long hair",
+                              r.d[0] * 1000.0f, r.d[1] * 1000.0f, r.d[2] * 1000.0f);
+                std::lock_guard<std::mutex> hold(g_soft_status_lock);
+                g_soft_status += line;
+            }
+            if (test && !shake) {   // (PS2_SOFT_TEST: the region pushed up by 8 cm, and a bust's also forward, to see which vertices move)
                 const float swing = std::sin(static_cast<float>(now) * 0.2f) > 0.0f ? 1.0f : 0.0f;
                 off[0] = 0.0f, off[1] = -0.08f * swing, off[2] = r.kind == 0 ? -0.04f * swing : 0.0f;
                 if (g_soft_test_still) off[1] = -0.08f, off[2] = r.kind == 0 ? -0.04f : 0.0f;
@@ -4929,9 +4969,14 @@ const std::uint8_t *soft_window(std::uint32_t address) {
 bool soft_window_on() { return !g_soft_groups.empty(); }
 
 // Settings > Debug: 0 off, 1 on, 2 the nearest character's regions held up (to see them), 3 everyone's
-int soft_mode() { return !g_soft_on.load() ? 0 : g_soft_test == -2 ? 2 : g_soft_test == 999 ? 3 : 1; }
+int soft_mode() { return !g_soft_on.load() ? 0 : g_soft_test == -2 ? (g_soft_shake.load() ? 4 : 2) : g_soft_test == 999 ? 3 : 1; }
+std::string soft_status() {   // v0.10.37: the nearest character's regions, as moved now (with soft_mode 4)
+    std::lock_guard<std::mutex> hold(g_soft_status_lock);
+    return g_soft_status;
+}
 void set_soft_mode(int mode) {
-    g_soft_test = mode == 2 ? -2 : mode == 3 ? 999 : -1;
+    g_soft_shake = mode == 4;
+    g_soft_test = mode == 2 || mode == 4 ? -2 : mode == 3 ? 999 : -1;
     g_soft_on = mode != 0;
     std::lock_guard<std::mutex> hold(g_soft_lock);
     g_soft_marked_now.push_back(0);   // (0: nothing to toggle, but every model is read again, so a test bust comes and goes)
@@ -4991,7 +5036,7 @@ void head_follow_call(Cpu &c) {
     // layout gets the layers every character gets (its parts found from its tree)
     if (idx >= 0 && !player_has_hero_layout()) {
         // the step for the others then comes at the player's first bone (the heroes' layout: at the hips, in anim_step)
-        if (idx == 0 && anim_live()) {
+        if (idx == 0 && physics_live()) {
             static std::uint64_t last = 0;
             const std::uint64_t now = frame_count();
             const float dt = std::clamp(static_cast<float>(now - last) / 60.0f, 1.0f / 60.0f, 0.25f);
@@ -5003,15 +5048,17 @@ void head_follow_call(Cpu &c) {
         idx = -1;
     }
     const bool lively = idx >= 0 && anim_live();
+    const bool phys = idx >= 0 && physics_live();   // (v0.10.37: the cloth in every scenario)
     if (lively) smooth_local(idx, bone);
     call(c, g_head.fn, 1);
     if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
-    if (lively && idx == 4) anim_step();
+    if (phys && idx == 4) anim_step();
     if (lively && !hero_hair_layer(idx, bone) && (idx == 5 || idx == 6 || idx == 16 || idx == 23 || idx == 19 || idx == 20 || idx == 26 || idx == 27 || (idx >= 30 && idx < 48))) anim_layers(idx, bone);
-    if (idx < 0 && bone && !g_other_bone.empty() && anim_live()) {   // v0.10.22: another character's bone
+    else if (!lively && phys && !hero_hair_layer(idx, bone) && idx >= 30 && idx < 48) anim_layers(idx, bone);   // (the coat's tails only)
+    if (idx < 0 && bone && !g_other_bone.empty() && physics_live()) {   // v0.10.22: another character's bone
         const auto it = g_other_bone.find(bone);
-        if (it != g_other_bone.end()) other_layers(bone, it->second);
+        if (it != g_other_bone.end()) other_layers(bone, it->second, anim_live());
     }
     if (bone == 0 || idx < 0 || static_cast<std::uint32_t>(idx) != g_head.index) return;
     // v0.10.32: the body in the first-person view: the eye is inside the head, so the head bone is folded to its joint (its three
