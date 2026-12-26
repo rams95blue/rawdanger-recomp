@@ -2294,6 +2294,32 @@ fn ao_factor(x: u32, y: u32, w: u32, h: u32, k: u32, z0: f32) -> f32 {
         occluded = occluded + smoothstep(0.02, 0.2, crease) * (1.0 - smoothstep(0.12, 0.4, ahead));
         counted = counted + 1.0;
     }
+    // v0.10.44 (a recording: "AO is not affecting players and NPC"): the people. A body is narrower than the half metre the crease
+    // test spans and stands in front of what is behind it, so both sides of a pair were farther and nothing darkened it. A second,
+    // one-sided test at a third of the radius: a neighbour 3 to 25 cm in front of the pixel shades it (an arm over the chest, the
+    // coat's folds, a collar under the chin, the inside of a bent leg, a hand on a table); 30 cm and more (a person before a wall)
+    // still does not, so no halo comes back.
+    var near_occ = 0.0;
+    var near_n = 0.0;
+    let r2 = max(radius * 0.34, 1.5);
+    for (var s = 0u; s < 8u; s = s + 1u) {
+        let a = f32(s) * 0.78539816 + 0.3926991;
+        let dx = i32(round(cos(a) * r2));
+        let dy = i32(round(sin(a) * r2));
+        if (dx == 0 && dy == 0) {
+            continue;
+        }
+        let zq = ao_depth(i32(x) + dx, i32(y) + dy, w, h, k);
+        if (zq <= 0.0) {
+            continue;
+        }
+        let front = dist - 131072.0 / zq;   // metres the neighbour is in front
+        near_occ = near_occ + smoothstep(0.03, 0.12, front) * (1.0 - smoothstep(0.25, 0.35, front));
+        near_n = near_n + 1.0;
+    }
+    if (near_n > 0.0) {
+        occluded = max(occluded, near_occ / near_n * 0.8);
+    }
     occluded = select(0.0, occluded / counted, counted > 0.0);
     // v0.10.3: gentler (0.75 and twice the share before): now after the PS2 filter, which no longer steepens it
     return 1.0 - 0.55 * f32(prm(6u)) / 256.0 * keep * smoothstep(0.0, 1.0, clamp(occluded * 1.6, 0.0, 1.0));

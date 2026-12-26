@@ -11,6 +11,7 @@
 #include "ps2/system.hpp"
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <string>
 #include <utility>
@@ -18,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #if defined(__SSE4_1__)
@@ -151,7 +153,7 @@ void note_unknown(int unit, std::uint32_t cmd) {
 std::uint8_t *vu_data(int unit) { return unit ? g_vu1_mem : g_vu0_mem; }
 std::uint32_t vu_qwords(int unit) { return unit ? 1024u : 256u; }
 
-std::uint32_t element_bits(std::uint32_t vl) {
+constexpr std::uint32_t element_bits(std::uint32_t vl) {
     switch (vl) {
     case 0: return 32;
     case 1: return 16;
@@ -184,6 +186,8 @@ std::uint32_t unpack_words(std::uint32_t cmd, const Unit &u, std::uint32_t num) 
     const std::uint32_t bits = (vn == 3 && vl == 3) ? 16u : (vn + 1) * element_bits(vl);
     return (data * bits + 31) / 32;
 }
+
+bool g_batch = false;  // a Batch lives (vif.hpp); the emulation thread's
 
 // What run() works out once per call instead of once per command: which copy of the unit it is (the vector thread keeps its own,
 // g_vu_side) and whether it is the emulation thread only following VIF1 (shadow). Each of the two asks a function in another file.
@@ -276,6 +280,8 @@ void run_vu(int unit, std::uint32_t address, const Ctx &c) {
     }
     vu::run(unit, address);
 }
+
+typedef std::uint32_t Lanes __attribute__((vector_size(16)));  // the four words of a quadword
 
 #if defined(__SSE4_1__)
 // One element of an UNPACK as the four words it becomes in the vector unit's memory: sign or zero extended, a one-component element
@@ -424,7 +430,82 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
     }
 }
 
+// The same four words as the SSE form above, for unpack_masked.
+template <std::uint32_t Bits, std::uint32_t Components, bool Usn>
+inline Lanes unpack_element(const std::uint8_t *p) {
+    Lanes v{};
+    for (std::uint32_t j = 0; j < Components; ++j) {
+        if constexpr (Bits == 32) {
+            std::uint32_t w;
+            std::memcpy(&w, p + j * 4, 4);
+            v[j] = w;
+        } else if constexpr (Bits == 16) {
+            std::uint16_t h;
+            std::memcpy(&h, p + j * 2, 2);
+            v[j] = Usn ? h : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(h)));
+        } else {
+            v[j] = Usn ? p[j] : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(p[j])));
+        }
+    }
+    if constexpr (Components == 1) return __builtin_shufflevector(v, v, 0, 0, 0, 0);
+    else if constexpr (Components == 2) return __builtin_shufflevector(v, v, 0, 1, 0, 1);
+    else return v;
+}
+
 #endif
+
+// UNPACK with the write mask (STMASK): two bits per lane and write cycle say whether the lane takes its data, the row register, the
+// write cycle's column register, or stays as it is. The cycles behind the fourth use its mask. STMOD touches only lanes that take data,
+// so a lane that takes the row register always reads it as it was before this element. Final Fantasy X sends most of its vertices this way.
+struct MaskRow {
+    Lanes data, row, keep;  // all ones in the lanes that take the data, take the row register, are left alone
+    Lanes column;           // the column register in the lanes that take it, 0 elsewhere
+};
+
+template <std::uint32_t Bits, std::uint32_t Components, bool Usn, std::uint32_t Mode>
+void unpack_masked(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std::uint32_t wl, std::uint32_t skip, const std::uint8_t *bytes, std::uint32_t num, Unit &u) {
+    constexpr std::size_t stride = static_cast<std::size_t>(Components) * Bits / 8;
+    MaskRow rows[4];
+    for (std::uint32_t r = 0; r < std::min(wl, 4u); ++r) {
+        const std::uint32_t bits = u.mask >> (r * 8);
+        const Lanes what = Lanes{bits, bits >> 2, bits >> 4, bits >> 6} & 3u, column = Lanes{} + u.col[r];
+        rows[r] = {(Lanes)(what == 0u), (Lanes)(what == 1u), (Lanes)(what == 3u), (Lanes)(what == 2u) & column};
+    }
+    Lanes row;
+    std::memcpy(&row, u.row, 16);
+    const auto write = [&](std::uint32_t at, std::uint32_t n, const MaskRow &m) __attribute__((always_inline)) {
+        std::uint8_t *const q = mem + static_cast<std::size_t>(at & mask) * 16;
+        Lanes value = (Lanes)unpack_element<Bits, Components, Usn>(bytes + n * stride), old;
+        if constexpr (Mode == 1 || Mode == 2) value += row;
+        std::memcpy(&old, q, 16);
+        const Lanes out = (value & m.data) | ((row & m.row) | m.column) | (old & m.keep);
+        if constexpr (Mode >= 2) row = (value & m.data) | (row & ~m.data);
+        std::memcpy(q, &out, 16);
+    };
+    if (wl == 1) {
+        const MaskRow only = rows[0];
+        for (std::uint32_t n = 0; n < num; ++n, addr += 1 + skip) write(addr, n, only);
+    } else {
+        std::uint32_t cycle = 0;
+        for (std::uint32_t n = 0; n < num; ++n) {
+            write(addr++, n, rows[std::min(cycle, 3u)]);
+            if (++cycle >= wl) {
+                addr += skip;
+                cycle = 0;
+            }
+        }
+    }
+    if constexpr (Mode >= 2) std::memcpy(u.row, &row, 16);
+}
+
+using MaskedUnpack = void (*)(std::uint8_t *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, const std::uint8_t *, std::uint32_t, Unit &);
+
+// [STMOD * 32 + VN * 8 + VL * 2 + USN]; VL 3 only fills the table for V4-5, which is not a fast form.
+template <std::size_t... I>
+constexpr std::array<MaskedUnpack, sizeof...(I)> masked_forms(std::index_sequence<I...>) {
+    return {unpack_masked<element_bits((I >> 1) & 3u), ((I >> 3) & 3u) + 1, (I & 1u) != 0, (I >> 5)>...};
+}
+constexpr auto kMaskedUnpack = masked_forms(std::make_index_sequence<128>{});
 
 using FastUnpack = void (*)(std::uint8_t *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, const std::uint8_t *, std::uint32_t, std::uint32_t *);
 
@@ -479,8 +560,10 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c
     std::uint32_t cycle = 0;
     std::uint8_t *mem = dry ? g_dry_run : vu_data(unit);
     const std::uint32_t wrap = vu_qwords(unit);
-    if (!masked && !(wl > cl) && !(vn == 3 && vl == 3)) {
-        kFastUnpack[u.mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, reinterpret_cast<const std::uint8_t *>(data), num, u.row);
+    if (!(wl > cl) && !(vn == 3 && vl == 3)) {
+        const auto *const bytes = reinterpret_cast<const std::uint8_t *>(data);
+        if (masked) kMaskedUnpack[u.mode * 32 + vn * 8 + vl * 2 + (usn ? 1 : 0)](mem, wrap - 1, addr, wl, cl - wl, bytes, num, u);
+        else kFastUnpack[u.mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, bytes, num, u.row);
         u.num = 0;
         return;
     }
@@ -529,6 +612,9 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c
     u.num = 0;
 }
 
+// An UNPACK behind a held MSCAL (run_vu) that does not start it: it skips quadwords and writes into the double buffer.
+bool unpack_beside(const Unit &u, std::uint32_t cmd) { return (u.cycle & 0xFFu) > write_length(u) && ((cmd >> 15) & 1u) && u.ofst != 0; }
+
 std::uint32_t data_words(std::uint32_t cmd, const Unit &u) {
     const std::uint32_t op = (cmd >> 24) & 0x7Fu;
     const std::uint32_t num = (cmd >> 16) & 0xFFu;
@@ -550,7 +636,7 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
         const bool skipping = (u.cycle & 0xFFu) > write_length(u);
         const bool keep = op == 0x00 || op == 0x01 ||
                           ((op == 0x05 || op == 0x20 || op == 0x30 || op == 0x31) && skipping) ||
-                          ((op & 0x60u) == 0x60u && skipping && ((cmd >> 15) & 1u) && u.ofst != 0);
+                          ((op & 0x60u) == 0x60u && unpack_beside(u, cmd));
         if (!keep) flush_vu(1);
     }
     u.code = cmd;
@@ -656,9 +742,45 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
     Unit &u = c.u;
     History &h = g_hist[side ? 2 : unit];
     std::size_t pos = 0;
+    static const bool traced = std::getenv("PS2_TRACE_VIF1") != nullptr;
+    std::uint64_t *const counts = vu_thread ? nullptr : g_commands[unit];
     while (pos < count && !u.stalled) {
         const std::uint32_t cmd = words[pos];
         const std::size_t start = pos + 1;
+        // The three commands a list is made of (God of War II's hall: 28,000 of 32,500 a frame) without the interrupt bit, done here as
+        // execute() would do them. Everything else, and every command while a trace is on, takes the long way.
+        const std::uint32_t code = cmd >> 24;
+        if (code == 0 && !traced) {
+            h.last[h.head++ & 7u] = {cmd, 0, base + pos};
+            u.code = cmd;
+            if (counts) ++counts[0];
+            pos = start;
+            continue;
+        }
+        if (code == 1 && !traced) {
+            h.last[h.head++ & 7u] = {cmd, 0, base + pos};
+            u.code = cmd;
+            if (counts) ++counts[1];
+            u.cycle = cmd & 0xFFFFu;
+            if (unit == 1 && u.vu_pending && (u.cycle & 0xFFu) <= write_length(u)) flush_vu(1);
+            pos = start;
+            continue;
+        }
+        if ((code & 0xE0u) == 0x60u && !traced) {
+            const std::uint32_t num = (cmd >> 16) & 0xFFu, need = unpack_words(cmd, u, num ? num : 256u);
+            if (start + need > count) {
+                decode(unit, cmd);
+                break;
+            }
+            h.last[h.head++ & 7u] = {cmd, need, base + pos};
+            if (unit == 1 && u.vu_pending && !unpack_beside(u, cmd)) flush_vu(1);
+            u.code = cmd;
+            if (counts) ++counts[code];
+            if (c.dry && u.mode < 2) u.num = 0;
+            else unpack(unit, cmd, words + start, c);
+            pos = start + need;
+            continue;
+        }
         const std::uint32_t need = data_words(cmd, u);
         if (start + need > count) {
             decode(unit, cmd);
@@ -714,6 +836,17 @@ void take_ticket(const std::uint32_t *payload, std::uint32_t qwc) {
     finish_direct(1, u, tail, Ctx{u, true, false});
 }
 
+}
+
+Batch::Batch(int unit) : on(unit == 1 && !g_batch && shadow(1)) {
+    if (!on) return;
+    g_batch = true;
+    gs::queue::vu().hold();
+}
+void Batch::end() {
+    if (!on) return;
+    on = g_batch = false;
+    gs::queue::vu().flush();
 }
 
 void reset() {
@@ -780,6 +913,23 @@ void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
         const std::size_t pos = run(unit, words, count, g_hist[hist_index(unit)].received - count);
         if (pos < count) u.pending.assign(words + pos, words + count);
         return;
+    }
+    // A command at the end of a DMA tag with its data behind the tag, the usual shape of a list: the data is used where it lies instead of
+    // being gathered behind the command first. `words` stays as it is until this returns (main memory while the emulation thread is here,
+    // dmac.cpp's copy, or the vector thread's message), and the words left over are copied before that.
+    if (u.pending.size() == 1 && !u.stalled) {
+        const std::uint32_t cmd = u.pending[0], need = data_words(cmd, u);
+        if (need && need <= count) {
+            History &h = g_hist[hist_index(unit)];
+            const std::uint64_t base = h.received - count;
+            h.last[h.head++ & 7u] = {cmd, need, base - 1};
+            u.pending.clear();
+            const bool vu_thread = on_vu_thread();
+            execute(unit, cmd, words, Ctx{u, vu_thread, shadow(unit)});
+            const std::size_t pos = need + run(unit, words + need, count - need, base + need);
+            if (pos < count) u.pending.assign(words + pos, words + count);
+            return;
+        }
     }
     const std::size_t old = u.pending.size();
     u.pending.resize(old + static_cast<std::size_t>(count));

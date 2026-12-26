@@ -1606,12 +1606,17 @@ struct TexMemo {
     bool picture = false;
     std::vector<std::uint16_t> pages;
 };
-std::unordered_map<std::uint64_t, TexMemo> g_tex_memo;
+std::unordered_map<std::uint64_t, TexMemo> g_tex_memo, g_cover_ids;  // whole textures, and the parts replacements are named by (covered_id)
 
-bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::uint32_t tw, std::uint32_t th, const std::uint32_t *f, std::uint64_t &ident) {
-    const std::uint64_t key = mix64(mix64(mix64(bp, bw), psm), tw | (th << 8));
-    auto it = g_tex_memo.find(key);
-    if (it != g_tex_memo.end()) {
+// With `cw` and `ch` only the texels (0, 0) to (cw - 1, ch - 1) count.
+bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::uint32_t tw, std::uint32_t th, const std::uint32_t *f, std::uint64_t &ident, std::uint32_t cw = 0,
+                   std::uint32_t ch = 0) {
+    std::uint64_t key = mix64(mix64(mix64(bp, bw), psm), tw | (th << 8));
+    auto &memo = cw ? g_cover_ids : g_tex_memo;
+    if (cw) key = mix64(key, cw | (static_cast<std::uint64_t>(ch) << 32));
+    else cw = 1u << tw, ch = 1u << th;
+    auto it = memo.find(key);
+    if (it != memo.end()) {
         const TexMemo &m = it->second;
         bool valid = true;
         for (std::uint16_t p : m.pages) {
@@ -1623,15 +1628,15 @@ bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::u
             return !m.picture;
         }
     } else {
-        if (g_tex_memo.size() >= 4096) g_tex_memo.clear();
-        it = g_tex_memo.emplace(key, TexMemo{}).first;
+        if (memo.size() >= (&memo == &g_tex_memo ? 4096u : 16384u)) memo.clear();
+        it = memo.emplace(key, TexMemo{}).first;
     }
     TexMemo &m = it->second;
     m.pages.clear();
     m.seq = g_id.seq;
     std::uint64_t h = key;
     bool drawn = false;
-    for_cells(f, 0, 0, (1u << tw) - 1, (1u << th) - 1, [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
+    for_cells(f, 0, 0, cw - 1, ch - 1, [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
         h = mix64(h, block_id(b, drawn));
         const std::uint16_t p = static_cast<std::uint16_t>(b >> 5);
         if (m.pages.empty() || m.pages.back() != p) m.pages.push_back(p);
@@ -1642,7 +1647,7 @@ bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::u
     m.picture = drawn;
     ++g_dec_count.walks;
     g_dec_count.picture_walks += drawn;
-    g_dec_count.cells += (1ull << (tw + th)) * 32 / ((1ull << (f[3] & 15u)) << ((f[3] >> 4) & 15u));
+    g_dec_count.cells += static_cast<std::uint64_t>(cw) * ch * 32 / ((1ull << (f[3] & 15u)) << ((f[3] >> 4) & 15u));
     return !drawn;
 }
 
@@ -1726,6 +1731,7 @@ void dec_reset() {
     for (auto &list : g_space) list.clear();
     g_space[kCachedOrder].push_back(0);
     g_tex_memo.clear();
+    g_cover_ids.clear();
     g_pack_hash_memo.clear();  // the texture names, keyed by an identity this reset retires
     if (g_id.slot.empty()) g_id.slot.assign(kClutSlots, {});
     everything_fresh();
@@ -2570,7 +2576,7 @@ std::uint64_t shape_id(std::uint64_t layout, const UploadShape &s) {
 
 void learn_tex_shape(std::uint64_t layout, const UploadShape &s) {
     std::vector<UploadShape> &known = g_tex_shapes[layout];
-    if (known.size() < 8 && std::find(known.begin(), known.end(), s) == known.end()) known.push_back(s);
+    if (known.size() < 32 && std::find(known.begin(), known.end(), s) == known.end()) known.push_back(s);
 }
 
 // A comment line of the index that names a rectangle textures were sent as (written by dump_drawn_texture). It lets the name be found
@@ -3267,6 +3273,20 @@ struct PaddedName {
     UploadShape shape;
 };
 
+// PS2_TEX_STRICT=1 keeps the stricter rules of before for replacements: no name for a texture with any page of its power-of-two size that counts as
+// drawn by the GS, none for a group of shapes that reads past the sent rectangle, none for a sparse page (issue #288).
+bool tex_strict() {
+    static const bool strict = os::env("PS2_TEX_STRICT") == "1";
+    return strict;
+}
+
+// The number of the texels (0, 0) to (cw - 1, ch - 1) of a texture alone: its padding does not matter to its name. False when the GS drew into the page
+// of one of their blocks after that block was last sent. Such a texture has no name: the copy of memory that names are read from (g_state_vram_1x)
+// follows the uploads only, so it still holds what lay there before the game drew over it.
+bool covered_id(const std::uint32_t *w, std::uint32_t cw, std::uint32_t ch, std::uint64_t &ident) {
+    return texture_id_of(w[12], w[13], w[14], w[15] & 0xFFu, w[15] >> 8, w + 25, ident, cw, ch);
+}
+
 PaddedName padded_tex_name(const std::uint32_t *w) {
     PaddedName out;
     if (g_state_vram_1x.size() < kMemorySize || w[15] >> 8 > 10 || (w[15] & 0xFFu) > 10) return out;
@@ -3276,8 +3296,13 @@ PaddedName padded_tex_name(const std::uint32_t *w) {
     auto cover = covered_texels(w, sent);
     if (!cover.first && learned == g_tex_shapes.end()) return out;
     std::uint64_t ident = 0;
+    const bool by_cover = g_dec_on && !tex_strict();  // only the covered texels count, see covered_id
+    bool region_drawn = false;
     if (!g_dec_on) ident = mix64(mix64(g_tex_uploads, w[12]), layout);
-    else if (!texture_id(w, ident)) return out;  // a picture the GS drew
+    else if (!texture_id(w, ident)) {  // a picture the GS drew
+        if (!by_cover) return out;
+        region_drawn = true;
+    }
     const auto name_as = [&](const UploadShape &s) -> std::uint64_t {
         const std::uint64_t id = shape_id(ident, s);
         if (const auto it = g_padded_memo.find(id); it != g_padded_memo.end()) return it->second;
@@ -3292,16 +3317,19 @@ PaddedName padded_tex_name(const std::uint32_t *w) {
         if (g_padded_memo.size() >= 16384) g_padded_memo.clear();
         return g_padded_memo[id] = key;
     };
-    if (cover.first) {
+    const auto have = [](std::uint64_t k) { return g_tex_index.count(k) != 0 || g_dumped_tex_keys.count(k) != 0; };
+    if (cover.first && !region_drawn) {
         out = {name_as(sent), cover.first, cover.second, sent};
         if (out.key) learn_tex_shape(layout, sent);
-        return out;
+        // The rectangle can be an old one of another texture, so when the folder does not know its name the learned ones are tried too.
+        if (!by_cover || learned == g_tex_shapes.end() || (out.key && (have(clut_tex_key(w, out.key)) || have(out.key)))) return out;
     }
+    if (learned == g_tex_shapes.end()) return out;
     // The upload was not seen (a loaded save state) or was no such rectangle: a rectangle that gives a name we have is the right one.
-    const auto have = [](std::uint64_t k) { return g_tex_index.count(k) != 0 || g_dumped_tex_keys.count(k) != 0; };
     for (const UploadShape &s : learned->second) {
         cover = covered_texels(w, s);
         if (!cover.first) continue;
+        if (by_cover && !covered_id(w, cover.first, cover.second, ident)) continue;
         const std::uint64_t key = name_as(s);
         if (key && (have(clut_tex_key(w, key)) || have(key))) return {key, cover.first, cover.second, s};
     }
@@ -3831,7 +3859,9 @@ std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t b
     if (!g_tex_overrides_enabled) return 0xFFFFFFFFu;
     const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
     if (tw > 10 || th > 10 || !g_tex_size_in_index[tw][th]) return 0xFFFFFFFFu;
-    if (rendered(pages(w[12], w[13], w[14], 0, 0, static_cast<int>(base_w) - 1, static_cast<int>(base_h) - 1))) return 0xFFFFFFFFu;
+    // A page that was drawn once stays "rendered" until an upload covers all of it. Whether the blocks of this texture were sent since is known better by
+    // their numbers: padded_tex_name and lookup_drawn_tex_key give no name when they were not.
+    if ((tex_strict() || !g_dec_on) && rendered(pages(w[12], w[13], w[14], 0, 0, static_cast<int>(base_w) - 1, static_cast<int>(base_h) - 1))) return 0xFFFFFFFFu;
     auto it = g_tex_index.end();
     std::uint64_t found_by = 0;   // rawdanger-recomp: the name it was found under (the key prompts are kept by the region's name)
     const auto usable = [&](std::uint64_t base_key) {
@@ -3985,6 +4015,7 @@ std::vector<Decode> g_assigned;  // every decoded texture a setup of this batch 
 std::vector<double> g_setup_taps;  // per setup of the batch: pixels in the boxes of its shapes (plan_decodes, filled when first asked)
 struct SetupSpan {
     float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+    float last[2] = {-1e30f, -1e30f};  // the largest lower end of a single shape: a shape that starts past a rectangle reads nothing of it
 };
 std::vector<SetupSpan> g_setup_spans;  // per setup of the batch: the texture coordinates its shapes read (setup_reads_inside, filled when first asked)
 
@@ -4031,6 +4062,7 @@ void add_shape_span(const std::uint32_t *rec, const std::uint32_t *w, SetupSpan 
         }
         out.lo[axis] = std::min(out.lo[axis], lo);
         out.hi[axis] = std::max(out.hi[axis], hi);
+        out.last[axis] = std::max(out.last[axis], lo);
     }
 }
 std::vector<SetupRowRange> g_setup_rows;  // per setup of the batch: union of texel row bounds [v0, v1] from read_rect (filled lazily for picture decodes)
@@ -4076,6 +4108,11 @@ void plan_decodes(std::uint32_t prims) {
         }
         const SetupSpan &s = g_setup_spans[idx];
         return s.lo[0] >= -0.5f && s.lo[1] >= -0.5f && s.hi[0] <= static_cast<float>(cw) + 0.5f && s.hi[1] <= static_cast<float>(ch) + 0.5f;
+    };
+    // Whether a shape of a setup reads only what lies beside the texels (0, 0) to (cw - 1, ch - 1): another picture. Asked after setup_reads_inside.
+    const auto setup_reads_beside = [&](std::uint32_t idx, std::uint32_t cw, std::uint32_t ch) {
+        const SetupSpan &s = g_setup_spans[idx];
+        return s.last[0] >= static_cast<float>(cw) || s.last[1] >= static_cast<float>(ch);
     };
     const auto ensure_setup_rows = [&] {
         if (g_setup_rows.empty()) {
@@ -4156,14 +4193,21 @@ void plan_decodes(std::uint32_t prims) {
                     const double taps = g_setup_taps[i] * ((w[0] & 16384u) ? 4.0 : 1.0);
                     if (taps * 8.0 < static_cast<double>(bw * bh)) skip_sparse_page = true;
                 }
-                // rawdanger-recomp v0.10.28: only the dump (and PS2_TEX_OVERRIDE_ALL, which takes every dumped page as a replacement) skips
-                // a sparse page: an edited replacement of one is wanted (Raw Danger's Options word sheet, 512 x 512 with a few words drawn,
-                // carries the PC rows' words: skipped, its spare part showed raw memory)
-                if (!skip_sparse_page || (g_tex_overrides_enabled && !g_tex_override_all)) {
+                // A large texture that covers few pixels (Forbidden Siren's clothes, 512x512) still gets its replacement when the folder knows
+                // its bytes; only the dump leaves such pages out (issue #288). rawdanger-recomp v0.10.28: PS2_TEX_OVERRIDE_ALL also skips them
+                // (Raw Danger's Options word sheet, 512 x 512 with a few words drawn, carries the PC rows' words).
+                if (!skip_sparse_page || (g_tex_overrides_enabled && !tex_strict() && !g_tex_override_all)) {
                     PaddedName padded;
                     if (tw <= 10 && th <= 10 && (g_tex_dump_enabled || g_tex_size_in_index[tw][th])) padded = padded_tex_name(w);
-                    if (padded.key && !setup_reads_inside(i, padded.cover_w, padded.cover_h)) padded = {};
+                    // A group of shapes that reads past the sent rectangle still gets its replacement when the folder lists the texture
+                    // (issue #288), unless one of the shapes lies wholly outside it. Dumps keep the strict rule.
+                    const PaddedName sent_name = padded;
+                    const bool reads_past = padded.key && !setup_reads_inside(i, padded.cover_w, padded.cover_h);
+                    if (reads_past) padded = {};
                     if (g_tex_dump_enabled && !skip_sparse_page) dump_drawn_texture(w, bw, bh, padded);
+                    const bool listed = reads_past && !tex_strict() && !setup_reads_beside(i, sent_name.cover_w, sent_name.cover_h) &&
+                                        (g_tex_index.count(clut_tex_key(w, sent_name.key)) != 0 || g_tex_index.count(sent_name.key) != 0);
+                    if (listed) padded = sent_name;
                     if (ov == 0xFFFFFFFFu && g_tex_overrides_enabled && region_ok && (g_tex_pack.empty() || ps2::tex_pack_on())) {
                         ov = resolve_tex_override(w, bw, bh, padded);
                     }

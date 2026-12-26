@@ -16,7 +16,8 @@
 // already has one, so a screen that waits by itself never notices. It takes one sign for one picture, so it is not for a game that gives
 // several signs per picture (that game would be slowed down): switched on per game, by a line or by the list.
 //
-// Header only, no runtime state: the hold's rule (Hold) is tested without a game (tests/pace.cpp).
+// The hold's rule (Hold) is tested without a game (tests/pace.cpp).
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +25,10 @@
 #include <utility>
 
 namespace ps2::pace {
+
+// A film is playing: the video decoder was given work in the last kFilmRefreshes refreshes. Written by the kernel at every vertical blank, read by
+// PCSX2's texture cache on the drawing thread, which runs behind: only for choices that do not change the picture.
+inline std::atomic_bool film_active{false};
 
 // Games that get the pace without a keys.ini line, by the serial of their disc (the boot program's name, SLUS_205.92 ->
 // SLUS-20592). Each one comes from a player's report that compares with a real PS2.

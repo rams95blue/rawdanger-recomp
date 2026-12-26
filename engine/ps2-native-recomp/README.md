@@ -3,7 +3,7 @@
 # ps2-native-recomp
 
 Turns a PS2 game disc you own into a native Windows or Linux program by static recompilation: the code of the PS2's
-main processor is translated to C++ and compiled, and the rest of the console is emulated. 95 games work as far as they
+main processor is translated to C++ and compiled, and the rest of the console is emulated. 101 games work as far as they
 have been tested, 35 of them out of the box, with no game-specific code in the runtime. God of War II has been played from start to
 end. **This project is at an early stage** and still changes a lot.
 
@@ -44,13 +44,14 @@ Want to help? The [pinned issue](https://github.com/exoteric33/ps2-native-recomp
 - **Smooth sound** when a game runs below full speed: it is stretched instead of chopped.
 - **Nothing left out:** game code the first build did not see is translated while you play and kept for the next start.
 - **One file to take along:** *Make one file* packs your built game and its disc into one file for another PC.
+- **Two players over the network (experimental, off by default):** each at their own PC, in the same game. See [Netplay](docs/netplay.md).
 
 ## How far it is
 
-Still early: the project went public on 28 October 2026. God of War II has been played from start to end. 80
+Still early: the project went public on 28 October 2026. God of War II has been played from start to end. 100
 other games play as far as testers got, among them God of War, Gran Turismo 4, Resident Evil 4, Silent Hill 2,
 Shadow of the Colossus and Tekken 4 (the full list is in [*What runs*](#what-runs)). Most PS2 games have not been tried
-yet, and some still stop at a black screen or crash. 54 of the 55 programs of a free PS2 test suite print exactly what a
+yet, and some still stop at a black screen or crash. All 55 programs of a free PS2 test suite print exactly what a
 real console prints. Since v0.1.0 there is a new, much faster way to draw the picture: see [*Two ways to draw*](#two-ways-to-draw).
 
 ## Why recompile instead of emulate
@@ -190,6 +191,12 @@ Tried with real discs (mine are mostly US releases), as far as each was played; 
 | Crash Tag Team Racing (USA) | plays, not played through yet: the first world and some side missions, between 30 and 60 fps; the many slow moments came from new vector programs and are fixed since the update of 2026-12-23, and so is the slow Driving Games menu; not tried again by the tester yet (Windows 11, an RTX 5060 Ti, a game controller; [#310](https://github.com/exoteric33/ps2-native-recomp/issues/310)) | BleedWeed |
 | NHL Hitz 2002 (USA) | plays, not played through yet: the menus and a match, with the players and the rink drawn right since the update of 2026-12-22; on an M1 MacBook Pro between 10 and 60 fps (macOS, a game controller; [#308](https://github.com/exoteric33/ps2-native-recomp/issues/308)) | nbonfire, AsuraSerph |
 | Unreal Tournament (USA) | plays well, not played through yet: through the 6th deathmatch map without problems, as fast as on a PS2 (Windows 11, an RTX 3070, a game controller; [#91](https://github.com/exoteric33/ps2-native-recomp/issues/91)) | m3tabolic |
+| Ghosthunter (Europe) | runs, not played through yet: the first level played, at about 50 fps with drops around glow and water, on my own (slower) renderer (Windows 11, a laptop with an Intel HD 530, a game controller; [#318](https://github.com/exoteric33/ps2-native-recomp/issues/318)) | phantasmabvs |
+| Atelier Iris: Eternal Mana (USA) | runs, not played through yet: up to the first town; the videos run at 59 to 61 fps since the update of 2026-12-24 (29 to 31 on my own older renderer), only the one before the opening still stutters; a fix for spoken lines that repeated their last syllable is in, not confirmed yet (Linux, a Steam Deck, a game controller; [#296](https://github.com/exoteric33/ps2-native-recomp/issues/296)) | Zero3K20 |
+| Heroes of Might and Magic: Quest for the DragonBone Staff (USA) | runs, not played through yet: first a black screen; since the update of 2026-12-25 it works (Windows 10, an RTX 4070 Ti Super; [#321](https://github.com/exoteric33/ps2-native-recomp/issues/321)) | 2r1zt-byte |
+| Dirge of Cerberus: Final Fantasy VII (Europe) | runs, not played through yet: first a black screen after the Square Enix logo; since the update of 2026-12-24 it "plays without any issues" (Windows 10, an RTX 4070 Ti Super; [#322](https://github.com/exoteric33/ps2-native-recomp/issues/322)); the USA version was tried up to its title screen | 2r1zt-byte, ripsnortntear |
+| Rule of Rose (USA) | runs, not played through yet: first a black screen; since the update of 2026-12-24 it works, with the opening film (Windows 10, an RTX 4070 Ti Super; [#320](https://github.com/exoteric33/ps2-native-recomp/issues/320)) | 2r1zt-byte, ripsnortntear |
+| Capcom Fighting Jam (Europe) | runs, not played through yet: fights at full speed with the new renderer at 3x; the characters' voices were missing until the update of 2026-12-26 ([#333](https://github.com/exoteric33/ps2-native-recomp/issues/333)) | Hellzio, ripsnortntear |
 
 Known not to work yet (reported by playtesters, on my list to fix):
 
@@ -197,7 +204,7 @@ Known not to work yet (reported by playtesters, on my list to fix):
 |---|---|---|
 | Ben 10: Alien Force - Vilgax Attacks | first stopped at "Checking memory card"; now the first level plays to its end, then the loading before the second level never ends; an "error reading disc" message shows up while playing, and the sound in films is out of step ([#80](https://github.com/exoteric33/ps2-native-recomp/issues/80)) | Travani, spideythewebster |
 
-54 of the 55 programs of the free [ps2autotests](https://github.com/unknownbrackets/ps2autotests) suite print exactly
+All 55 programs of the free [ps2autotests](https://github.com/unknownbrackets/ps2autotests) suite print exactly
 what the console prints (`python scripts/autotests.py`).
 
 Not checked yet: most games from start to end, and most PS2 games in general.
@@ -249,7 +256,8 @@ prints. Checked on CachyOS with an NVIDIA graphics card.
   changed there or in `keys.ini`.
 - Keyboard and mouse: **W A S D** is the left stick, the mouse buttons, **Space**, **E**, **Q**, **F** and **Shift** are the
   game's buttons (the F1 card shows which is which), **Esc** is Start.
-- A game controller works too (any controller SDL knows).
+- A game controller works too (any controller SDL knows). In the quick menu under **Change keys** you can choose which
+  controller is player 1 and remap its buttons.
 - **F5** quick save, **F8** quick load, **F11** full screen, **F2** switches between picture styles.
 - Twice the resolution: set `PS2_SCALE=2` before starting the game (for a strong graphics card).
 - A game that also slows down on a real console (a heavy scene, or a 60 fps patch from *Choose extras*): `PS2_EE_SPEED=200`
@@ -257,6 +265,8 @@ prints. Checked on CachyOS with an NVIDIA graphics card.
   upset games that count on the console's timing.
 - Widescreen and other patches: in the app, *Choose extras...* looks up PCSX2's community patches for the game when you
   ask it to. On the command line: `port.sh --pnach FILE --pnach-section "Widescreen 16:9"`.
+- HD texture packs made for PCSX2 can be used: in the app under **Customize**, then **Choose pack...**. Both renderers read
+  `.dds` and `.png` files.
 - Parts of a game that the first build did not see are translated while you play and kept for the next start. The first
   time, they can run slowly for a few seconds.
 
@@ -424,6 +434,28 @@ Your PC runs three main threads, joined by queues:
 The game may run up to two pictures ahead of the drawing. The sound device sets the pace: the game waits when more than about
 80 ms of sound is queued. Input is taken once per frame, so the same input gives the same game, however fast your PC is.
 
+### Two players over the network (experimental)
+
+Two people can play the same game together, each at their own PC. The host has controller 1, the other player controller 2.
+Both PCs run the whole game and only send each other the button presses. When a press arrives late, the game goes back a few
+frames and plays them again with the right buttons.
+
+So far I have only tested it with two copies of a game on one PC and with a delay put in on purpose, not yet in a real game over
+the Internet. If you try that, please tell me how it went.
+
+It is off by default, and the app has no switch for it yet: you have to build the runner yourself with `-DPS2_NETPLAY=ON`,
+which also downloads [librats](https://github.com/librats/librats), the network library. Both players need the same build,
+disc, settings and memory card. The picture is drawn by the processor then, in the PS2's own resolution, so a heavy game needs
+a fast PC.
+
+You can connect to a friend by address; nothing is made public then. Or you put your game into a public list
+(**F1 → Active netplay sessions**). It asks you first, because everybody can see your IP address there. The host is also asked
+about every player who wants to join.
+
+A slow connection costs speed. In my test, without a game's own work, it ran at 57 of 60 frames a second with a ping of 60 ms,
+at 43 with 120 ms and at 33 with 200 ms. The [netplay guide](docs/netplay.md) says how to set it up. Thanks to
+[Zero3K20](https://github.com/Zero3K20), who wrote it.
+
 ### Sound and films
 
 The sound chip has two cores of 24 voices each. A voice decodes compressed samples and applies its volume curve and pitch, and
@@ -460,7 +492,9 @@ runs the same build steps as the command line.
 - **Exact pictures.** The drawing follows the chip's rules as far as they are known and tested, but wrong pictures happen.
 - **Faults.** There is no memory protection or fault handling like on the console. A game that depends on it does not work.
 - **Patches written into memory while the game runs** have no effect on translated code.
-- **Some hardware.** There is nothing yet for the network adapter, USB devices, a multitap, light guns or the camera.
+- **Some hardware.** There is nothing yet for the network adapter, light guns or the camera. The only USB device is the
+  SingStar microphone converter, off unless asked for: `PS2_MIC1=<part of a microphone's name>` for player 1, `PS2_MIC2=...`
+  for player 2, `PS2_MIC_LIST=1` lists them. Singing with a real voice is not checked yet.
 - **Most games** have not been tried. A game is only known to work if somebody played it (see [*What runs*](#what-runs)).
 
 ## Credits and license

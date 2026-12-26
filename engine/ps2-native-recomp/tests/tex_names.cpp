@@ -19,6 +19,7 @@
 #include <vector>
 
 using namespace ps2::gs;
+using namespace std::string_literals;
 namespace fs = std::filesystem;
 
 namespace {
@@ -193,6 +194,26 @@ std::set<std::uint64_t> files() {
     return out;
 }
 
+// The game paints a flat box (every byte 0x80) into the memory at a page's start, over whatever lies there.
+void paint(std::uint32_t bp, std::uint32_t psm, std::uint32_t fbw, std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1) {
+    State s = gs;
+    s.prim = 0x106u;
+    s.prmodecont = 1;
+    s.colclamp = 1;
+    Context &c = s.ctx[0];
+    c = Context{};
+    c.frame = (bp / 32) | (std::uint64_t{fbw} << 16) | (std::uint64_t{psm} << 24);
+    c.zbuf = 0x1F0ull | (1ull << 32);
+    c.scissor = (1023ull << 16) | (1023ull << 48);
+    c.test = (1ull << 16) | (1ull << 17);
+    Vertex v[2] = {};
+    for (Vertex &p : v) p.r = p.g = p.b = p.a = 0x80, p.q = 1.0f;
+    v[0].x = x0 * 16, v[0].y = y0 * 16, v[1].x = x1 * 16, v[1].y = y1 * 16;
+    ++g_setup_generation;
+    gpu::draw(s, v, 2);
+    gpu::flush();
+}
+
 std::string hex(std::uint64_t k) {
     char s[20];
     std::snprintf(s, sizeof s, "%016llx", static_cast<unsigned long long>(k));
@@ -339,6 +360,30 @@ std::uint32_t shown() {
     return vram[address32(0, 4, 40, 40) / 4 * scale * scale] & 0xFFFFFFu;
 }
 
+// A red square as a PNG file of its own size (stored, not compressed): replacements for textures of other sizes than the dumped one.
+void write_red_png(const fs::path &to, std::uint32_t side) {
+    const auto crc = [](const std::string &d) {
+        std::uint32_t c = 0xFFFFFFFFu;
+        for (unsigned char b : d) { c ^= b; for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u))); }
+        return ~c;
+    };
+    const auto be32 = [](std::uint32_t v) { return std::string{static_cast<char>(v >> 24), static_cast<char>(v >> 16), static_cast<char>(v >> 8), static_cast<char>(v)}; };
+    const auto chunk = [&](const char *type, const std::string &data) { const std::string body = std::string(type, 4) + data; return be32(static_cast<std::uint32_t>(data.size())) + body + be32(crc(body)); };
+    std::string raw;
+    for (std::uint32_t y = 0; y < side; ++y) { raw += '\0'; for (std::uint32_t x = 0; x < side; ++x) raw += "\xFF\x00\x00"s; }
+    std::string z = "\x78\x01"s;
+    std::uint32_t a = 1, b = 0;
+    for (unsigned char c : raw) a = (a + c) % 65521u, b = (b + a) % 65521u;
+    for (std::size_t at = 0; at < raw.size(); at += 65535) {
+        const std::size_t n = std::min<std::size_t>(65535, raw.size() - at);
+        z += static_cast<char>(at + n == raw.size() ? 1 : 0);
+        z += static_cast<char>(n & 0xFF); z += static_cast<char>(n >> 8); z += static_cast<char>(~n & 0xFF); z += static_cast<char>((~n >> 8) & 0xFF);
+        z.append(raw, at, n);
+    }
+    z += be32((b << 16) | a);
+    std::ofstream(to, std::ios::binary) << "\x89PNG\r\n\x1a\n"s << chunk("IHDR", be32(side) + be32(side) + "\x08\x02\x00\x00\x00"s) << chunk("IDAT", z) << chunk("IEND", "");
+}
+
 void add_edited(std::uint64_t key, const fs::path &from) {
     std::error_code ec;
     fs::copy_file(from, folder / (hex(key) + ".png"), fs::copy_options::overwrite_existing, ec);
@@ -368,6 +413,119 @@ int main(int argc, char **argv) {
     const Tex t;
     const Bytes face = picture(1, 48 * 48 * 4);
     constexpr std::uint32_t A = 0x1000;
+    if (mode == "siren") {  // names from the disc: listed as 8-bit rectangles, the uploads never seen as such
+        folder = "siren-dir";
+        fs::create_directories(folder);
+        const fs::path red = argv[4];
+        const std::string how = argv[5];
+        set_env("PS2_TEX_DUMP", "");
+        const std::uint32_t C = 0x2008;
+        const auto halves = [&](std::uint32_t bp) {
+            Bytes l, r;
+            for (int y = 0; y < 48; ++y) l.insert(l.end(), face.begin() + y * 192, face.begin() + y * 192 + 96), r.insert(r.end(), face.begin() + y * 192 + 96, face.begin() + (y + 1) * 192);
+            send(bp, {PSMCT32, 24, 48, 1}, l);
+            send(bp, {PSMCT32, 24, 48, 1}, r, 24, 0);
+        };
+        // the names, before the runtime starts: from the software copy of memory
+        if (how == "names") set_env("PS2_TEX_OVERRIDES", ""), init(); else set_env("PS2_TEX_OVERRIDES", folder.string());
+        if (how == "names") for (std::uint32_t y = 0; y < 48; ++y) for (std::uint32_t x = 0; x < 48; ++x) { std::uint32_t v; std::memcpy(&v, face.data() + (y * 48 + x) * 4, 4); write_pixel(PSMCT32, C, 1, x, y, v); }
+        Bytes linear(96 * 96);
+        if (how == "names") for (std::uint32_t y = 0; y < 96; ++y) for (std::uint32_t x = 0; x < 96; ++x) linear[y * 96 + x] = static_cast<std::uint8_t>(read_pixel(PSMT8, C, 2, x, y));
+        const Bytes raw = picture(100, 1024);
+        std::memcpy(palette.data(), raw.data(), 1024);
+        const Bytes full = picture(5, 32 * 32 * 4);
+        if (how == "names") for (std::uint32_t y = 0; y < 32; ++y) for (std::uint32_t x = 0; x < 32; ++x) { std::uint32_t v; std::memcpy(&v, full.data() + (y * 32 + x) * 4, 4); write_pixel(PSMCT32, 0x2808, 1, x, y, v); }
+        Tex sq; sq.tw = sq.th = 6; sq.u1 = sq.v1 = 64;
+        Tex cloth; cloth.tw = cloth.th = 9, cloth.tbw = 8, cloth.u1 = 320, cloth.v1 = 512;
+        const Bytes suit = picture(6, 160 * 256 * 4);
+        constexpr std::uint32_t D = 0x3008;
+        if (how == "names") {
+        std::remove("siren-dir/textures_index.tsv");
+        std::ofstream(folder / "textures_index.tsv", std::ios::binary) << "# sent-as\t19\t7\t7\t2\t96\t96\t19\t2\n";
+        const std::uint64_t name = with_palette(own_key(linear, t, {PSMT8, 96, 96, 2}), palette);
+        add_edited(name, red);
+        { Bytes sq_bytes(64 * 64); for (std::uint32_t y = 0; y < 64; ++y) for (std::uint32_t x = 0; x < 64; ++x) sq_bytes[y * 64 + x] = static_cast<std::uint8_t>(read_pixel(PSMT8, 0x2808, 2, x, y));
+          const std::uint64_t k = with_palette(content_key(sq_bytes.data(), sq_bytes.size()), palette); fs::copy_file(fs::path(argv[4]).parent_path() / "red64.png", folder / (hex(k) + ".png"), fs::copy_options::overwrite_existing);
+          std::ofstream(folder / "textures_index.tsv", std::ios::app | std::ios::binary) << hex(k) << "\t64\t64\t1\t1\t" << hex(k) << ".png\n"; }
+        { Bytes b(320 * 512);
+          for (std::uint32_t y = 0; y < 256; ++y) for (std::uint32_t x = 0; x < 160; ++x) { std::uint32_t v; std::memcpy(&v, suit.data() + (y * 160 + x) * 4, 4); write_pixel(PSMCT32, D, 4, x, y, v); }
+          for (std::uint32_t y = 0; y < 512; ++y) for (std::uint32_t x = 0; x < 320; ++x) b[y * 320 + x] = static_cast<std::uint8_t>(read_pixel(PSMT8, D, 8, x, y));
+          const std::uint64_t k = with_palette(own_key(b, cloth, {PSMT8, 320, 512, 8}), palette);
+          fs::copy_file(fs::path(argv[4]).parent_path() / "red512.png", folder / (hex(k) + ".png"), fs::copy_options::overwrite_existing);
+          std::ofstream(folder / "textures_index.tsv", std::ios::app | std::ios::binary) << "# sent-as\t19\t9\t9\t8\t320\t512\t19\t8\n" << hex(k) << "\t512\t512\t1\t1\t" << hex(k) << ".png\n"; }
+        return 0;
+        }
+        init();
+        const auto expect = [&](std::uint32_t bp, const Tex &x, bool want, const char *what) { draw(bp, x); check((shown() == 0x0000FFu) == want, what); };
+        use_palette(100);
+        neighbours(C, 10);
+        halves(C);
+        expect(C, t, true, "never seen as one upload");
+        Tex past = t; past.u1 = past.v1 = 100;
+        neighbours(C, 11);
+        expect(C, past, true, "reads a little past its edge");
+        draw(0x2000, t, true);  // the game draws there, then sends the texture again
+        use_palette(100);
+        neighbours(C, 12);
+        halves(C);
+        expect(C, t, true, "sent again after the game drew in that memory");
+        draw(0x2020, t, true);  // only the next page (padding and lower part)
+        halves(C);
+        expect(C, t, true, "a page of it drawn, sent again");
+        for (std::uint32_t y = 0; y < 256; y += 128) for (std::uint32_t x = 0; x < 160; x += 80) {
+            Bytes q;
+            for (std::uint32_t j = 0; j < 128; ++j) q.insert(q.end(), suit.begin() + ((y + j) * 160 + x) * 4, suit.begin() + ((y + j) * 160 + x + 80) * 4);
+            send(D, {PSMCT32, 80, 128, 4}, q, x, y);
+        }
+        expect(D, cloth, true, "a 320x512 texture that covers few pixels");
+        draw(0x2800, t, true);
+        send(0x2808, {PSMCT32, 32, 32, 1}, full);
+        expect(0x2808, sq, true, "a 64x64 texture sent after the game drew in that memory");
+        send(C, {PSMCT32, 48, 48, 1}, picture(44, 48 * 48 * 4));
+        expect(C, t, false, "other bytes are not replaced");
+
+        // The game draws over a texture the folder knows and reads the memory again without sending the texture again: what it drew is shown.
+        // The runtime's own copy of graphics memory still holds the texture then, so its bytes alone say nothing.
+        const auto drawn = [&](std::uint32_t bp, const Tex &x, const char *what) {
+            draw(bp, x);
+            const std::uint32_t got = shown(), want = palette[0x80] & 0xFFFFFFu;
+            check(got == want, std::string(what) + (got == want ? "" : got == 0x0000FFu ? ": the replacement" : ": " + hex(got)));
+        };
+        const auto fresh_face = [&](const char *what) { halves(C); expect(C, t, true, what); };
+        fresh_face("sent again");
+        paint(C & ~31u, PSMCT32, 4, 0, 0, 256, 64);
+        drawn(C, t, "drawn over whole");
+        drawn(C, t, "and read once more");
+        halves(C);
+        expect(C, t, true, "sent again after that");
+        paint(C & ~31u, PSMCT16, 4, 0, 0, 256, 128);
+        expect(C, t, false, "drawn over in another format");
+        fresh_face("sent again after that");
+        paint(C & ~31u, PSMCT32, 1, 24, 8, 32, 16);  // one block of the 36 it lies in
+        expect(C, t, false, "drawn over in one small place");
+        send(C, {PSMCT32, 24, 48, 1}, Bytes(24 * 48 * 4, 0x11));
+        expect(C, t, false, "and other bytes sent to one half of it");
+        fresh_face("sent again after that");
+        paint(0x3400, PSMCT32, 1, 0, 0, 64, 64);
+        gs.bitbltbuf = 0x3400ull | (1ull << 16) | (std::uint64_t{C} << 32) | (1ull << 48);
+        gs.trxpos = 0;
+        gs.trxreg = 48ull | (48ull << 32);
+        gpu::local_copy(gs);
+        drawn(C, t, "a picture copied over it inside graphics memory");
+        fresh_face("sent again after that");
+        send(0x2808, {PSMCT32, 32, 32, 1}, full);
+        expect(0x2808, sq, true, "a 64x64 texture sent again");
+        paint(0x2800, PSMCT32, 1, 0, 0, 64, 64);
+        drawn(0x2808, sq, "the 64x64 texture drawn over");
+        // Another picture in the padding: a group whose shapes lie outside the sent rectangle is not the texture.
+        Tex beside = t;
+        beside.u0 = 100, beside.u1 = 124;
+        expect(C, beside, false, "only the picture right of it is read");
+        beside = t;
+        beside.v0 = 100, beside.v1 = 124;
+        expect(C, beside, false, "only the picture below it is read");
+        return failed;
+    }
     if (mode == "use") {  // a second session with a folder: the same texture first out of a loaded state, then sent again beside other neighbours
         init();
         const bool old_folder = std::string(argv[4]) == "old";
@@ -452,7 +610,30 @@ int main(int argc, char **argv) {
     std::printf(" the same, the texture out of a save state (its upload never seen)\n");
     failed += run("tex-names-new", "state") != 0;
 
-    for (const char *dir : {"tex-names-test", "tex-names-old", "tex-names-new"}) {
+    // Issue #288 (Forbidden Siren): textures named from the disc, their uploads never seen as one rectangle. The first process works out the
+    // names and writes the folder, the second draws the cases.
+    std::printf(" names from the disc only (# sent-as lines), the uploads never seen as such\n");
+    {
+        std::error_code ec;
+        fs::remove_all("siren-dir", ec);
+        fs::create_directories("tex-names-red", ec);
+        fs::copy_file(red_png, "tex-names-red/red.png", fs::copy_options::overwrite_existing, ec);
+        write_red_png("tex-names-red/red64.png", 64);
+        write_red_png("tex-names-red/red512.png", 512);
+        const auto siren = [&](const char *how) {
+            std::fflush(stdout);
+            const std::string cmd = "\"" + std::string(argv[0]) + "\" " + scale + " siren siren-dir tex-names-red/red.png " + how;
+#ifdef _WIN32
+            return std::system(("\"" + cmd + "\"").c_str());
+#else
+            return std::system(cmd.c_str());
+#endif
+        };
+        failed += siren("names") != 0;
+        failed += siren("use") != 0;
+    }
+
+    for (const char *dir : {"tex-names-test", "tex-names-old", "tex-names-new", "tex-names-red", "siren-dir"}) {
         std::error_code ec;
         fs::remove_all(dir, ec);
     }

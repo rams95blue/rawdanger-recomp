@@ -24,6 +24,8 @@
 #include "common/StringUtil.h"
 #ifdef _WIN32
 #include "common/RedtapeWindows.h"
+#include "GS/Renderers/DX11/GSDevice11.h"
+#include <cstddef>
 #else
 #include <sys/mman.h>
 #endif
@@ -51,6 +53,10 @@ struct TripCopy
 // round trip.
 struct PS2GSStateAccess
 {
+	struct Strips; // strips.hpp
+	struct Extent;
+	struct Sum;
+
 	using Target = GSTextureCache::Target;
 
 	static u32 psm_of(const Target& t) { return t.m_32_bits_fmt && t.m_TEX0.PSM > PSMZ24 ? static_cast<u32>(PSMZ32) : t.m_TEX0.PSM; }
@@ -255,6 +261,15 @@ struct PS2GSStateAccess
 		c.ready = false;
 	}
 
+	// The buffers pictures are read back through. PCSX2 keeps them when it opens a new device after a loss, but they belong to the old one: a single one
+	// kept a lost Direct3D 11 device alive with all its memory while the classic renderer started.
+	static void downloads_free(GSTextureCache& tc)
+	{
+		tc.m_color_download_texture.reset();
+		tc.m_uint16_download_texture.reset();
+		tc.m_uint32_download_texture.reset();
+	}
+
 	using State = ps2::gs::State;
 	using Extras = ps2::gs::Extras;
 
@@ -421,6 +436,8 @@ struct PS2GSStateAccess
 	}
 };
 
+#include "gs/pcsx2/strips.hpp"
+
 namespace ps2::gs::pcsx2 {
 
 namespace {
@@ -455,7 +472,7 @@ void on_loss(const char* why)
 	g_tell_lost(why, refuse_loss);
 }
 
-// The depth copies belong to the device that goes; kept, they would be drawn with on the next one.
+// The depth copies and the read-back buffers belong to the device that goes; kept, they would be used on the next one.
 void on_closing();
 
 // The folder of the texture pack, or nothing: not set, "0", or not there.
@@ -494,6 +511,16 @@ void switch_pack(bool on)
 	GSUpdateConfig(next);
 }
 
+// PS2_GS_STRIPS=0: every register through PCSX2's own handlers, as before (strips.hpp).
+bool g_own_strips = [] {
+	const char* e = std::getenv("PS2_GS_STRIPS");
+	return !e || std::strcmp(e, "0") != 0;
+}();
+
+#ifdef _WIN32
+void open_chip_clock();
+#endif
+
 bool open(const BackendOptions& options)
 {
 	next_loss_run();
@@ -522,6 +549,7 @@ bool open(const BackendOptions& options)
 		set_cache_folder(options.cache_folder);
 	if (!ps2_pcsx2_gs_open(options.api.c_str(), g_registers))
 		return false;
+	PS2GSStateAccess::Extent::install(*g_gs_renderer, g_own_strips);
 	if (!pack.empty())
 	{
 		const u32 files = GSTextureReplacements::GetReplacementFileCount();
@@ -536,6 +564,9 @@ bool open(const BackendOptions& options)
 	}
 	if ((options.stats || g_windowed) && !g_gs_device->SetGPUTimingEnabled(true)) // the window's title shows it
 		std::fprintf(stderr, "[gs] this renderer cannot measure the graphics chip's time\n");
+#ifdef _WIN32
+	open_chip_clock();
+#endif
 	return true;
 }
 
@@ -614,7 +645,14 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
 		std::memcpy(aligned.data(), data, static_cast<std::size_t>(qwc) * 16);
 		data = reinterpret_cast<const std::uint8_t*>(aligned.data());
 	}
-	switch (path)
+	if (g_own_strips)
+		switch (path)
+		{
+			case 2: PS2GSStateAccess::Strips::transfer<1>(*g_gs_renderer, data, qwc); break;
+			case 3: PS2GSStateAccess::Strips::transfer<2>(*g_gs_renderer, data, qwc); break;
+			default: PS2GSStateAccess::Strips::transfer<3>(*g_gs_renderer, data, qwc); break;
+		}
+	else switch (path)
 	{
 		case 2: g_gs_renderer->Transfer<1>(data, qwc); break;
 		case 3: g_gs_renderer->Transfer<2>(data, qwc); break;
@@ -678,6 +716,8 @@ void on_closing()
 {
 	for (TripCopy& c : g_trips)
 		PS2GSStateAccess::trip_free(c);
+	if (g_texture_cache)
+		PS2GSStateAccess::downloads_free(*g_texture_cache);
 }
 
 bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::uint64_t reg, std::uint32_t bytes)
@@ -970,10 +1010,95 @@ void load_paths(const PathState (&paths)[4])
 	}
 }
 
+#ifdef _WIN32
+// How long Windows says the chip worked for this program, in ms (the number the Task Manager shows), or below 0 when Windows does not say. Direct3D 11
+// only: it hands the chip its commands bit by bit while the program is still working out the picture, so the time from the first to the last command of
+// a picture, which PCSX2 measures, is mostly waiting when the program is the slow part (Metal Gear Solid 3's jungle: 15 ms and 99 % shown, 3 ms of work).
+// On Direct3D 12 PCSX2's number was right in the same scene (2 to 3 ms, slow and fast), so it stays there and on Vulkan, which was not compared.
+struct ChipClock
+{
+	// D3DKMT_QUERYSTATISTICS of d3dkmthk.h (Windows' driver kit, not in our compiler's headers), 64 bit
+	struct Query
+	{
+		u32 type;
+		LUID adapter;
+		HANDLE process;
+		union
+		{
+			u64 running_time; // of one engine for one program, in 100 ns
+			u32 adapter_info[2]; // memory segments, engines
+			u8 room[776];
+		};
+		u32 node, pad;
+	};
+	static_assert(sizeof(Query) == 808 && offsetof(Query, process) == 16 && offsetof(Query, node) == 800);
+	enum : u32
+	{
+		Adapter = 0,
+		ProcessNode = 6
+	};
+	using Function = LONG(WINAPI*)(const Query*);
+	Function ask = nullptr;
+	LUID adapter = {};
+	u32 nodes = 0;
+	double base = 0.0, last = 0.0;
+
+	double sum() const
+	{
+		double ms = 0.0;
+		for (u32 i = 0; i < nodes; i++)
+		{
+			Query q = {};
+			q.type = ProcessNode, q.adapter = adapter, q.process = GetCurrentProcess(), q.node = i;
+			if (ask(&q) >= 0)
+				ms += static_cast<double>(q.running_time) / 1e4;
+		}
+		return ms;
+	}
+
+	void open()
+	{
+		*this = {};
+		if (g_gs_device->GetRenderAPI() != RenderAPI::D3D11)
+			return;
+		wil::com_ptr_nothrow<IDXGIDevice> device;
+		wil::com_ptr_nothrow<IDXGIAdapter> chip;
+		DXGI_ADAPTER_DESC desc = {};
+		if (FAILED(static_cast<GSDevice11*>(g_gs_device.get())->GetD3DDevice()->QueryInterface(IID_PPV_ARGS(device.put()))) || FAILED(device->GetAdapter(chip.put())) ||
+			FAILED(chip->GetDesc(&desc)))
+			return;
+		ask = reinterpret_cast<Function>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"gdi32.dll"), "D3DKMTQueryStatistics")));
+		Query q = {};
+		q.type = Adapter, q.adapter = adapter = desc.AdapterLuid;
+		if (ask && ask(&q) >= 0 && q.adapter_info[1] <= 64)
+			nodes = q.adapter_info[1];
+		last = g_chip_ms; // goes on from what an earlier start of the renderer counted
+		base = nodes ? sum() - last : 0.0;
+	}
+
+	double ms()
+	{
+		if (!nodes)
+			return -1.0;
+		return last = std::max(last, sum() - base);
+	}
+};
+ChipClock g_chip_clock;
+
+void open_chip_clock()
+{
+	g_chip_clock.open();
+}
+#endif
+
 double busy_ms()
 {
 	if (dead())
 		return g_chip_ms;
+#ifdef _WIN32
+	if (const double ms = g_chip_clock.ms(); ms >= 0.0)
+		return g_chip_ms = ms;
+#endif
 	g_chip_ms += g_gs_device->GetAndResetAccumulatedGPUTime() + PerformanceMetrics::g_presented_gpu_ms;
 	PerformanceMetrics::g_presented_gpu_ms = 0.0;
 	return g_chip_ms;
@@ -982,8 +1107,28 @@ double busy_ms()
 BackendStats stats()
 {
 	BackendStats s;
-	s.chip_ms = busy_ms() - g_chip_told;
-	g_chip_told = g_chip_ms;
+#ifdef _WIN32
+	if (g_chip_clock.nodes && !dead())
+	{
+		// Asking Windows takes about 0.05 ms, too much for every refresh of a speed measurement: once a second, and until then the mean of the second before.
+		static u64 asked = 0;
+		static u32 refreshes = 0;
+		static double mean = 0.0;
+		refreshes++;
+		if (const u64 now = GetTickCount64(); now - asked >= 1000)
+		{
+			mean = (busy_ms() - g_chip_told) / refreshes;
+			g_chip_told = g_chip_ms;
+			asked = now, refreshes = 0;
+		}
+		s.chip_ms = mean;
+	}
+	else
+#endif
+	{
+		s.chip_ms = busy_ms() - g_chip_told;
+		g_chip_told = g_chip_ms;
+	}
 	s.draws = GSState::s_n;
 	s.reads = g_reads;
 	return s;
@@ -996,6 +1141,21 @@ void close()
 }
 
 } // namespace
+
+void use_strips(bool own)
+{
+	g_own_strips = own;
+	if (g_gs_renderer)
+		PS2GSStateAccess::Extent::install(*g_gs_renderer, own);
+}
+
+std::uint64_t queue_sum()
+{
+	static u32 vertex = 0, index = 0;
+	return g_gs_renderer ? PS2GSStateAccess::Sum::add(*g_gs_renderer, 0, vertex, index) : 0;
+}
+
+std::uint64_t own_vertices() { return PS2GSStateAccess::Strips::taken; }
 
 const Backend& backend()
 {

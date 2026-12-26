@@ -1311,7 +1311,14 @@ void build(Page &p, std::uint32_t rec, std::uint64_t hash) {
         // for every mark's flag, so a floor whose drawing's flag was never set (the map screen shows it anyway) stayed an empty sheet:
         // a recording, "priority, fix minimap not showing textures, RE this"
         const std::uint32_t kind = ps2::ld8(a);
-        const bool gated = kind == 4 || kind == 5 || kind == 6;
+        // v0.10.44 (a recording: "map stamps on the minimap for some reason"): kind 0 is also the stamps: a spot with two or three
+        // sprites at one place, one per state (ATL_01_99_00: sprites 4 to 12, three each at three places, their flags unset); they
+        // wait for their flag like the points. A floor's piece has its place to itself and stays always drawn.
+        bool stamp = false;
+        if (kind == 0 && s < nspr)
+            for (std::uint32_t o = 0; o < nspr && !stamp; ++o)
+                stamp = o != s && ps2::ld32(sprites + 0x2C * o + 4) == ps2::ld32(sprites + 0x2C * s + 4) && ps2::ld32(sprites + 0x2C * o + 8) == ps2::ld32(sprites + 0x2C * s + 8);
+        const bool gated = kind == 4 || kind == 5 || kind == 6 || stamp;
         if (s < nspr && (g_all || !gated || flag(static_cast<std::int32_t>(ps2::ld32(a + 8))))) shown[s] = 1;
     }
     if (log)

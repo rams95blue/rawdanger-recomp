@@ -179,6 +179,23 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.44: upstream merged, the map-select crash guarded, the evening recordings
+
+**Upstream ps2-native-recomp merged** (83 changes up to `8e7b63b`, engine/FORK.md): VU0 and vector-program fixes, a lighter film
+decoder, IOP thread order and module loading as the console, yielding threads skipped, recompiler fixes. Its netplay lobby is left
+out (no online play here). Checked here after the merge: the rain recording, the reception line (lips, short hair), the warp, the
+first level loaded from the opening; and the recompiler run again on the game with the new upstream code (478 units, built and run).
+
+| Report / note | Done |
+|---|---|
+| the first level crashed after it was loaded from the developers' map select while the opening played ("graphics turn all black") | the watchdog's report had it: from frame 2786 the game's bone loop handed its bone builder (0x323FB0, through the head-follow call) pointers that were floats (0x10000000, 0x43250000, 0xBB3F7F40), and the builder wrote its matrices there: into the DMA and VIF registers (0x10E52780...), so VIF1 lost its stream, nothing more was drawn and the game spun. A bone outside main memory is no longer built (logged as `[body] the game asked for bone ...`): the registers stay whole. The same load from the opening ran clean here at 2x; it is a map loaded while the opening's script still runs |
+| exit button on main menu does not have the animation of the rest | the chosen bar's alpha breathes; EXIT's bar now takes that breathing alpha (it was a fixed 0x7F) |
+| map stamps on the minimap | reverse engineered on ATL_01_99_00: kind 0 is also the stamps, two or three sprites at one place (one per state) with their flags unset; those wait for their flag now, a floor's piece (its place to itself) stays always drawn. (v0.10.42's reading of 0x220DC0 was off: that routine picks the mark under the cursor, kinds 4 to 6 only) |
+| character light: the game's original looks better | `character_light` is the game's by default |
+| AO is not affecting players and NPCs | the AO's crease test spans half a metre, wider than a body, and both sides of a person are farther: nothing shaded them. A second, one-sided test at a third of the radius: a neighbour 3 to 25 cm in front shades the pixel (an arm over the chest, folds, under the chin); 30 cm and more still does not (no halo on the wall behind) |
+| flashing subtitles, "something in the PS2 filter processing" | not found yet: in the recording's place the subtitle is the same in every one of 120 frames as made by the GPU with the filter pass, so it is in how a picture reaches the window, not in the picture; next: the present path with the filter on |
+| the slow watchdog | worked on Windows: two reports with profile.txt (the busiest functions of the emulation thread) |
+
 ## v0.10.43: lips, nods, short hair for everyone, crouched body language, the slow watchdog
 
 | Asked | Done |

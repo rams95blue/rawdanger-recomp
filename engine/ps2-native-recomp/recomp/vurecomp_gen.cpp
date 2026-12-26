@@ -293,7 +293,7 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, FlagMode mode
         // too, so after it the site always does its sticky work.
         const auto lane_flags = [&]() {
             if (flags_live || late_flags) return set_flags("uv", d);
-            return std::format("if (__builtin_expect(uslow || (r.status & 0xC0u) != 0xC0u, 0)) {}", set_flags("uv", d));
+            return std::format("if (__builtin_expect(uslow || (kSticky && (r.status & 0xC0u) != 0xC0u), 0)) {}", set_flags("uv", d));
         };
         if (target == 0) {
             u.post = "{ " + lane_flags() + "} ";
@@ -616,7 +616,9 @@ std::string local_vi(std::string o) {
         declare += std::format("    std::uint16_t i{} = r.vi[{}];\n", n, n);
         if (written) sync += std::format("r.vi[{}] = i{}; ", n, n);
     }
-    const std::size_t body = o.find("    goto L_");
+    const std::size_t goto_pos = o.find("    goto L_");
+    const std::size_t switch_pos = o.find("    switch (r.tpc)");
+    const std::size_t body = std::min(goto_pos, switch_pos);
     o.insert(body, declare);
     if (!sync.empty()) {
         replace_all(o, "vu::interpret(", sync + "vu::interpret(");
@@ -654,7 +656,172 @@ struct Calls {
     std::vector<std::pair<std::uint32_t, std::uint64_t>> subs;   // entry and key of each subroutine
     std::vector<std::uint32_t> returns;                          // the return addresses inside the program
     std::vector<std::uint32_t> targets;                          // both: where a jump through a register can go
+    std::map<std::uint32_t, std::vector<std::uint32_t>> back;    // VU1 (vu1_returns): by the pair of a JR, the return addresses it can go to
 };
+
+// A VU0 program that calls only itself: BAL to a subroutine that stands in its own code, JR back (GTA Vice City's 03A0, three calls of 0228). Every
+// pair of it is reachable from the entry without following a register, so the function holds just the pairs the interpreter looks at when it
+// decides a read of Q, and q_read_kind says the same in both: the divide unit is allowed here, before, in and after a call.
+// It is compiled only when each JR certainly goes to a return address: nothing but BALs write its register, and one of them has run on every way
+// from the entry to the JR. So no other target is possible, nothing has to be put back, and the copy of the state (above) is not needed.
+// false: that is not certain, or a JALR calls through a register (vu0_calls).
+bool vu0_returns(const Program &p, const std::vector<std::uint32_t> &own, Calls &c) {
+    constexpr std::uint32_t m = 4095u;
+    const std::uint32_t entry = p.entry & m;
+    enum Kind : std::uint8_t { kPlain, kBranch, kAlways, kReturn };  // what the pair's lower instruction does to the way
+    struct Pair {
+        bool in = false, direct = false, end = false;  // direct: the program can come here without the pair before it
+        Kind kind = kPlain;
+        std::uint32_t target = 0;
+        std::uint16_t link = 0, reg = 0;  // the register a BAL writes, the one a JR reads (as bits)
+        std::uint16_t linked = 0xFFFF;    // the registers a BAL has written on every way to this pair
+    };
+    std::vector<Pair> pairs(512);
+    std::vector<std::uint32_t> returns;
+    unsigned other = 1u;  // the registers something else writes; vi0 never holds an address
+    for (std::uint32_t pc : own) pairs[pc >> 3].in = true;
+    pairs[entry >> 3].direct = true;
+    for (std::uint32_t pc : own) {
+        Pair &a = pairs[pc >> 3];
+        const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
+        a.end = (hi & 0x40000000u) != 0;
+        if (hi & 0x80000000u) continue;
+        if (ps2::vu::is_jump_register(lo)) {
+            if (ps2::vu::links(lo)) return false;
+            a.kind = kReturn;
+            a.reg = static_cast<std::uint16_t>(1u << ((lo >> 11) & 15u));
+        } else if (ps2::vu::is_branch(lo)) {
+            a.kind = ps2::vu::is_unconditional(lo) ? kAlways : kBranch;
+            a.target = ps2::vu::branch_target(lo, pc, m);
+            pairs[a.target >> 3].direct = true;
+        }
+        if (ps2::vu::links(lo)) {
+            a.link = static_cast<std::uint16_t>(1u << ((lo >> 16) & 15u));
+            returns.push_back((pc + 16u) & m);
+            pairs[returns.back() >> 3].direct = true;
+        } else if (const int written = vi_written(lower(lo, pc, m, true).code); written > 0) {
+            other |= 1u << written;
+        }
+    }
+    std::sort(returns.begin(), returns.end());
+    returns.erase(std::unique(returns.begin(), returns.end()), returns.end());
+    pairs[entry >> 3].linked = 0;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::uint32_t pc : own) {
+            const Pair &a = pairs[pc >> 3], &before = pairs[((pc - 8u) & m) >> 3];
+            const auto have = static_cast<std::uint16_t>(a.linked | a.link);
+            const auto go = [&](std::uint32_t to) {
+                Pair &b = pairs[to >> 3];
+                if ((b.linked & have) == b.linked) return;
+                b.linked &= have;
+                changed = true;
+            };
+            // the ways on from a pair, as in stall_plan: a delay slot goes to the target of the branch before it, and to its neighbour
+            // only when that branch may not be taken or the program can come to the slot itself directly
+            if (before.in && (before.kind == kBranch || before.kind == kAlways)) go(before.target);
+            if (before.in && before.kind == kReturn)
+                for (std::uint32_t t : returns) go(t);
+            if (a.direct || !before.in || !(before.end || before.kind == kAlways || before.kind == kReturn)) go((pc + 8u) & m);
+        }
+    }
+    for (std::uint32_t pc : own) {
+        const Pair &a = pairs[pc >> 3];
+        if (a.kind == kReturn && ((a.reg & other) || !(a.reg & a.linked))) return false;
+    }
+    c.code = p.code;
+    c.pcs = own;
+    c.targets = c.returns = std::move(returns);
+    return true;
+}
+
+// The same for a VU1 program (Metal Gear Solid 3's jungle: 800 to 860 pairs, eight to ten calls), which is compiled so only when the ordinary way,
+// where every JR leaves the function, refuses it (generate). Two things differ from vu0_returns. The register may be written by something else in
+// between (one of those programs clears vi15 in the delay slot of a JR), so what each register holds is followed pair by pair: the addresses of
+// which BALs, or something else. And each JR gets the addresses that can really arrive at it, not all of the program: a subroutine with one
+// caller goes back to that one, and the waits of the others do not come along (stall_plan keeps at most 24 sets of waits apart at one pair).
+// The pipeline, a packet on its way and the divide units stay in the function across the call and the return, as in the interpreter, which
+// runs such a program in one go.
+// false: a JR may hold something that is not a return address, or a JALR calls through a register.
+bool vu1_returns(const Program &p, const std::vector<std::uint32_t> &own, Calls &c) {
+    constexpr std::uint32_t m = 16383u;
+    struct Held {
+        std::uint64_t back = 0;  // the BALs whose return address the register may hold, by their place in `returns`
+        bool other = false;      // it may hold something else
+    };
+    struct Pair {
+        bool in = false, direct = false, seen = false;
+        std::array<Held, 16> held{};
+    };
+    std::vector<Pair> pairs(2048);
+    std::vector<std::uint32_t> returns;
+    const std::uint32_t entry = p.entry & m;
+    const auto lower_of = [&](std::uint32_t pc) { return (word(p.code, pc + 4) & 0x80000000u) ? 0x8000033Cu : word(p.code, pc); };
+    for (std::uint32_t pc : own) pairs[pc >> 3].in = true;
+    pairs[entry >> 3].direct = true;
+    bool jumps = false;
+    for (std::uint32_t pc : own) {
+        const std::uint32_t lo = lower_of(pc);
+        if (ps2::vu::is_jump_register(lo)) {
+            if (ps2::vu::links(lo)) return false;
+            jumps = true;
+        } else if (ps2::vu::is_branch(lo)) {
+            pairs[ps2::vu::branch_target(lo, pc, m) >> 3].direct = true;
+        }
+        if (ps2::vu::links(lo)) {
+            returns.push_back((pc + 16u) & m);
+            pairs[returns.back() >> 3].direct = true;
+        }
+    }
+    if (!jumps || returns.size() > 64) return false;
+    for (Held &h : pairs[entry >> 3].held) h.other = true;
+    pairs[entry >> 3].seen = true;
+    for (bool changed = true; changed;) {
+        changed = false;
+        std::size_t link = 0;  // the place in `returns` of the next BAL
+        for (std::uint32_t pc : own) {
+            const std::uint32_t lo = lower_of(pc), prev = (pc - 8u) & m, before = pairs[prev >> 3].in ? lower_of(prev) : 0x8000033Cu;
+            const std::size_t bal = ps2::vu::links(lo) ? link++ : returns.size();
+            const Pair &a = pairs[pc >> 3];
+            if (!a.seen) continue;
+            std::array<Held, 16> held = a.held;
+            if (bal < returns.size()) held[(lo >> 16) & 15u] = {1ull << bal, false};
+            else if (const int written = vi_written(lower(lo, pc, m, false, true).code); written > 0) held[static_cast<unsigned>(written) & 15u] = {0, true};
+            const auto go = [&](std::uint32_t to) {
+                Pair &b = pairs[to >> 3];
+                if (!b.in) return;
+                changed = changed || !b.seen;
+                b.seen = true;
+                for (unsigned r = 0; r < 16; ++r) {
+                    const Held was = b.held[r];
+                    b.held[r] = {was.back | held[r].back, was.other || held[r].other};
+                    changed = changed || b.held[r].back != was.back || b.held[r].other != was.other;
+                }
+            };
+            // the ways on from a pair, as in stall_plan
+            const bool end = pairs[prev >> 3].in && (word(p.code, prev + 4) & 0x40000000u);
+            const bool returned = ps2::vu::is_jump_register(before);
+            if (returned && !end)
+                for (std::uint64_t from = pairs[prev >> 3].held[(before >> 11) & 15u].back; from; from &= from - 1u) go(returns[static_cast<unsigned>(__builtin_ctzll(from))]);
+            else if (ps2::vu::is_branch(before) && !returned)
+                go(ps2::vu::branch_target(before, prev, m));
+            if (a.direct || !(end || returned || (ps2::vu::is_branch(before) && ps2::vu::is_unconditional(before)))) go((pc + 8u) & m);
+        }
+    }
+    std::set<std::uint32_t> used;
+    for (std::uint32_t pc : own) {
+        const std::uint32_t lo = lower_of(pc);
+        if (!ps2::vu::is_jump_register(lo)) continue;
+        const Held &h = pairs[pc >> 3].held[(lo >> 11) & 15u];
+        if (h.other) return false;
+        std::vector<std::uint32_t> &to = c.back[pc];
+        for (std::uint64_t from = h.back; from; from &= from - 1u) to.push_back(returns[static_cast<unsigned>(__builtin_ctzll(from))]);
+        used.insert(to.begin(), to.end());
+    }
+    c.targets.assign(used.begin(), used.end());
+    c.returns = c.targets;
+    return true;
+}
 
 // false: the program cannot be compiled this way (it is left to the interpreter, as before).
 bool vu0_calls(const Program &p, const std::vector<std::uint32_t> &own, const std::vector<Program> *peers, Calls &c) {
@@ -728,7 +895,8 @@ bool vu0_calls(const Program &p, const std::vector<std::uint32_t> &own, const st
     return true;
 }
 
-std::string generate(const Program &p0, std::string &name, const std::vector<Program> *peers = nullptr) {
+// `inside`: a VU1 program with the calls and returns in its own code kept in the function (vu1_returns)
+std::string generate_as(const Program &p0, std::string &name, const std::vector<Program> *peers, bool inside) {
     name.clear();
     const std::uint32_t kMask = p0.unit == 0 ? 4095u : 16383u;
     std::vector<std::uint32_t> pcs = ps2::vu::reachable(p0.code.data(), kMask, p0.entry);
@@ -740,13 +908,15 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         for (std::uint32_t pc : pcs)
             if (!(word(p0.code, pc + 4) & 0x80000000u) && ps2::vu::is_jump_register(word(p0.code, pc))) jumps = true;
         if (jumps) {
-            if (!vu0_calls(p0, pcs, peers, calls)) return {};
+            if (!vu0_returns(p0, pcs, calls) && !vu0_calls(p0, pcs, peers, calls)) return {};
             dyn = true;
             merged = Program{p0.key, p0.entry, calls.code, 0};
             pcs = calls.pcs;
         }
     }
+    if (inside && !vu1_returns(p0, pcs, calls)) return {};
     const Program &p = dyn ? merged : p0;
+    const bool can_bail = !calls.subs.empty();  // a call can go somewhere the function does not know: the state from the start is kept
     std::set<std::uint32_t> in(pcs.begin(), pcs.end());
     std::map<std::uint32_t, Lower> lowers;
     // A VU0 program's MAC and status are read by the EE after it: every way out counts as a reader in live_in below, so the last flag
@@ -755,6 +925,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     // VU0 poll loops (2-insn or 4-insn): map back-edge delay slot PC -> (loop_pc, vi_wait_mask).
     // Compiled VU0 programs yield back to the EE at these loops and resume via switch(r.tpc) on CTC2.
     std::map<std::uint32_t, std::pair<std::uint32_t, unsigned>> poll_back;
+    std::set<std::uint32_t> poll_exit;  // the delay slot of the branch that leaves a 4-insn loop
     for (std::uint32_t pc : pcs) {
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
         if (p.unit == 0) {
@@ -763,6 +934,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
                 const bool self_poll = (lo & 0x7ffu) == 0x7ffu;
                 const std::uint32_t ds = (pc + (self_poll ? 8u : 24u)) & kMask;
                 poll_back[ds] = {pc, pmask};
+                if (!self_poll) poll_exit.insert((pc + 8u) & kMask);
             }
         }
         Lower l;
@@ -792,6 +964,8 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     const auto hops_interp = [&](std::uint32_t pc) { return e_handoff.count(pc) != 0; };
     // Reject programs whose entry hops to the interpreter (prevents self-chaining deadlock in vu_micro.cpp).
     if (hops_interp(p.entry & kMask)) return {};
+    // The handover to the interpreter is planned backward from the pair it happens at (propagate_handoff), and not across a return.
+    if (inside && !e_handoff.empty()) return {};
     std::map<std::uint32_t, bool> live_in;
     const auto successors = [&](std::uint32_t pc) {
         if (hops_interp(pc)) return std::vector<std::int64_t>{-1};
@@ -801,9 +975,12 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
             const Lower &pl = lowers[prev];
             const std::uint32_t phi = word(p.code, prev + 4);
             if (pl.branch) s.push_back(pl.target);
-            if (pl.jump || (phi & 0x40000000u)) s.push_back(-1);
+            if ((pl.jump && !inside) || (phi & 0x40000000u)) s.push_back(-1);
+            if (poll_back.count(pc)) s.push_back(-1);  // the wait of a poll loop is a way out too: the EE may read the flags there
             if (pl.jump && dyn)
                 for (std::uint32_t t : calls.targets) s.push_back(t);
+            if (pl.jump && inside && !(phi & 0x40000000u))
+                for (std::uint32_t t : calls.back.at(prev)) s.push_back(t);
         }
         return s;
     };
@@ -814,7 +991,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     // Rather than falling back to the interpreter for the whole caller, keep FlagPipe eager and pass the live
     // FlagPipe across the hop via vu::interpret_pipe so the first few target cycles see exact pipeline latency.
     bool pipe_hop = false, old_vi = false;
-    if (p.unit == 1) {
+    if (p.unit == 1 && !inside) {
         std::map<std::uint32_t, std::vector<std::uint32_t>> preds;
         for (std::uint32_t pc : pcs) {
             for (std::int64_t s : successors(pc))
@@ -894,9 +1071,18 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
             }
         }
     }
-    const ps2::vu::StallPlan plan = ps2::vu::stall_plan(p.code.data(), kMask, pcs, p.entry, dyn ? &calls.targets : nullptr, e_handoff);
+    const ps2::vu::StallPlan plan = ps2::vu::stall_plan(p.code.data(), kMask, pcs, p.entry, dyn || inside ? &calls.targets : nullptr, e_handoff, inside ? &calls.back : nullptr);
     if (!plan.ok) return {};
     for (std::uint32_t pc : pcs) live_in[pc] = false;
+    // Is there a flag read within `depth` pairs, on any way? From the delay slot of a taken branch the way goes on at its target.
+    const auto read_soon = [&](const auto &self, std::uint32_t pc, int depth) -> bool {
+        for (std::int64_t s : successors(pc)) {
+            if (s < 0 || !in.count(static_cast<std::uint32_t>(s))) continue;
+            const std::uint32_t next = static_cast<std::uint32_t>(s);
+            if (lowers[next].reads_flags || (depth > 1 && self(self, next, depth - 1))) return true;
+        }
+        return false;
+    };
     for (bool changed = true; changed;) {
         changed = false;
         for (auto it = pcs.rbegin(); it != pcs.rend(); ++it) {
@@ -909,7 +1095,8 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
                 const std::uint32_t q = (pc + 8u * k) & kMask;
                 if (in.count(q) && (lowers[q].reads_flags || lowers[q].branch || lowers[q].jump)) reader_near = true;
             }
-            const bool kills = !hops_interp(pc) && upper_sets_flags(hi) && !reader_near;
+            // A site within the four cycles before a read does not hide the sites before it: the read still sees one of those.
+            const bool kills = !hops_interp(pc) && upper_sets_flags(hi) && !reader_near && !read_soon(read_soon, pc, 3);
             const bool v = hops_interp(pc) || lowers[pc].reads_flags || (!kills && out);
             if (v != live_in[pc]) {
                 live_in[pc] = v;
@@ -924,7 +1111,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
         def[pc] = (hi & 0x80000000u) || ps2::vu::branch_delay_exempt(lo) ? -1 : vi_written(lowers[pc].code);
         if (lowers[pc].branch) targets.insert(lowers[pc].target & kMask);
-        if (dyn) targets.insert(calls.targets.begin(), calls.targets.end());
+        if (dyn || inside) targets.insert(calls.targets.begin(), calls.targets.end());
         for (std::int64_t s : successors(pc))
             if (s >= 0 && in.count(static_cast<std::uint32_t>(s))) preds[static_cast<std::uint32_t>(s)].push_back(pc);
     }
@@ -1101,14 +1288,18 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     // the run. It is read as the flag itself (vu::g_stop, the one vu::stopped() reads): a call there, after which the loop goes on,
     // would make the compiler keep every vector register the loop holds safe across it. Both go to one way out per program
     // (give_up), which writes the registers back like every other way out.
+    // A VU0 program looks at the same places. Its calls and returns (`dyn`) go anywhere, so each of them counts as a round; a poll loop does
+    // not: it waits for the EE at its second round. But the EE stands still while a VU0 program runs, and 1000000 rounds of a long loop took up to
+    // a minute. So its limit is the time the program has taken on the console (fl.t, which it counts anyway): 4000000 cycles, 14 ms, most of
+    // a frame. A program that ends in the interpreter ends here, too, unless it waits more than three cycles at every pair all along.
     const auto back = [&](std::uint32_t pc) {
         const std::uint32_t prev = (pc - 8u) & kMask;
-        return p.unit == 1 && !hops_interp(pc) && in.count(prev) && !(word(p.code, prev + 4) & 0x80000000u) && lowers[prev].branch &&
-               in.count(lowers[prev].target & kMask) && (lowers[prev].target & kMask) <= pc;
+        return !hops_interp(pc) && in.count(prev) && !(word(p.code, prev + 4) & 0x80000000u) && lowers[prev].branch &&
+               in.count(lowers[prev].target & kMask) && (lowers[prev].target & kMask) <= pc && !poll_back.count(pc);
     };
     const bool wrap_cycle = [&]() {
         const std::uint32_t last = kMask - 7u;
-        if (p.unit != 1 || !in.count(last) || hops_interp(last) || !in.count(0u)) return false;
+        if (!in.count(last) || hops_interp(last) || !in.count(0u)) return false;
         const auto falls_through = [&](std::uint32_t u, bool from_prev) {
             if (!from_prev) return true;
             const std::uint32_t pr = (u - 8u) & kMask;
@@ -1155,10 +1346,10 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     const auto wrap_back = [&](std::uint32_t pc) {
         return wrap_cycle && ((pc + 8u) & kMask) < pc;
     };
-    bool any_back = false;
+    bool any_back = dyn || inside;
     for (std::uint32_t pc : pcs) any_back = any_back || back(pc) || wrap_back(pc);
-    if (p.unit == 0 || any_back) o += "    std::uint32_t steps = 0;\n";
-    if (dyn) o += "    const Vu0Regs saved = r;\n    std::uint8_t saved_mem[4096];\n    std::memcpy(saved_mem, mem, sizeof saved_mem);\n";
+    if (any_back) o += "    std::uint32_t steps = 0;\n";
+    if (can_bail) o += "    const Vu0Regs saved = r;\n    std::uint8_t saved_mem[4096];\n    std::memcpy(saved_mem, mem, sizeof saved_mem);\n";
     if (!delay.empty()) o += "    std::uint16_t bk = 0, next_bk = 0;\n    unsigned bi = 0;\n    (void)bk;\n    (void)next_bk;\n    (void)bi;\n";
     // An instruction whose stall depends on the path that led to it reads the pipeline state index `st` the edges set.
     const auto list = [](const auto &v) {
@@ -1389,11 +1580,6 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
             if (l.kick) body += send(!daz_out[pc]) + lcode;
             if (!(hi & 0x80000000u) && l.supported) body += l.after_upper;
         }
-        std::string stop;
-        if (p.unit == 0) {
-            stop = std::format("if (steps >= 1000000u) {{ std::fprintf(stderr, \"[vu0] program at 0x{:04X} did not end\\n\"); return; }} ", p.entry);
-            stop += "if (!(steps & 255u) && vu::stopped()) return; ++steps; ";
-        }
         const auto edge = [&](std::uint32_t to) -> std::string {
             const auto *e = plan.edge(pc, to);
             if (!e) return {};
@@ -1414,11 +1600,11 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
             else if (kind == ps2::vu::kQDynamic) qread = "fl.sync_q(r); ";
         }
         const auto back_check = [&]() -> std::string {
-            return "if (!(++steps & 255u) && (steps >= 1000000u || vu::g_stop->load(std::memory_order_relaxed))) goto give_up; ";
+            return std::format("if (!(++steps & 255u) && ({} || vu::g_stop->load(std::memory_order_relaxed))) goto give_up; ", p.unit == 0 ? "fl.t >= 4000000u" : "steps >= 1000000u");
         };
         const std::uint32_t next_pc = (pc + 8u) & kMask;
         if (split_slot.count(pc)) {
-            o += std::format("{}: {{ {}{}{}{}", label(pc), stop, pro, qread, body);
+            o += std::format("{}: {{ {}{}{}", label(pc), pro, qread, body);
             if (hop_here) {
                 o += "}\n";
             } else {
@@ -1436,7 +1622,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
                 else o += std::format("}}{}{}goto {};\n", wrap_back(pc) ? back_check() : std::string(), edge(next_pc), next_lbl);
             }
         }
-        o += std::format("{}: {{ {}{}{}", split_slot.count(pc) ? std::format("LF_{:04X}", pc) : label(pc), stop, pro, qread);
+        o += std::format("{}: {{ {}{}", split_slot.count(pc) ? std::format("LF_{:04X}", pc) : label(pc), pro, qread);
         o += body;
         if (hop_here) {
             o += "}\n";
@@ -1464,21 +1650,32 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
                 if (const auto pit = poll_back.find(pc); pit != poll_back.end()) {
                     const std::uint32_t loop_pc = pit->second.first;
                     const unsigned pmask = pit->second.second;
-                    // Yield after seeing the poll back-edge taken twice so any delayed VI write entering the loop settles first.
+                    // Yield after seeing the poll back-edge taken twice so any delayed VI write entering the loop settles first. Twice in a
+                    // row: a loop that was left forgets it (last_poll), so when it is entered again later it goes round twice again.
                     o += std::format("    if (pend) {{ pend = false; if (last_poll == {}u) {{ {}r.tpc = {}u; vu::vu0_yield({}u); return; }} last_poll = {}u; {}goto {}; }}\n",
                                      loop_pc, leave(false), loop_pc, pmask, loop_pc, edge(pl.target & kMask), label(pl.target));
+                    if (loop_pc == prev) o += "    last_poll = ~0u;\n";
                 } else {
-                    const std::string count = back(pc) ? back_check() : std::string();
+                    const std::string count = (poll_exit.count(pc) ? "last_poll = ~0u; " : "") + (back(pc) ? back_check() : std::string());
                     o += std::format("    if (pend) {{ pend = false; {}{}goto {}; }}\n", count, edge(pl.target & kMask), label(pl.target));
                 }
             }
             if (pl.jump && dyn) {
-                // a call or a return (vu0_calls above): the targets this function knows, else the whole program in the interpreter
-                o += "    if (pendj) {\n        pendj = false;\n        switch (jpc) {\n";
+                // a call or a return (vu0_calls above): the targets this function knows, else the whole program in the interpreter; in a
+                // program that calls only itself (vu0_returns) there is no other target
+                o += std::format("    if (pendj) {{\n        pendj = false;\n        {}\n        switch (jpc) {{\n", back_check());
                 for (std::uint32_t t : calls.returns) o += std::format("        case {}u: {}goto {};\n", t, edge(t), label(t));
                 for (const auto &[t, key] : calls.subs)
                     o += std::format("        case {}u: if (vu::vu0_key({}u) == 0x{:016X}ull) {{ {}goto {}; }} break;\n", t, t, key, edge(t), label(t));
-                o += "        default: break;\n        }\n        goto bail;\n    }\n";
+                o += std::format("        default: break;\n        }}\n        goto {};\n    }}\n", can_bail ? "bail" : "give_up");
+            } else if (pl.jump && inside) {
+                // a return: vu1_returns named every address the register can hold here, so there is no other target
+                const std::vector<std::uint32_t> &to = calls.back.at(prev);
+                o += std::format("    if (pendj) {{\n        pendj = false;\n        {}\n", back_check());
+                if (to.size() > 1) o += std::format("        switch ((jpc - sh) & {}u) {{\n", kMask);
+                for (std::size_t i = 0; i < to.size(); ++i)
+                    o += to.size() == 1 ? std::format("        {}goto {};\n    }}\n", edge(to[i]), label(to[i])) : std::format("        case {}u: {}goto {};\n", to[i], edge(to[i]), label(to[i]));
+                if (to.size() != 1) o += std::format("        {}goto give_up;\n    }}\n", to.empty() ? "" : "default: break;\n        }\n        ");
             } else if (pl.jump) {
                 if (pipe_hop) {
                     std::string stall_out;
@@ -1514,16 +1711,16 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         else if (next < pc) o += std::format("    {}{}goto {};\n", wrap_count, edge(next), label(next));
         else if (const std::string e = edge(next); !e.empty()) o += "    " + e + "\n";
     }
-    if (dyn) o += std::format("bail:\n    r = saved;\n    std::memcpy(mem, saved_mem, sizeof saved_mem);\n    vu::vu0_restart({}u);\n    return;\n", p.entry & kMask);
+    if (can_bail) o += std::format("bail:\n    r = saved;\n    std::memcpy(mem, saved_mem, sizeof saved_mem);\n    vu::vu0_restart({}u);\n    return;\n", p.entry & kMask);
     if (any_back) {
         o += "give_up:\n";
         if (moved) o += "    vu::abort_kick(packet);\n";
-        o += std::format("    vu::give_up(1, {}, steps);\n    return;\n", addr(p.entry & kMask));
+        o += std::format("    vu::give_up({}, {}, {});\n    return;\n", p.unit, addr(p.entry & kMask), p.unit == 0 ? "fl.t" : "steps");
     }
     o += "dispatch:\n    vu::interpret(1, jpc);\n    return;\n}\n\n";
-    // A FlagPipeV program with a flag site: its body becomes a template on kSticky (see above), the copy with kSticky true is called
-    // through a cold function of its own (_c), so the copy that runs stays as small as the body was without the sticky work.
-    const bool sticky_split = late_flags && o.find(", kSticky>(") != std::string::npos;
+    // A FlagPipeV or VU0 program with a flag site: its body becomes a template on kSticky (see above), the copy with kSticky true is
+    // called through a cold function of its own (_c), so the copy that runs stays as small as the body was without the sticky work.
+    const bool sticky_split = (late_flags && o.find(", kSticky>(") != std::string::npos) || o.find("kSticky &&") != std::string::npos;
     if (late_flags) {
         // every way out: the end of the program, a hop to the interpreter (an unknown jump, an unsupported instruction, code
         // outside the program) leaves the MAC and status in the registers
@@ -1546,9 +1743,14 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         replace_all(o, "store_at(", "qword(mem, ");
         replace_all(o, "qword(mem,", "qword<255u>(mem,");
         replace_all(o, "vu::interpret(1,", "vu::interpret(0,");
+        o = local_vi(o);
+        if (sticky_split) {
+            o.replace(0, head.size(), std::format("template <bool kSticky>\nstatic void {}_s(Vu0Regs &r, std::uint8_t *mem) {{\n", name));
+            o += std::format("static __attribute__((noinline, cold)) void {0}_c(Vu0Regs &r, std::uint8_t *mem) {{ {0}_s<true>(r, mem); }}\n\n", name);
+            o += std::format("void {0}(Vu0Regs &r, std::uint8_t *mem) {{\n    if ((r.status & 0xC0u) == 0xC0u) {0}_s<false>(r, mem);\n    else {0}_c(r, mem);\n}}\n\n", name);
+        }
+        return o;
     }
-    // Keep VI state in the register file for VU0 early-stop/budget exits.
-    if (p.unit == 0) return o;
     if (!lazy) {
         // no float arithmetic (see `lazy` above): every operand and every result goes through the whole vfix
         for (const auto &[from, to] : std::initializer_list<std::pair<const char *, const char *>>{
@@ -1585,6 +1787,14 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     return o;
 }
 
+// The C++ of a program, or an empty `name` when it is left to the interpreter. A VU1 program is tried in the ordinary way first, so whatever
+// was compiled before the second way (vu1_returns) came along keeps its code byte for byte.
+std::string generate(const Program &p, std::string &name, const std::vector<Program> *peers = nullptr) {
+    std::string body = generate_as(p, name, peers, false);
+    if (name.empty() && p.unit == 1) body = generate_as(p, name, peers, true);
+    return body;
+}
+
 }
 
 namespace ps2::vurecomp {
@@ -1607,7 +1817,14 @@ namespace ps2::vurecomp {
 // 32: VU1 programs read their float constants (pairs with the I bit) from the code memory; their key does not hold them (#310).
 // 33: the EFU uses integer arithmetic and can run under the body's rounding mode.
 // 34: the processor rounds toward zero and flushes tiny results, so no result is cleaned any more; Q stays in a vector register.
-const char *const kGeneratorVersion = "vurecomp 34";
+// 35: VU0 programs without a loop keep the integer registers in local variables and count no steps, the sticky flags of VU0 programs are a
+//     template as in VU1 ones (PR #324). The flags are right where a VU0 program waits for the EE, a poll loop that was left starts
+//     anew when it is entered again, and a flag read just after a taken branch sees the sites from before the branch (both units).
+// 36: VU0 programs with a loop look at their limit once in 256 rounds, as VU1 programs do, and keep the integer registers in local variables too
+//     (PR #328). The limit is 4000000 cycles.
+// 37: VU0 programs that call subroutines in their own code (BAL, JR back) are compiled, the divide unit included.
+// 38: a VU1 program the generator refused is tried again with the calls (BAL) and returns (JR) in its own code kept in one function.
+const char *const kGeneratorVersion = "vurecomp 38";
 
 // The key a program is built and found under, worked out from its code: VU0 keeps program_key (the address counts), VU1 has program_key_moved
 // (the same code at any address is one program). A recording of the old kind (VU1, its name holds a key that counted the address) is a

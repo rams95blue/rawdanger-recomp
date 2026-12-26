@@ -7,7 +7,9 @@
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
 #include "hw.hpp"
+#ifdef PS2_GPU
 #include "gs/gpu/hwdraw.hpp"
+#endif
 #include "interp.hpp"
 #include "iop/iop.hpp"
 #include "iop/sif.hpp"
@@ -45,6 +47,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <cstdlib>
 #include <filesystem>
@@ -55,7 +58,6 @@
 #include <array>
 #include <condition_variable>
 #include <ctime>
-#include <deque>
 #include <initializer_list>
 #include <map>
 #include <mutex>
@@ -135,6 +137,10 @@ std::vector<Event> g_events;
 std::atomic<bool> g_halted{false};  // set by the window thread when it is closed, read by the emulation thread (and the vector unit loops)
 std::string g_halt_reason;
 std::uint64_t g_frames = 0;
+bool g_rollback_replay = false;
+bool g_rollback_yield = false;
+bool g_rollback_changed = false;
+bool g_rollback_lockstep = false;
 // v0.10.42: who speaks now (the lip movement, talk below): the speaking character's number from the line's record (0xFF: the
 // player's), whether the line is voiced, and the frame it came up and was last typed
 std::atomic<int> g_talk_who{-1};
@@ -177,12 +183,14 @@ void run_due_events() {
         if (it == g_events.end() || it->at > t) return;
         auto action = std::move(it->action);
         g_events.erase(it);
+        ++hw::g_span_seq;  // the action may write to main memory
         action();
-        if (g_prediction_done) return;
+        if (g_prediction_done || g_rollback_yield) return;
     }
 }
 
 void refill(Cpu &c) {
+    if (hw::g_store_probe.on) [[unlikely]] hw::store_probe(false);
     const std::uint64_t t = now(), next = next_event_time();
     std::int64_t slice = kMaxSlice;
     if (next != UINT64_MAX) slice = std::clamp<std::int64_t>(static_cast<std::int64_t>(next - std::min(next, t)), 1, kMaxSlice);
@@ -467,6 +475,33 @@ void latch_pads() {
     }
 }
 
+NetplayPad host_pad_sample() {
+    std::lock_guard<std::mutex> hold(g_pad_lock);
+    pad_init();
+    const PadSample &source = g_pad_in[0];
+    NetplayPad result;
+    result.buttons = source.buttons;
+    std::memcpy(result.axes, source.axes, sizeof result.axes);
+    result.l2 = source.l2;
+    result.r2 = source.r2;
+    result.connected = source.connected;
+    return result;
+}
+
+void apply_netplay_pads(const NetplayPad &local, const NetplayPad &remote) {
+    const int local_slot = g_options.netplay_player == 2 ? 1 : 0;
+    const int remote_slot = 1 - local_slot;
+    const auto apply = [](int slot, const NetplayPad &pad) {
+        iop::sio2::set_buttons(slot, pad.buttons);
+        for (int axis = 0; axis < 4; ++axis) iop::sio2::set_axis(slot, axis, pad.axes[axis]);
+        iop::sio2::set_pressure(slot, 8, pad.l2);
+        iop::sio2::set_pressure(slot, 9, pad.r2);
+        iop::sio2::set_connected(slot, pad.connected);
+    };
+    apply(local_slot, local);
+    apply(remote_slot, remote);
+}
+
 // PS2_TIME=<from>[,<count>] (count 500 if not given): the wall time per frame of frames <from> to <from>+<count>, as one [time] line.
 // The frame numbers are those of --press and PS2_TRACE_DRAWS, which go on after --load-state; a <from> below the run's first frame
 // counts from that frame instead, so PS2_TIME=1 means "from the start of this run" with a state as without (issue #122).
@@ -693,6 +728,7 @@ void start_vblank_interrupts() {
 
 void vblank() {
     ++g_frames;
+    if (g_options.netplay_frame) g_rollback_yield = true;
     if (snapshot::speculating()) {
         // Continue with the pads latched on the real frame. Never consume a
         // future replay input, poll the window, flush a card or tick a recorder.
@@ -709,6 +745,28 @@ void vblank() {
         return;
     }
     crash::test_poll(crash::Thread::Game);
+    if (g_options.netplay_frame) {
+        NetplayPad local = g_rollback_replay ? NetplayPad{} : host_pad_sample(), remote;
+        std::uint64_t rollback_from = UINT64_MAX;
+        if (!g_options.netplay_frame(g_frames, g_rollback_replay, local, remote, rollback_from)) {
+            halt("Netplay disconnected or its input history was exhausted.");
+            return;
+        }
+        if (!g_rollback_replay) {
+            g_rollback_changed |= rollback_from < g_frames;
+            if (g_rollback_lockstep) {
+                // We cannot undo this turn. Wait here, then latch the actual
+                // sample without polling the local controller a second time.
+                bool changed = false;
+                if (!g_options.netplay_confirm(g_frames, g_frames, changed) ||
+                    !g_options.netplay_frame(g_frames, true, local, remote, rollback_from)) {
+                    halt("Netplay input confirmation failed.");
+                    return;
+                }
+            }
+        }
+        apply_netplay_pads(local, remote);
+    }
     // Offline EE cache preparation: capture only explicitly requested frames.
     // Disabled for normal runs; the filenames retain the frame and address so
     // a headless preparer can associate each image with the scripted input.
@@ -796,18 +854,20 @@ void vblank() {
     }
     report_load();
     time_frames();
-    if (g_options.before_latch) g_options.before_latch();
-    apply_presses();
-    latch_pads();
-    quick::frame_check();
+    if (!g_options.netplay_frame) {
+        if (g_options.before_latch) g_options.before_latch();
+        apply_presses();
+        latch_pads();
+        quick::frame_check();
+    }
     apply_patches(false);
     track_words();
     ee::live::frame_tick();   // code windows that settled are translated in the background, finished libraries come in here (docs/gvz.md)
     path1_vblank_fence();
-    if (g_options.run_ahead && !g_halted) predict();
-    if (g_options.on_vblank) g_options.on_vblank();
+    if (g_options.run_ahead && !g_halted && !g_options.netplay_frame) predict();
+    if (g_options.on_vblank && !g_rollback_replay) g_options.on_vblank();
     path1_vblank_hand_on();
-    iop::sio2::flush_cards();
+    if (!g_options.netplay_frame) iop::sio2::flush_cards();
     // rawdanger-recomp (v0.10.29, docs/DEBUG.md): PS2_SCALE_AT="FRAME:SCALE,FRAME:SCALE" changes the inner resolution at those
     // frames, as the menu does, so a live switch can be tested without a window
     {
@@ -859,12 +919,14 @@ void vblank() {
     }
 #endif
     if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
-    if (!g_options.frames_dir.empty() && frame_capture_requested(g_frames)) dump_frame();
+    if (!g_rollback_replay && !g_options.frames_dir.empty() && frame_capture_requested(g_frames)) dump_frame();
     g_preview.ready = false;
     start_vblank_interrupts();
-    if (g_options.max_frames && g_frames >= g_options.max_frames) halt("frame limit reached");
-    if (g_options.save_state_frame && g_frames == g_options.save_state_frame) g_state_request = g_file_state_request = true;
-    if (quick::vblank_tick()) g_state_request = true;  // F5, F8 or F9 was pressed: served at the same safe point
+    if (!g_options.netplay_frame && g_options.max_frames && g_frames >= g_options.max_frames) halt("frame limit reached");
+    if (!g_options.netplay_frame) {
+        if (g_options.save_state_frame && g_frames == g_options.save_state_frame) g_state_request = g_file_state_request = true;
+        if (quick::vblank_tick()) g_state_request = true;  // F5, F8 or F9 was pressed: served at the same safe point
+    }
     schedule(hw::kEventVblank, now() + frame_cycles(g_frames), vblank);
 }
 
@@ -876,8 +938,20 @@ void idle(Cpu &c) {
         halt("deadlock: every thread waits and no event is pending");
         return;
     }
-    next = std::min(next, now() + kEeClock / 2000);
-    g_base = std::max(now(), next);
+    const std::uint64_t start = now();
+    next = std::min(next, start + kEeClock / 2000);
+    std::uint64_t target = std::max(start, next);
+    // Stop advancing the IOP as soon as it raises a new EE interrupt (e.g. SIF0 RPC_END)
+    // so an idle EE wakes immediately instead of letting the IOP run for the rest of the
+    // 500 us idle quantum and queue follow-up commands behind RPC_END (issue #332).
+    if (target > g_iop_synced) {
+        const fp::HostFloats host;
+        const cost::Timer whole(cost::kSync);
+        const std::uint64_t ran = iop::run_until_ee_interrupt(target - g_iop_synced);
+        g_iop_synced += ran;
+        target = std::max(start, g_iop_synced);
+    }
+    g_base = target;
     g_given = 0;
     c.budget = 0;
     run_due_events();
@@ -933,6 +1007,8 @@ void schedule(int event, std::uint64_t at, std::function<void()> action) {
     g_events.push_back({event, at, std::move(action)});
 }
 
+bool event_due() { return next_event_time() <= now(); }
+
 std::uint64_t scheduled_at(int event) {
     for (const Event &e : g_events)
         if (e.id == event) return e.at;
@@ -940,12 +1016,14 @@ std::uint64_t scheduled_at(int event) {
 }
 
 bool preempt(Cpu &c) {
+    const fp::HostFloats host;  // (ps2/fpu.hpp)
     const bool outer = g_preempting;
     g_preempting = true;
     run_due_events();
     g_preempting = outer;
     refill(c);
-    return halted() || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind();
+    return halted() || g_rollback_yield || g_state_request ||
+           g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind();
 }
 
 void halt(const std::string &reason) {
@@ -988,7 +1066,7 @@ bool tex_pack_on() { return g_tex_pack_on.load(std::memory_order_relaxed); }
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 13;
+constexpr std::uint32_t kStateVersion = 14;
 
 std::function<void()> event_action(int id, std::uint64_t at) {
     if (id == hw::kEventVblank) return vblank;
@@ -1020,7 +1098,9 @@ std::uint32_t post_fence() {
 
 void sync_vu_thread() {
     if (!gs::queue::vu_active()) return;
-    wait_vu_fence(post_fence());  // its own fence: the vblank's (below) may still be on the way
+    const std::uint32_t fence = post_fence();  // its own fence: the vblank's (below) may still be on the way
+    gs::queue::vu().show();                    // in the middle of a DMA chain the fence and what is before it are in a held batch (vif::Batch)
+    wait_vu_fence(fence);
 }
 
 // PATH1's SIGNAL, FINISH and LABEL at a vblank (gif.hpp): a fence closes what was sent before it, and what the fence of two vblanks ago
@@ -1065,6 +1145,7 @@ void machine_state(state::Stream &s) {
     // 11 preserves a VU0 program waiting for a VI write from the EE.
     // 12 adds the four host pads and the selected slot of the multitap (sio2.cpp); an older state has two pads and no slot.
     // 13 adds the HLE RPC calls that wait for their server's IOP thread (sif.cpp, g_hle_waiting); an older state has none.
+    // 14 saves controller pressure values, which rollback restores with the rest of SIO2 state.
     if (version != kStateVersion && !(s.loading() && (version >= 4 && version < kStateVersion))) throw std::runtime_error("state file from another version");
     s.set_version(version);
     s.tag("ee");
@@ -1115,6 +1196,24 @@ void machine_state(state::Stream &s) {
     sif::state(s);
     s.tag("end");
     if (s.loading() && !s.transient()) invalidate_window_instances();
+}
+
+bool capture_state(std::vector<std::uint8_t> &data) {
+    try {
+        state::Writer w;
+        machine_state(w);
+        std::vector<std::uint8_t> card;
+        bool has_card = iop::sio2::card_image(card, true);
+        std::uint64_t card_size = card.size();
+        w.pod(has_card);
+        w.pod(card_size);
+        if (!card.empty()) w.bytes(card.data(), card.size());
+        data = std::move(w.out);
+        return true;
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "[state] cannot capture: %s\n", e.what());
+        return false;
+    }
 }
 
 bool save_state(const std::string &path) {
@@ -1315,6 +1414,7 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
 }
 
 void sync_iop() {
+    const fp::HostFloats host;  // (ps2/fpu.hpp)
     const cost::Timer whole(cost::kSync);
     const std::uint64_t t = now();
     if (t > g_iop_synced) {
@@ -1333,9 +1433,13 @@ void sync_iop_for_read() {
     if (now() > g_iop_synced + kReadLag) sync_iop();
 }
 
-void request_iop_sync() {
-    if (g_cpu.budget > 64) set_budget(g_cpu, 64);
+// The slice in hand was cut to the event that was next when it began. An event the program itself causes in the middle of it is seen
+// at its end, up to kMaxSlice cycles late, unless the slice is cut again. A slice that ends sooner stays as it is.
+void cut_slice(std::int64_t cycles) {
+    if (g_cpu.budget > cycles * g_ee_speed / 100) set_budget(g_cpu, cycles);
 }
+
+void request_iop_sync() { cut_slice(64); }
 
 static void setup_ee_speed() {
     // rawdanger-recomp (v0.10.0): PS2_EE_OVERCLOCK=K (1 to 8), the launcher's for the Enhanced Edition at 60 steps a second
@@ -1707,19 +1811,72 @@ void core_sample(Who who) {
 
 // One scheduler turn. Both timelines run the same EE, interrupts and IOP.
 void step(Cpu &c) {
+    g_rollback_yield = false;
     c.pc &= ~kUnwind;
     run_due_events();
-    if (g_prediction_done) return;
+    if (g_prediction_done || g_rollback_yield) return;
     kernel::service(c);
     if (halted()) return;
     if (c.pc == kIdle) return idle(c);
     if (c.budget <= 0) refill(c);
+    const fp::GuestFloats guest;  // the float settings translated code runs with (ps2/fpu.hpp)
     for (;;) {
+        hw::g_store_probe.live = false;
         dispatch(c, 0, 0);
         if ((c.pc & kUnwind) || c.budget <= 0 || c.pc == kIdle || c.pc == kHandlerReturn ||
-            halted() || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind())
+            halted() || g_rollback_yield || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind())
             return;
     }
+}
+
+// A translated function can straddle vblank. Save only between calls to
+// step(), then replay the same scheduler turns, including the first latch.
+// One reversible window bounds memory independently of the input delay.
+bool run_window_checked() {
+    const auto first = g_frames + 1;
+    const auto rate = g_options.pal ? 50u : 60u;
+    auto last = g_frames + std::min<std::uint64_t>(rate - g_frames % rate,
+        std::clamp(g_options.netplay_rollback_frames, 2u, 8u));
+    if (g_options.max_frames) last = std::min(last, g_options.max_frames);
+    if (!g_options.netplay_confirm || last < first) return false;
+
+    g_rollback_changed = false;
+    g_rollback_lockstep = kernel::in_handler() || g_preempting || !snapshot::save(true);
+    if (g_rollback_lockstep) {
+        while (!g_halted && g_frames < first) step(g_cpu);
+        g_rollback_lockstep = false;
+    } else {
+        static std::vector<std::uint8_t> card;
+        bool dirty = false;
+        if (!iop::sio2::card_image(card, true, &dirty)) card.clear();
+        while (!g_halted && g_frames < last) step(g_cpu);
+        bool changed = false;
+        const bool confirmed = !g_halted && g_options.netplay_confirm(first, last, changed);
+        if (!confirmed || changed || g_rollback_changed) {
+            snapshot::restore();
+            if (!iop::sio2::restore_card_image(card, dirty) || !confirmed) return false;
+            g_rollback_replay = true;
+            iop::spu2::set_output_suppressed(true);
+            while (!g_halted && g_frames < last) step(g_cpu);
+            iop::spu2::set_output_suppressed(false);
+            g_rollback_replay = false;
+            if (g_options.on_rollback) g_options.on_rollback();
+        } else {
+            snapshot::commit();
+        }
+    }
+    if (g_halted) return false;
+#ifndef __EMSCRIPTEN__  // the web build has no netplay, and leaves these hashes out (quick_keys.inc)
+    if (g_frames % rate == 0 && g_options.netplay_check) {
+        auto digest = quick::mix(quick::frame_digest(), quick::hash_bytes(g_ram, kRamSize));
+        digest = quick::mix(digest, quick::hash_bytes(iop::ram_ptr(0), iop::kRamSize));
+        digest = quick::mix(digest, quick::hash_bytes(gs::memory(), gs::kMemorySize));
+        digest = quick::mix(digest, quick::hash_bytes(iop::spu2::ram(), 2u << 20));
+        if (!g_options.netplay_check(g_frames, digest)) return false;
+    }
+#endif
+    if (g_options.max_frames && g_frames >= g_options.max_frames) halt("frame limit reached");
+    return true;
 }
 
 void predict() {
@@ -1771,7 +1928,11 @@ int run() {
                 g_file_state_request = false;
                 save_state(g_options.save_state_path);
             }
-            quick::service();
+            if (!g_options.netplay_frame) quick::service();
+        }
+        if (g_options.netplay_frame) {
+            if (!run_window_checked() && !g_halted) halt("Netplay synchronization failed.");
+            continue;
         }
         step(c);
     }
@@ -1806,6 +1967,9 @@ int run() {
     dmac::stats();
     gif::stats();
     vif::stats();
+    if (const std::uint64_t skipped = kernel::yield_skipped_cycles())
+        std::fprintf(stderr, "[spin] %llu cycles of threads that wait by yielding skipped (%.1f %% of the time since this run started)\n",
+                     static_cast<unsigned long long>(skipped), 100.0 * static_cast<double>(skipped) / static_cast<double>(std::max<std::uint64_t>(1, now() - started_at)));
     if (const std::uint64_t skipped = hw::spin_skipped_cycles())
         std::fprintf(stderr, "[spin] %llu cycles of waiting loops skipped (%.1f %% of the time since this run started)\n", static_cast<unsigned long long>(skipped),
                      100.0 * static_cast<double>(skipped) / static_cast<double>(std::max<std::uint64_t>(now() - started_at, 1)));
@@ -1827,7 +1991,9 @@ bool present_frame() { return gs::present(); }
 void read_switches() {
     kernel::g_trace_irq = std::getenv("PS2_TRACE_INTC") != nullptr;  // PS2_TRACE_INTC=1: the interrupt trace
     read_dispatch_switches();                                          // PS2_INTERP_RANGE
+#ifdef PS2_GPU
     gs::gpu::hw::read_switches();                                      // PS2_GPU_HW_MEMLOG
+#endif
     iop::sio2::read_switches();                                        // PS2_MULTITAP
 }
 void init_graphics() { gs::init(); }
@@ -5742,6 +5908,17 @@ namespace {
 void head_follow_call(Cpu &c) {
     const std::uint32_t back = c.r[31].w[0];
     const std::uint32_t bone = c.r[4].w[0];
+    // v0.10.44 (a report: the first level loaded from the developers' map select while the opening played: "graphics turn all black
+    // and it crashed"): the game's bone loop handed its bone builder pointers that were floats (0x10000000, 0x43250000, 0xBB3F7F40:
+    // a model's chain read after its memory was used again), and the builder wrote its matrices there: into the DMA and VIF
+    // registers (0x10E52780...), so VIF1 lost its stream and the picture stopped. A bone outside main memory is not built: the
+    // registers stay whole and the game goes on (the stale character is left out until the game itself drops it).
+    if (bone != 0 && (bone < 0x100000u || bone >= 0x2000000u || (bone & 0xFu) != 0u)) {
+        static int told = 0;
+        if (told++ < 5) std::fprintf(stderr, "[body] the game asked for bone %08X (not in main memory): not built (frame %llu)\n", bone, static_cast<unsigned long long>(frame_count()));
+        c.r[2].sd[0] = 0;
+        return;
+    }
     // tests: PS2_BODY_COLD_TEST=1 puts every character's bones at one place before the first build after a state load, as a scene
     // that has just loaded has them (the v0.10.22 layers went off for good after one)
     if (static bool cold = std::getenv("PS2_BODY_COLD_TEST") != nullptr; cold && g_head.table) {
@@ -6127,7 +6304,10 @@ void set_drive_back(bool on) { g_drive_back = on; }   // v0.10.32 (latch_pads)
 void set_drive_steer(bool on) { g_drive_steer = on; }   // v0.10.33
 bool drive_steer_available() { const char *v = std::getenv("PS2_DRIVE_CAR"); return v && *v; }
 bool drive_back_available() { const char *v = std::getenv("PS2_DRIVE_BACK"); return v && *v; }
-std::uint16_t pad_rumble(int pad) { return iop::sio2::rumble(pad); }
+std::uint16_t pad_rumble(int pad) {
+    if (g_options.netplay_frame && g_options.netplay_player == 2 && pad == 0) return iop::sio2::rumble(1);
+    return iop::sio2::rumble(pad);
+}
 void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { iop::spu2::set_sink(std::move(sink)); }
 
 

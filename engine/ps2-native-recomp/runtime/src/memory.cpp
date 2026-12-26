@@ -1,9 +1,12 @@
 #include "hw.hpp"
 #include "interp.hpp"
+#include "dmac.hpp"
+#include "gs/gif.hpp"
 #include "iop/sif.hpp"
 #include "ipu/ipu.hpp"
 #include "kernel.hpp"
 #include "vu_micro.hpp"
+#include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 
@@ -341,76 +344,116 @@ void watch_hit(std::uint32_t a, std::uint32_t v, const char *via) {
 }
 
 // The stores that are not a plain write to main memory (memory.hpp). While the watch is on, every store takes st*_watched: the
-// watch check, then main memory or scratchpad, then the slow path, as every store did before g_store_ram_end. With the watch
+// watch check, then main memory or scratchpad, then the slow path, as every store did before g_store_ram_end. The same path serves
+// a store probe (hw.hpp), which also sets g_store_ram_end to 0. With both
 // off an address here is at or above the end of main memory, so what is left of that is the scratchpad test and the slow path.
 namespace {
 
 inline bool scratchpad(std::uint32_t a) { return (a >> 14) == (kScratchpadBase >> 14); }
 inline std::uint8_t *spr_at(std::uint32_t a) { return g_spr + (a & (kScratchpadSize - 1)); }
 
+void probe_store(std::uint32_t a, const void *v, std::size_t n) {
+    hw::StoreProbe &w = hw::g_store_probe;
+    if (!w.on || w.changed) return;
+    const auto *p = fast<std::uint8_t>(a);
+    if (!p || std::memcmp(p, v, n) == 0) return;
+    const std::uint32_t in = a & 15u, at = a - in;
+    for (std::size_t i = 0; i < w.blocks; ++i)
+        if (w.block[i].at == at && in + n <= 16) return;
+    if (w.blocks == w.kBlocks || in + n > 16) {
+        w.changed = true;
+        return;
+    }
+    w.block[w.blocks].at = at;
+    std::memcpy(w.block[w.blocks++].old, p - in, 16);
+}
+
 [[gnu::noinline]] void st8_watched(std::uint32_t a, std::uint8_t v) {
     watched<std::uint8_t>(a, v);
+    probe_store(a, &v, sizeof v);
     if (auto *p = fast<std::uint8_t>(a)) { *p = v; return; }
     slow_st8(a, v);
 }
 
 [[gnu::noinline]] void st16_watched(std::uint32_t a, std::uint16_t v) {
     watched<std::uint16_t>(a, v);
+    probe_store(a, &v, sizeof v);
     if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
     slow_st16(a, v);
 }
 
 [[gnu::noinline]] void st32_watched(std::uint32_t a, std::uint32_t v) {
     watched<std::uint32_t>(a, v);
+    probe_store(a, &v, sizeof v);
     if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
     slow_st32(a, v);
 }
 
 [[gnu::noinline]] void st64_watched(std::uint32_t a, std::uint64_t v) {
     watched<std::uint32_t>(a, static_cast<std::uint32_t>(v));
+    probe_store(a, &v, sizeof v);
     if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
     slow_st64(a, v);
 }
 
 [[gnu::noinline]] void st128_watched(std::uint32_t a, const Reg128 &v) {
     watched<std::uint32_t>(a, v.w[0]);
+    probe_store(a, &v, sizeof v);
     if (auto *p = fast<std::uint8_t>(a)) { std::memcpy(p, &v, 16); return; }
     slow_st128(a, v);
 }
 
 }  // namespace
 
+hw::StoreProbe hw::g_store_probe;
+
+void hw::store_probe(bool on) {
+    g_store_probe.on = on;
+    g_store_probe.changed = false;
+    g_store_probe.blocks = 0;
+    g_store_ram_end = on || g_watch_on ? 0 : kRamSize;
+}
+
+bool hw::store_probe_same() {
+    const StoreProbe &w = g_store_probe;
+    if (w.changed) return false;
+    for (std::size_t i = 0; i < w.blocks; ++i)
+        if (std::memcmp(fast<std::uint8_t>(w.block[i].at), w.block[i].old, 16) != 0) return false;
+    return true;
+}
+
 void st8_other(std::uint32_t a, std::uint8_t v) {
-    if (g_watch_on) [[unlikely]] return st8_watched(a, v);
+    if (!g_store_ram_end) [[unlikely]] return st8_watched(a, v);
     if (scratchpad(a)) { *spr_at(a) = v; return; }
     slow_st8(a, v);
 }
 
 void st16_other(std::uint32_t a, std::uint16_t v) {
-    if (g_watch_on) [[unlikely]] return st16_watched(a, v);
+    if (!g_store_ram_end) [[unlikely]] return st16_watched(a, v);
     if (scratchpad(a)) { store(spr_at(a), v); return; }
     slow_st16(a, v);
 }
 
 void st32_other(std::uint32_t a, std::uint32_t v) {
-    if (g_watch_on) [[unlikely]] return st32_watched(a, v);
+    if (!g_store_ram_end) [[unlikely]] return st32_watched(a, v);
     if (scratchpad(a)) { store(spr_at(a), v); return; }
     slow_st32(a, v);
 }
 
 void st64_other(std::uint32_t a, std::uint64_t v) {
-    if (g_watch_on) [[unlikely]] return st64_watched(a, v);
+    if (!g_store_ram_end) [[unlikely]] return st64_watched(a, v);
     if (scratchpad(a)) { store(spr_at(a), v); return; }
     slow_st64(a, v);
 }
 
 void st128_other(std::uint32_t a, const Reg128 &v) {
-    if (g_watch_on) [[unlikely]] return st128_watched(a, v);
+    if (!g_store_ram_end) [[unlikely]] return st128_watched(a, v);
     if (scratchpad(a)) { std::memcpy(spr_at(a), &v, 16); return; }
     slow_st128(a, v);
 }
 
 void watch_span(std::uint32_t a, std::uint32_t n, const char *via) {
+    ++hw::g_span_seq;
     if (!g_watch_on) return;
     const std::uint32_t s = a & (kRamSize - 1), e = s + n;
     if (e <= g_watch_base || s >= g_watch_end) return;
@@ -499,6 +542,7 @@ T read_slow(std::uint32_t a) {
         return v;
     }
     if (t.region == Region::Io) {
+        const fp::HostFloats host;  // (ps2/fpu.hpp)
         if constexpr (sizeof(T) == 8) return hw::read64(t.address);
         else {
             const std::uint32_t word = hw::read32(t.address & ~3u);
@@ -522,6 +566,7 @@ void write_slow(std::uint32_t a, T v) {
         return;
     }
     if (t.region == Region::Io) {
+        const fp::HostFloats host;  // (ps2/fpu.hpp)
         if constexpr (sizeof(T) == 8) hw::write64(t.address, v);
         else if constexpr (sizeof(T) == 4) hw::write32(t.address, v);
         else if (const std::uint32_t aligned = t.address & ~3u; !(aligned >= 0x10008000u && aligned < 0x1000E000u)) {
@@ -590,6 +635,17 @@ inline void ipu_store64(std::uint32_t p, std::uint64_t v) {
     ipu::write32(p + 4, static_cast<std::uint32_t>(v >> 32));
 }
 
+// A few registers whose handler is a handful of whole-number steps: no float arithmetic and no call to anything that could do some (a transfer,
+// a vector unit, the sound processor, drawing). They are answered with the game's float settings left on; every other register goes through
+// read_slow() and write_slow(), which put the normal ones back first (fp::HostFloats), and that costs more than the access itself. God of
+// War II's film asks GIF_STAT 10,000 times a picture: libgraph's sceGsSyncPath waits for the GIF in a loop of seven instructions.
+//  - GIF_STAT (gif::read): the flags and one look at the clock.
+//  - The registers of the DMA channels (dmac::read and dmac::write), but not VIF1's (either may start a transfer that was put off) and not
+//    a write to a CHCR (it starts the transfer).
+// The counter for the waiting-loop skip (hw::g_slow_seq) is moved as resolve() moves it.
+constexpr std::uint32_t kGifStat = 0x10003020u;
+inline bool plain_channel(std::uint32_t a) { return a - 0x10008000u < 0x6000u && (a & 0xFF00u) != 0x9000u; }
+
 template <typename T>
 inline T load_fast(std::uint32_t a) {
     const std::uint32_t p = physical(a);
@@ -648,6 +704,14 @@ std::uint32_t slow_ld32(std::uint32_t a) {
     if (a - kIpuBase < 0x40u) return ipu_load32(a);
     // INTC_STAT is read in a tight loop by every game that waits for the next picture (sceGsSyncV): a short way for it, same value
     if (a == 0x1000F000u || a == 0xB000F000u) return hw::read_intc_stat();
+    if (a == kGifStat) {
+        ++hw::g_slow_seq;
+        return gif::read(a);
+    }
+    if (plain_channel(a) && !(a & 3u)) {
+        ++hw::g_slow_seq;
+        return dmac::read(a);
+    }
     return load_fast<std::uint32_t>(a);
 }
 std::uint64_t slow_ld64(std::uint32_t a) {
@@ -665,7 +729,10 @@ void slow_ld128(std::uint32_t a, Reg128 &out) {
     }
     const Target t = resolve(a);
     if (t.host) std::memcpy(&out, t.host, 16);
-    else if (t.region == Region::Io) hw::read128(t.address, out);
+    else if (t.region == Region::Io) {
+        const fp::HostFloats host;  // (ps2/fpu.hpp)
+        hw::read128(t.address, out);
+    }
     else std::memset(&out, 0, 16);
 }
 
@@ -674,6 +741,10 @@ void slow_ld128(std::uint32_t a, Reg128 &out) {
 [[gnu::noinline]] void slow_st16(std::uint32_t a, std::uint16_t v) { store_fast(a, v); }
 [[gnu::noinline]] void slow_st32(std::uint32_t a, std::uint32_t v) {
     if (a - kIpuBase < 0x40u) return ipu_store32(a, v);
+    if (plain_channel(a) && (a & 0xFFu)) {
+        ++hw::g_slow_seq;
+        return dmac::write(a, v);
+    }
     store_fast(a, v);
 }
 [[gnu::noinline]] void slow_st64(std::uint32_t a, std::uint64_t v) {
@@ -689,7 +760,10 @@ void slow_ld128(std::uint32_t a, Reg128 &out) {
     }
     const Target t = resolve(a);
     if (t.host) std::memcpy(t.host, &v, 16);
-    else if (t.region == Region::Io) hw::write128(t.address, v);
+    else if (t.region == Region::Io) {
+        const fp::HostFloats host;  // (ps2/fpu.hpp)
+        hw::write128(t.address, v);
+    }
     else unmapped("write128", a);
 }
 

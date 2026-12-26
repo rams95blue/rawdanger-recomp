@@ -105,7 +105,7 @@ struct Config {
     int fog = 0;             // v0.10.29: keys.ini fog = game / light / off (the GS's distance fog)
     int wet_sheen = 1;       // v0.10.29: keys.ini wet_sheen = on / off (the player's clothes glisten as they get wet, with the wet look)
     int rim_light = 1;       // v0.10.29: keys.ini rim_light = off / soft / strong (the characters' edges lit from behind and the side)
-    int char_light = 1;      // v0.10.29: keys.ini character_light = soft (the game's lights, a wrapped falloff) / game
+    int char_light = 0;      // (v0.10.44: the game's by default, a recording: "the game original looks better") v0.10.29: keys.ini character_light = soft (the game's lights, a wrapped falloff) / game
     int hud_shape = 1;       // v0.10.29: keys.ini hud_shape = 4:3 (the HUD keeps its shape in widescreen) / stretched
     int hud_show = 1;        // v0.10.29: keys.ini hud = always / moving (fades while the hero stands still and nothing needs it) / needed (only while
                              // wet, cold or hurt) / off (0 / 1 / 2 / 3)

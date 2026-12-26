@@ -4,7 +4,17 @@
 (GPL-3.0-or-later since 2026-12-17, see its `LICENSE` and `NOTICE.txt`; MIT before, `LICENSE-MIT.txt`), shipped inside the project so
 `RawDangerPC.exe` needs nothing else. The project as a whole is GPL-3.0-or-later since v0.10.31 (root `LICENSE`, `NOTICE.txt`).
 
-- Upstream base: commit `9cd5c9878fc1c79177e2779e425a9d84530dad87` (2026-12-23), merged in v0.10.31 with 230 upstream changes since
+- Upstream base: commit `8e7b63b14a41a3b0996bb54e551362510e2cef4e` (2026-12-26), merged in v0.10.44 with 83 upstream changes since
+  `9cd5c98`: VU0 programs that loop or wait stopped in time and checked against the interpreter, vector programs that call their own
+  subroutines compiled, the film decoder a quarter lighter (and its texture cache), triangle strips taken a packet at a time, masked
+  vertex data unpacked a quadword at a time, IOP threads in the console's order and modules placed and unloaded as the console does,
+  threads that wait by yielding skipped, sceSifGetOtherData aligned, EE thread ids from a roving cursor, runtime-patched import stubs
+  executed, the recompiler finding CodeWarrior constructor tables, disc files found by their first 12 characters, more texture
+  replacement places (#323), an idle EE woken at once by an IOP interrupt, overlay misses rejected in O(1). Left out: netplay's
+  lobby and its menu page (this game has no online play: `PS2_NETPLAY` stays off, its files are in the tree; the quick menu and the
+  window are ours as before). Conflicts: the texture override's sparse-page rule (upstream's `tex_strict` with our
+  PS2_TEX_OVERRIDE_ALL), the memory-card flush and pad rumble beside upstream's netplay checks, the CMake icon beside netplay's links.
+  (Before: `9cd5c9878fc1c79177e2779e425a9d84530dad87` (2026-12-23), merged in v0.10.31 with 230 upstream changes since
   `be847189` (2026-12-13). In: the sound chip reads its voices like PCSX2 (the four-point filter, per-sample key on, pitch bend,
   six kernel faults), VU1 packets read as the program fills them (XGKICK), compiled VU1 programs a third lighter and programs that
   differ only in their float constants shared, the VU1's EFU and the EE's MADD/MSUB in the console's own arithmetic, a first-tier
@@ -29,8 +39,8 @@
   - Quick-key bits: our record/pictures moved to 128/256 (upstream took 16, 32, 64).
   - State files: upstream's version 13 reads 4-12; our v0.10.29 voice layout fallback is kept.
   (Before: `be847189`, merged in v0.10.28 with 303 upstream changes since `9b0eef16` of 2026-11-18; `0cc2658` of 2026-11-11 in v0.6.5.)
-- **All our changes on the new base** in one patch: `patches\native\fork-on-9cd5c98.patch` (`git diff 9cd5c98` of this folder;
-  `fork-on-be84718.patch` is the one before the v0.10.31 merge).
+- **All our changes on the new base** in one patch: `patches\native\fork-on-8e7b63b.patch` (`git diff 8e7b63b` of this folder;
+  `fork-on-9cd5c98.patch` is the one before the v0.10.44 merge, `fork-on-be84718.patch` the one before v0.10.31).
   The numbered patches below (0001-0069) are the history: each applies on `9b0eef16` after the ones before it.
 - Our changes on top, each also kept as a patch in `patches\native\` so they can be re-applied on a newer upstream:
   - `0001-pnr-game-printf-and-sifdma-trace.patch`: syscall 0x7D prints the game's own debug text (used with

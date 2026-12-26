@@ -48,7 +48,10 @@ std::string ee_text(std::uint32_t a, std::size_t limit) {
 }
 
 std::uint32_t ee32(std::uint32_t a) { return load<std::uint32_t>(ps2::g_ram + (a & (ps2::kRamSize - 1))); }
-void set_ee32(std::uint32_t a, std::uint32_t v) { store<std::uint32_t>(ps2::g_ram + (a & (ps2::kRamSize - 1)), v); }
+void set_ee32(std::uint32_t a, std::uint32_t v) {
+    store<std::uint32_t>(ps2::g_ram + (a & (ps2::kRamSize - 1)), v);
+    ps2::watch_span(a, 4, "cdvd:result");
+}
 
 std::uint8_t bcd(int v) { return static_cast<std::uint8_t>(((v / 10) << 4) | (v % 10)); }
 
@@ -91,7 +94,7 @@ void install_cdvdfsv() {
             schedule(now() + usec_to_cycles(1000), j);
             return;
         }
-        read_to_ee(j.a, j.b, j.c);
+        if (!cd_ee_read_broken()) read_to_ee(j.a, j.b, j.c);
         sif::complete_call(0x80000595u);
     });
     register_job(kJobFsvComplete, [](const Job &) { sif::complete_call(0x80000595u); });
@@ -100,9 +103,11 @@ void install_cdvdfsv() {
             schedule(now() + usec_to_cycles(1000), j);
             return;
         }
-        std::vector<std::uint8_t> data(static_cast<std::size_t>(j.b) * disc::kSector);
-        disc::read(j.a, j.b, data.data());
-        for (std::size_t i = 0; i < data.size(); ++i) write8(j.c + static_cast<std::uint32_t>(i), data[i]);
+        if (!cd_ee_read_broken()) {
+            std::vector<std::uint8_t> data(static_cast<std::size_t>(j.b) * disc::kSector);
+            disc::read(j.a, j.b, data.data());
+            for (std::size_t i = 0; i < data.size(); ++i) write8(j.c + static_cast<std::uint32_t>(i), data[i]);
+        }
         sif::complete_call(0x80000595u);
     });
     // cdvdfsv's RPC threads (ps2sdk iop/cdvd/cdvdfsv cdvdfsv.c, AFL-2.0): one serves init (0x80000592), sceCdDiskReady (0x8000059A) and
@@ -119,6 +124,7 @@ void install_cdvdfsv() {
             // in Japan time (UTC+9) as the console's clock chip keeps it, the whole date shifted (cdvd.cpp write_clock)
             const std::time_t t = static_cast<std::time_t>(rtc_seconds() + 9 * 3600);
             const std::tm *tm = std::gmtime(&t);
+            if (!tm) { set_ee32(ret, 0); break; }
             set_ee32(ret, 1);
             std::uint8_t *clock = ps2::g_ram + ret + 4;
             clock[0] = 0;
@@ -132,7 +138,7 @@ void install_cdvdfsv() {
             break;
         }
         case 0x03: set_ee32(ret, 0x14); break;
-        case 0x04: set_ee32(ret, 0); break;
+        case 0x04: set_ee32(ret, cd_error()); break;
         // sceCdTrayReq(mode, &traychk): EE sends `mode` at args+0 (SCECdTrayCheck = 2) and receives {result, traychk}.
         // Share cdvdman's tray_check flag so whichever side checks first after boot/reset observes 1 once, then 0.
         case 0x05: {
@@ -142,7 +148,7 @@ void install_cdvdfsv() {
             break;
         }
         case 0x0C: set_ee32(ret, cd_status()); break;
-        case 0x16: set_ee32(ret, 1); break;
+        case 0x16: cd_break(); set_ee32(ret, 1); break;
         case 0x22: set_ee32(ret, 1); break;
         case 0x27:
             set_ee32(ret, 1);
@@ -160,6 +166,10 @@ void install_cdvdfsv() {
         const std::uint32_t sector = ee32(args), dst = ee32(args + 8);
         std::uint32_t count = ee32(args + 4);
         if (g_trace_hle) std::fprintf(stderr, "[cdvdfsv] N 0x%X sector %u count %u to 0x%08X\n", method, sector, count, dst);
+        // Every command that reaches the drive starts with no error (ps2sdk cdvdman.c, cdvdman_send_ncmd, AFL-2.0): all but "is the disc
+        // ready" (0xE) and the stream's calls that only look, stop or set up its buffer. A stream read is served from sectors the IOP has
+        // already, so a sceCdBreak meanwhile does not take them away; the reads (1, 0xD) then write nothing, and still get their end.
+        if (const std::uint32_t cmd = method == 0x09 ? ee32(args + 12) : 1u; method != 0x0E && cmd != 3 && cmd != 5 && cmd != 6) cd_clear_error();
         switch (method) {
         case 0x01:
             if (ret_size >= 4) set_ee32(ret, 0);

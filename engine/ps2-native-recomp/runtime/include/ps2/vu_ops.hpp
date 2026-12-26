@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -122,15 +123,16 @@ void interpret(int unit, std::uint32_t pc);
 // Continue from a compiled VU1 JR/JALR exit with the caller's live 4-cycle FlagPipe intact
 // so jump targets that read MAC/STATUS/CLIP within 4 cycles see exact pipeline latency.
 void interpret_pipe(int unit, std::uint32_t pc, const vuops::FlagPipe *pipe);
-// AOT VU0 checks for a host stop at the same interval as the reference loop.
+// Whether the runner stops (ps2::halted(), set when the window is closed). Compiled programs read the flag itself (g_stop) and do not call this.
 bool stopped();
-// The flag stopped() reads (ps2::halted(), set when the window is closed). Compiled VU1 programs read it every 256 rounds of their
-// loops as a plain load (vurecomp_gen.cpp, #177).
+// The flag stopped() reads. Compiled programs of both units read it once in 256 rounds of their loops, as a plain load (vurecomp_gen.cpp,
+// #177, #328).
 extern const std::atomic<bool> *g_stop;
-// The way out of a compiled VU1 program after 1000000 rounds of its loops, or when the runner stops; the first says so with the
-// interpreter's line (vu_micro.cpp).
-inline void give_up(int unit, std::uint32_t address, std::uint32_t rounds) {
-    if (rounds >= 1000000u) std::fprintf(stderr, "[vu%d] program at 0x%04X did not end\n", unit, address);
+// The way out of a compiled program that does not end, or when the runner stops; the first says so with the interpreter's line (vu_micro.cpp).
+// `count` is what the unit's limit goes by: a VU1 program gives up after 1000000 rounds of its loops, a VU0 program after 4000000 cycles of the
+// console (vurecomp_gen.cpp, back_check), as the main processor waits for it. Both limits reach the 1000000 the line asks for.
+inline void give_up(int unit, std::uint32_t address, std::uint32_t count) {
+    if (count >= 1000000u) std::fprintf(stderr, "[vu%d] program at 0x%04X did not end\n", unit, address);
 }
 // A compiled VU0 program that calls subroutines (vurecomp_gen.cpp, vu0_calls): the key of the program that starts at `entry` in the VU0
 // code memory as it is now, and the way out when a call goes somewhere the program does not know (the registers and data memory are
@@ -182,6 +184,8 @@ inline bool branch_delay_exempt(std::uint32_t lo) {
     default: return false;
     }
 }
+// The integer register the lower instruction of a pair writes, 0 for none, as the interpreter does it. FCEQ, FCAND and FCOR always write vi1: their
+// 24 bits of mask stand where the other instructions name the register. FCSET and FSSET write flags and no register.
 inline unsigned vi_written_reg(std::uint32_t lo, std::uint32_t hi) {
     if (hi & 0x80000000u) return 0;
     const unsigned dest = (lo >> 21) & 15u, it = (lo >> 16) & 15u, is = (lo >> 11) & 15u, id = (lo >> 6) & 15u;
@@ -197,8 +201,8 @@ inline unsigned vi_written_reg(std::uint32_t lo, std::uint32_t hi) {
     }
     switch (lo >> 25) {
     case 0x04: return dest ? it : 0;
-    case 0x08: case 0x09: case 0x10: case 0x12: case 0x13: case 0x14: case 0x16: case 0x17: case 0x18: case 0x1A: case 0x1B: case 0x1C: case 0x21: case 0x25: return it;
-    case 0x11: case 0x15: case 0x19: return 1u;
+    case 0x08: case 0x09: case 0x14: case 0x16: case 0x17: case 0x18: case 0x1A: case 0x1B: case 0x1C: case 0x21: case 0x25: return it;
+    case 0x10: case 0x12: case 0x13: return 1u;
     default: return 0;
     }
 }
@@ -680,9 +684,11 @@ struct StallPlan {
 };
 
 // `jump_targets` (VU0 programs compiled with their subroutines, vurecomp_gen.cpp): where a jump through a register (JR, JALR) can go
-// from its delay slot. Without it such a jump leaves the program, as for VU1.
+// from its delay slot. Without it such a jump leaves the program, as for VU1. `returns` (VU1 programs that call their own subroutines, vu1_returns
+// there): the same by the pair of the jump, for programs in which each JR has targets of its own; `jump_targets` then holds all of them.
 inline StallPlan stall_plan(const std::uint8_t *code, std::uint32_t mask, const std::vector<std::uint32_t> &pcs, std::uint32_t entry,
-                            const std::vector<std::uint32_t> *jump_targets = nullptr, const std::set<std::uint32_t> &handoffs = {}) {
+                            const std::vector<std::uint32_t> *jump_targets = nullptr, const std::set<std::uint32_t> &handoffs = {},
+                            const std::map<std::uint32_t, std::vector<std::uint32_t>> *returns = nullptr) {
     constexpr std::size_t kMaxStates = 24, kMaxSteps = 200000;
     const std::size_t slots = (mask + 1u) / 8u;
     StallPlan plan;
@@ -734,7 +740,11 @@ inline StallPlan stall_plan(const std::uint8_t *code, std::uint32_t mask, const 
             if (upper[p] & 0x40000000u || (lower_op && is_jump_register(lower[p]))) {
                 slot = true;
                 continues = false;
-                if (!(upper[p] & 0x40000000u) && !dynamic.empty()) s.more = &dynamic;
+                if (!(upper[p] & 0x40000000u) && returns) {
+                    if (const auto own = returns->find(prev); own != returns->end()) s.more = &own->second;
+                } else if (!(upper[p] & 0x40000000u) && !dynamic.empty()) {
+                    s.more = &dynamic;
+                }
             } else if (lower_op && is_branch(lower[p])) {
                 slot = true;
                 continues = !is_unconditional(lower[p]);
@@ -758,7 +768,7 @@ inline StallPlan stall_plan(const std::uint8_t *code, std::uint32_t mask, const 
     };
     const auto jump_slot = [&](std::uint32_t pc) {
         const auto prev = ((pc - 8u) & mask) >> 3;
-        return mask == 16383u && in[prev] && !(upper[prev] & 0xC0000000u) && is_jump_register(lower[prev]);
+        return mask == 16383u && in[prev] && !(upper[prev] & 0xC0000000u) && is_jump_register(lower[prev]) && !(returns && returns->count((pc - 8u) & mask));
     };
     std::vector<Need> reads(slots), near1(slots), near2(slots);
     std::vector<std::uint8_t> q_distance(slots, 255), p_distance(slots, 255);
@@ -1118,8 +1128,8 @@ PS2_VU_INLINE std::uint32_t sub(std::uint32_t a, std::uint32_t b) { return fout(
 PS2_VU_INLINE std::uint32_t mul(std::uint32_t a, std::uint32_t b) { return fout(fin(a) * fin(b)); }
 PS2_VU_INLINE std::uint32_t madd(std::uint32_t acc, std::uint32_t a, std::uint32_t b) { return fout(fin(acc) + norm(fin(a) * fin(b))); }
 PS2_VU_INLINE std::uint32_t msub(std::uint32_t acc, std::uint32_t a, std::uint32_t b) { return fout(fin(acc) - norm(fin(a) * fin(b))); }
-PS2_VU_INLINE std::uint32_t max(std::uint32_t a, std::uint32_t b) { return fp::vu_max(a, b); }
-PS2_VU_INLINE std::uint32_t min(std::uint32_t a, std::uint32_t b) { return fp::vu_min(a, b); }
+PS2_VU_INLINE std::uint32_t max(std::uint32_t a, std::uint32_t b) { return fp::max(a, b); }
+PS2_VU_INLINE std::uint32_t min(std::uint32_t a, std::uint32_t b) { return fp::min(a, b); }
 
 typedef std::uint32_t v4u __attribute__((vector_size(16)));
 typedef std::int32_t v4i __attribute__((vector_size(16)));
@@ -1191,19 +1201,18 @@ PS2_VU_INLINE v4u vsub(v4u a, v4u b) { return vsubn(vfix(a), vfix(b)); }
 PS2_VU_INLINE v4u vmul(v4u a, v4u b) { return vmuln(vfix(a), vfix(b)); }
 PS2_VU_INLINE v4u vmadd(v4u acc, v4u a, v4u b) { return vmaddn(vfix(acc), vfix(a), vfix(b)); }
 PS2_VU_INLINE v4u vmsub(v4u acc, v4u a, v4u b) { return vmsubn(vfix(acc), vfix(a), vfix(b)); }
-// The order of MAX and MINI (fp::order_key): sign and magnitude, -0 equal to +0, denormals not flushed (they must come out as they went in).
-PS2_VU_INLINE v4i vkey(v4u x) {
-    const v4i m = (v4i)(x & 0x7FFFFFFFu);
-    const v4i negative = (v4i)((x & 0x80000000u) != 0u);
-    return (m & ~negative) | (-m & negative);
-}
+// MAX and MINI go by the bits, as MAX.S and MIN.S of the main processor do (hardware test, fp::max): -0 is below +0, and a denormal is not
+// flushed (it must come out as it went in). As signed integers two floats stand in the right order, but for two negative ones, which stand
+// the other way round: those get every bit but the sign turned over for the comparison. With a register against 0 or 1 of vf00, the most common
+// form (a clamp), the compiler sees that this never happens and one instruction is left.
+PS2_VU_INLINE v4u vturn(v4u a, v4u b) { return (v4u)((v4i)(a & b) >> 31) >> 1; }
 PS2_VU_INLINE v4u vmax(v4u a, v4u b) {
-    const v4u ge = (v4u)(vkey(a) >= vkey(b));
-    return (a & ge) | (b & ~ge);
+    const v4u t = vturn(a, b);
+    return (v4u)__builtin_elementwise_max((v4i)(a ^ t), (v4i)(b ^ t)) ^ t;
 }
 PS2_VU_INLINE v4u vmin(v4u a, v4u b) {
-    const v4u le = (v4u)(vkey(a) <= vkey(b));
-    return (a & le) | (b & ~le);
+    const v4u t = vturn(a, b);
+    return (v4u)__builtin_elementwise_min((v4i)(a ^ t), (v4i)(b ^ t)) ^ t;
 }
 PS2_VU_INLINE v4u vabs(v4u a) { return a & 0x7FFFFFFFu; }
 PS2_VU_INLINE v4u vftoi_generic(v4u x, int fraction) {
