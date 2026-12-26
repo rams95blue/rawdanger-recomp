@@ -5633,6 +5633,11 @@ void plan_interp(std::uint32_t base, std::uint32_t width, std::uint32_t height, 
     if (interp::log_on()) std::fprintf(stderr, "[frame gen] present (vblank %llu), refresh %d since the step\n", static_cast<unsigned long long>(frame_count()), k);
     const int mode = interp::g_mode.load(std::memory_order_relaxed);
     if (!mode || !g_interp_splat || !cur.valid || !prev.valid || game_w != cur.w || game_h != cur.h || (!by_clock && k >= g_period) || g_period < 2) return;
+    // rawdanger-recomp v0.10.41: none while a scene plays (the cinema bars drawn in the last half second): the scenes cut between shots,
+    // fade and lay their subtitles over the 3D, and the made pictures between the game's showed the lines coming and going (two
+    // recordings: "blinking subtitles", "bugged subtitles"). The game's own pictures are shown then. PS2_FRAME_GEN_SCENES=1 keeps it.
+    static const bool in_scenes = std::getenv("PS2_FRAME_GEN_SCENES") != nullptr;
+    if (!in_scenes && ps2::ms_since_cinema_bars() < 500) return;
     // smooth: refresh k of the step shows the camera (k + 1) / period of the way from the step before (the last one: the step itself);
     // predict: the step itself first, then carried on by k / period of the last step's move
     // follow (v0.10.11): as predict while the camera's move is steady (each picture where things are at that moment: no delay),

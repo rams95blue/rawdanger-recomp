@@ -348,3 +348,55 @@ view shows those pixels in red. The banquet hall's AO is unchanged (no screen ef
 **Tried first, taken back:** marks for see-through or "depth only" writes (the mesh is drawn opaque, FIX 0x80), ignoring layers
 nearer than 3-16 cm (the mesh is further out), marks from each texture's least alpha (walls and floors share palettes with
 transparent entries), and marking every state whose alpha test throws texels away (whole table cloths and people lost their AO).
+
+## How the game culls (v0.10.41, reverse engineered)
+
+What decides what is drawn, in Raw Danger (US, SLUS_215.01), from the camera to the triangle. Addresses are the program's.
+
+**The camera's matrices.** Each frame the camera step (0x17DD80 and, for the other camera kinds, 0x17E160) builds four sets of
+matrices through 0x2D7D20, Sony's VU0 library routine that makes the view-to-screen, view-to-clip and clip-to-screen matrices
+together (sceVu0ViewScreenClipMatrix's form). Its arguments: the screen distance (camera block +0x350: 768 times the zoom factor
+at +0x45C, which is where Settings > Display > Field of view writes, so every set below follows the field of view), the screen's
+centre and depth range (gp constants), and a small table:
+
+| Table | Half width | Half height | Near | Far | Used for |
+|---|---|---|---|---|---|
+| 0x3A83E0 | 448 (320 without the 16:9 patch) | 240 | 0.01 | 30000 | the scene's set (camera +0x90 / +0xD0 / +0x280, and +0x350 on) |
+| 0x3A8400 | 448 (320) | 240 | 0.01 | 20000 | two more sets (+0x110 / +0x150 / +0x190) |
+| 0x3A83F0 | 2047 | 2047 | 0.01 | 50000 | the guard set (+0x250 / +0x290 / +0x2D0): the GS's whole drawing range |
+
+The half width and height make the **clip box**: shrinking them to 100 cut the picture to a sharp rectangle round the middle (a
+test), so the vector programs really clip at it, they do not drop whole triangles there. The widescreen patch's two words are this
+box's width (320 to 448: the wider picture is drawn, not only stretched). Near is 1 cm and the units are metres: pushing it to 7
+cut the floor in front of the camera along a clean line (the map's programs clip at the near plane) and left the hero out
+entirely (a character is left out as a whole when its box is behind the near plane).
+
+**The map.** Its pieces hang on a quadtree (0x2FD7D0 starts it each frame; 0x2FD6E0 is one node: +0 / +8 / +0x10 / +0x18 its
+box on the ground, +0x20 to +0x2C its four children, the halfword +0x3C shown or not). Each node's box (the ground box, from
+-1000 m - h to +1000 m + h in height: never too low) is tested with 0x2D8680 against the clip matrix copied at 0x6EA6F0: 8
+corners through the matrix, two CLIPs each on VU0, and the flags kept two ways: -1 when all corners are outside one and the same
+side, 1 when some are outside, 0 when all are inside. A node that is not outside has its children tested in turn; one outside
+hides its whole branch (0x2FDA60 clears their flags).
+
+**The objects.** The scene's objects are tested with 0x2D8720 (the same 8 corners, 1 when all are outside one side: left out),
+called at 0x237F30 and 0x2384F4 (with a matrix copied on the stack) and 0x3112D4 (the matrix at *(gp - 0x3D90), the box in the
+object's own data from +0x10).
+
+**The triangles.** Every one of the build's 153 VU1 memory images has the CLIP instruction: the vector programs clip what they
+draw against the clip matrix's box (the scene's 448 x 240, or the guard set's 2047).
+
+**What the engine does with it (v0.10.41).** The pnach section [Culling] makes the four test calls host calls 207 (objects) and
+208 (map nodes), and the game's five inline tests of its models (0x3111D8 / 0x311A94 for the characters' and the scene's models,
+0x313364, 0x318C04, 0x3272FC: CLIP's six flags ANDed over 8 corners from a mask of 0x3F, the model left out when one stays) live
+switches on the word at 0x7F14, which the engine writes each camera step. Settings > Debug > Culling (`PS2_CULL=0|1|2`):
+
+| Mode | What |
+|---|---|
+| the game's | as on the PS2 |
+| generous | the four called tests run with each box 30 % larger about its middle |
+| **edges kept** (default) | generous, and the inline tests' mask is 0x30: a model is left out only when it is wholly behind the camera or past the far plane, never at the screen's sides. The boxes were made for the still model and the PS2's field of view; what animation, the cloth, the soft regions, the head turns or the 90-degree field of view push past them was cut at the screen's edges. Cost measured here: 2 to 4 % more draws, all of them off the screen; the same picture where nothing was cut |
+
+Taking the near plane away as well (a test) drew garbage over the whole screen: the vector programs cannot draw a model that is
+wholly behind the camera, so that test stays. The Debug row also counts the called tests and the boxes they left out. The
+Japanese program (SLPS_256.06) has the same routines at other addresses and no [Culling] section yet. A game built before v0.10.41
+lacks these words: the launcher offers to rebuild it.

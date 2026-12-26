@@ -2156,8 +2156,34 @@ bool first_head_folded() {
     if (n >= 60) return true;   // never wait longer than about a second
     return n >= delay && ld32(cam + 0x400u) != 1u;
 }
+bool hero_head_place(float out[3]);   // (below)
+// v0.10.41: the first-person eye follows the head's own motion (a recording: "first person camera is not following the player
+// animations if debilitated"). The game puts the first-person camera at a fixed height over the hero's place, so a limp, a sway,
+// a stagger or the bob of a hurt walk never reached the view. The head bone's offset from its own slow mean (a second and a half)
+// is added to the eye: the walk's sway and bob come through, a crouch or a slow lean is left to the game. PS2_FIRST_HEAD=0 turns it off.
+float g_eye_mean[3] = {}, g_eye_add[3] = {};
+std::uint64_t g_eye_frame = 0;
+void first_head_motion() {
+    static const bool off = [] { const char *v = std::getenv("PS2_FIRST_HEAD"); return v && *v == '0'; }();
+    float h[3];
+    const std::uint64_t now = frame_count();
+    if (off || !hero_head_place(h)) {
+        g_eye_add[0] = g_eye_add[1] = g_eye_add[2] = 0.0f, g_eye_frame = 0;
+        return;
+    }
+    const float dt = g_eye_frame ? std::min(6.0f, static_cast<float>(now - g_eye_frame)) / 60.0f : 0.0f;
+    if (!g_eye_frame || dt <= 0.0f) {
+        for (int k = 0; k < 3; ++k) g_eye_mean[k] = h[k];
+    } else {
+        const float a = std::min(1.0f, dt / 1.5f);
+        for (int k = 0; k < 3; ++k) g_eye_mean[k] += (h[k] - g_eye_mean[k]) * a;
+    }
+    g_eye_frame = now;
+    for (int k = 0; k < 3; ++k) g_eye_add[k] = std::clamp((h[k] - g_eye_mean[k]) * 0.85f, -0.25f, 0.25f);
+}
 void first_body_eye() {
-    if (!g_first_body.load(std::memory_order_relaxed) || !first_view_now()) return;
+    if (!g_first_body.load(std::memory_order_relaxed) || !first_view_now()) { g_eye_frame = 0; return; }
+    first_head_motion();
     static bool parsed = false;
     if (!parsed) {
         parsed = true;
@@ -2175,7 +2201,8 @@ void first_body_eye() {
     const float len = std::sqrt(dx * dx + dz * dz);
     if (!std::isfinite(len) || len < 0.05f) return;
     const float px = word_float(ld32(cam + 0x160u)), py = word_float(ld32(cam + 0x164u)), pz = word_float(ld32(cam + 0x168u));
-    written[0] = float_word(px + dx / len * g_first_ahead), written[1] = float_word(py + g_first_down), written[2] = float_word(pz + dz / len * g_first_ahead);
+    written[0] = float_word(px + dx / len * g_first_ahead + g_eye_add[0]), written[1] = float_word(py + g_first_down + g_eye_add[1]),
+    written[2] = float_word(pz + dz / len * g_first_ahead + g_eye_add[2]);
     for (std::uint32_t k = 0; k < 3; ++k) st32(cam + 0x160u + 4u * k, written[k]);
 }
 // v0.10.33: noclip's camera in cutscenes (host/window.cpp gives the sticks). While a scene plays the hero is the scene's, so noclip
@@ -2817,6 +2844,7 @@ unsigned long long game_messages_shown() { return gmsg::g_total.load(std::memory
 
 namespace {
 
+void cull_switch_word();   // (v0.10.41, below)
 void camera_frame_call(Cpu &c) {
     if (g_camera_frame.matrix && frame_generation()) {   // v0.10.5: frame generation: the matrix the pictures before this step used
         // the matrix, the hero's limbs (how many, then each: its number, both ends, its radius), then every character's bones
@@ -2841,6 +2869,7 @@ void camera_frame_call(Cpu &c) {
         const std::uint32_t a = g_first_after.load(std::memory_order_relaxed);
         if (a) g_first_after = a - 1;
     }
+    cull_switch_word();     // v0.10.41: the inline culling tests' live switch (mode off)
     free_camera_check(c);   // v0.10.13: Fixed cameras: OFF where the camera never blends (see free_camera_check)
     if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
@@ -2890,6 +2919,77 @@ struct CameraFrameSetup {
 };
 CameraFrameSetup g_camera_frame_setup;
 
+// rawdanger-recomp v0.10.41: the game's culling (docs/GRAPHICS.md, "How the game culls"). Raw Danger (US) tests boxes against the camera
+// with two routines of Sony's VU0 library: 0x2D8720 (a matrix and 8 corners, 16 bytes apart: 1 when every corner is outside one and the
+// same side of the clip box, the object is left out; 0 otherwise), called for the scene's objects at 0x237F30, 0x2384F4 and 0x3112D4; and
+// 0x2D8680 (the same, three answers: -1 outside, 1 partly in, 0 inside), called for each node of the map's quadtree at 0x2FD754 (the
+// children of a node that is not outside are tested in turn; a node outside hides its whole branch). The pnach section [Culling] makes
+// those four calls host calls 207 and 208. Mode (Settings > Debug > Culling, PS2_CULL): 0 the game's; 1 generous:
+// each box is tested 30 % larger about its middle, so what animation, the cloth, the soft regions or a wider field of view push past a
+// box the game made for the still model is not left out at the screen's edge; 2 edges kept (the default): the game's inline tests no longer leave a
+// model out at the screen's sides, only behind the camera or past the far plane (cull_switch_word; a test: if a missing piece comes
+// back with it, culling took it). Taking the near plane away as well drew garbage: the vector programs need models behind the camera
+// left out.
+std::atomic<int> g_cull_mode{2};   // (the default: no model left out at the screen's sides; +2 to 4 % of the draws, all off screen)
+std::atomic<std::uint64_t> g_cull_tests{0}, g_cull_hidden{0};
+void cull_call(Cpu &c, std::uint32_t routine, bool tree) {
+    const std::uint32_t back = c.r[31].w[0];
+    const int mode = g_cull_mode.load(std::memory_order_relaxed);
+    g_cull_tests.fetch_add(1, std::memory_order_relaxed);
+    // (mode 2, sides off, still runs these tests as generous: a box wholly behind the camera must stay out, and here the corners are
+    // in the world, not along the camera; the inline tests take the sides away, cull_switch_word)
+    const std::uint32_t corners = c.r[5].w[0];
+    float saved[8][3];
+    const bool grow = mode >= 1 && corners >= 0x100000u && corners + 0x80u < 0x2000000u;
+    if (grow) {
+        float mid[3] = {0, 0, 0};
+        for (int i = 0; i < 8; ++i)
+            for (int k = 0; k < 3; ++k) saved[i][k] = word_float(ld32(corners + 16u * i + 4u * k)), mid[k] += saved[i][k] * 0.125f;
+        bool ok = true;
+        for (int i = 0; i < 8; ++i)
+            for (int k = 0; k < 3; ++k) ok = ok && std::isfinite(saved[i][k]);
+        if (ok)
+            for (int i = 0; i < 8; ++i)
+                for (int k = 0; k < 3; ++k) st32(corners + 16u * i + 4u * k, float_word(mid[k] + (saved[i][k] - mid[k]) * 1.3f));
+        else
+            for (int i = 0; i < 8; ++i)
+                for (int k = 0; k < 3; ++k) st32(corners + 16u * i + 4u * k, float_word(saved[i][k]));
+    }
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+    call(c, routine, 1);
+    if (guest_unwound(c)) return;
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+    if (grow)
+        for (int i = 0; i < 8; ++i)
+            for (int k = 0; k < 3; ++k) st32(corners + 16u * i + 4u * k, float_word(saved[i][k]));
+    const std::int32_t v0 = static_cast<std::int32_t>(c.r[2].w[0]);
+    if (tree ? v0 < 0 : v0 != 0) g_cull_hidden.fetch_add(1, std::memory_order_relaxed);
+    static const bool log = std::getenv("PS2_CULL_LOG") != nullptr;
+    static std::uint64_t told = 0;
+    if (log && frame_count() >= told + 60) {
+        told = frame_count();
+        std::fprintf(stderr, "[cull] frame %llu: %llu tests, %llu boxes left out (mode %d)\n", static_cast<unsigned long long>(told),
+                     static_cast<unsigned long long>(g_cull_tests.load()), static_cast<unsigned long long>(g_cull_hidden.load()), mode);
+    }
+}
+// The game's own per-object tests, written inline (8 corners, a flag set to 1 when all are outside one side: 0x311224 and 0x311AE8 for
+// the characters' and the scene's models, 0x3133B0, 0x318C50, 0x327348), are live switches of the pnach section [Culling]: while the
+// 16-bit word at 0x7F14 is 1 the flag is set to 0 instead, so nothing is left out; the engine writes it each camera step (mode off).
+void cull_switch_word() {
+    const std::uint16_t want = g_cull_mode.load(std::memory_order_relaxed) >= 2 ? 1u : 0u;
+    if (ld16(0x7F14u) != want) st16(0x7F14u, want);
+}
+void object_cull_call(Cpu &c) { cull_call(c, 0x2D8720u, false); }
+void tree_cull_call(Cpu &c) { cull_call(c, 0x2D8680u, true); }
+struct CullSetup {
+    CullSetup() {
+        register_host_call(207, &object_cull_call);
+        register_host_call(208, &tree_cull_call);
+        if (const char *m = std::getenv("PS2_CULL"); m && *m >= '0' && *m <= '2') g_cull_mode = *m - '0';
+    }
+};
+CullSetup g_cull_setup;
+
 struct FreeCameraSetup {
     FreeCameraSetup() {
         const char *v = std::getenv("PS2_FREE_CAMERA");   // without it, Raw Danger's (US) own, as for the orbit camera
@@ -2909,6 +3009,9 @@ FreeCameraSetup g_free_camera_setup;
 namespace { std::vector<float> shadow_copy(); bool feet_copy(float &x, float &y); }
 std::vector<float> hero_shadow_capsules() { return shadow_copy(); }
 bool hero_shadow_feet(float &x, float &y) { return feet_copy(x, y); }
+void set_cull_mode(int mode) { g_cull_mode.store(std::clamp(mode, 0, 2)); }
+int cull_mode() { return g_cull_mode.load(); }
+void cull_counts(std::uint64_t &tests, std::uint64_t &hidden) { tests = g_cull_tests.load(), hidden = g_cull_hidden.load(); }
 bool pause_pages_available() { return pause_rows::on() && pause_rows::pages_patched(); }
 void set_pause_page(bool on, const std::string &title, const std::vector<std::string> &text, const std::vector<std::string> &help, int cursor) {
     std::lock_guard<std::mutex> hold(pause_rows::g_page_lock);
@@ -3392,6 +3495,16 @@ std::vector<float> shadow_copy() {
     if (frame_count() > g_shadow_frame + 10) return {};
     return g_shadow_caps;
 }
+bool hero_head_place(float out[3]) {   // (v0.10.41: the first-person eye) the player's head bone in the world
+    const std::uint32_t pid = ld32(g_head.player);
+    if (pid > 7u) return false;
+    std::uint32_t sb[48] = {};
+    if (!model_bones(ld32(g_head.table + 4u * pid), sb)) return false;
+    const std::uint32_t b = sb[g_head.index < 48 ? g_head.index : 0];
+    if (!in_ram(b)) return false;
+    for (int k = 0; k < 3; ++k) out[k] = word_float(ld32(b + 0x40u + 4u * static_cast<std::uint32_t>(k)));
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+}
 void update_wet_look(std::uint32_t head) {
     static const bool bones_log = std::getenv("PS2_HERO_BONES_LOG") != nullptr;
     if (bones_log) log_hero_bones();
@@ -3527,6 +3640,23 @@ ChainPush chain_push(const float top_acc[3], const float top_off[3], const float
     p.pitch = std::clamp((0.06f * fwd_speed + 0.035f * fa) * heavy + kick + breeze * 0.012f * std::sin(c * 1.9f), -0.35f, 0.55f);
     p.roll = std::clamp(-0.03f * sa * heavy + breeze * 0.015f * std::sin(c * 2.7f + 1.0f), -0.3f, 0.3f);
     return p;
+}
+// v0.10.41: the legs as the skirt's colliders (a recording: "skirt clipping player, need to account for the legs"). The tails were only
+// pulled toward a goal by a spring: walking, the trail behind (up to 0.55) pushed a front tail into the thigh swinging forward, and
+// the spring's swing went past its goal. Now a front tail's pitch toward the body has a ceiling that comes down as the thigh on its
+// side swings forward (0.3 standing, below 0 with the knee ahead), a back tail's a floor that goes up as the thigh swings back; the
+// tail is held there (its speed stopped). Side tails keep their range. thigh_swing: the swing past the thigh's slow mean, as above.
+struct PitchRange { float lo, hi; };
+PitchRange leg_range(const float top_off[3], const float *forward, const float *right, const float thigh_swing[2]) {
+    const float ox = top_off[0] * right[0] + top_off[2] * right[2], oz = top_off[0] * forward[0] + top_off[2] * forward[2];
+    const float ol = std::sqrt(ox * ox + oz * oz);
+    const float front = ol > 0.01f ? oz / ol : 0.0f, side = ol > 0.01f ? ox / ol : 0.0f;
+    const float leg = side > 0.35f ? thigh_swing[1] : side < -0.35f ? thigh_swing[0] : std::max(thigh_swing[0], thigh_swing[1]);
+    const float leg_back = side > 0.35f ? thigh_swing[1] : side < -0.35f ? thigh_swing[0] : std::min(thigh_swing[0], thigh_swing[1]);
+    PitchRange r{-0.6f, 0.6f};
+    if (front > 0.3f) r.hi = std::max(-0.55f, 0.3f - 1.4f * std::max(0.0f, leg) * front);
+    if (front < -0.3f) r.lo = std::min(0.55f, -0.3f + 1.4f * std::max(0.0f, -leg_back) * -front);
+    return r;
 }
 std::atomic<float> g_anim_gain{[] { const char *v = std::getenv("PS2_ANIM_GAIN"); return v && *v ? static_cast<float>(std::atof(v)) : 1.0f; }()};   // debug (Settings > Debug): the layers made bigger to see them
 int hero_bone_index(std::uint32_t bone) {
@@ -3688,6 +3818,9 @@ void anim_step() {
                 g_hb.sway_spd[c][k] += force * dt;
                 g_hb.sway_ang[c][k] = std::clamp(g_hb.sway_ang[c][k] + g_hb.sway_spd[c][k] * dt, -0.6f, 0.6f);
             }
+            const PitchRange legs = leg_range(off, g_hb.forward, g_hb.right, thigh);   // v0.10.41: the thighs hold the tail out
+            if (g_hb.sway_ang[c][0] > legs.hi) g_hb.sway_ang[c][0] = legs.hi, g_hb.sway_spd[c][0] = std::min(g_hb.sway_spd[c][0], 0.0f);
+            if (g_hb.sway_ang[c][0] < legs.lo) g_hb.sway_ang[c][0] = legs.lo, g_hb.sway_spd[c][0] = std::max(g_hb.sway_spd[c][0], 0.0f);
         }
         g_hb.have_pivot = true;
         static const bool cloth_log = std::getenv("PS2_CLOTH_LOG") != nullptr;
@@ -4028,11 +4161,32 @@ struct Other {
     float thigh_avg[2] = {};
     bool fresh = false;
     std::uint64_t seen = 0;
+    // v0.10.41, body language: attention comes and goes (looking at the player for a while, then away, at random), the head looks
+    // round while idle, a small tilt now and then, and a start when the player runs close by
+    bool att_on = false;
+    float att_t = 0.0f, look_yaw = 0.0f, wander = 0.0f, tilt = 0.0f, tilt_want = 0.0f, tilt_t = 0.0f, startle = 0.0f;
+    std::uint32_t seed = 0;
 };
 std::vector<Other> g_others;
+float other_random(Other &o) {   // (each character its own sequence: a number from 0 to 1)
+    if (!o.seed) o.seed = (o.ch * 2654435761u) ^ 0x9E3779B9u;
+    o.seed ^= o.seed << 13, o.seed ^= o.seed >> 17, o.seed ^= o.seed << 5;
+    return static_cast<float>(o.seed & 0xFFFFFFu) / 16777216.0f;
+}
 std::unordered_map<std::uint32_t, std::uint32_t> g_other_bone;   // bone -> (slot << 8) | its number
+float g_player_speed = 0.0f;   // v0.10.41: how fast the player moves (m/s, eased): a run close by draws the guests' looks
 void others_step(float dt, const float player[3]) {
     const std::uint64_t now = frame_count();
+    {
+        static float last[3] = {};
+        static bool have = false;
+        if (have && dt > 0.0f) {
+            const float v = std::hypot(player[0] - last[0], player[2] - last[2]) / dt;
+            if (std::isfinite(v) && v < 30.0f) g_player_speed += (v - g_player_speed) * std::min(1.0f, dt * 4.0f);
+        }
+        std::copy(player, player + 3, last);
+        have = true;
+    }
     const std::uint32_t pid = ld32(g_head.player);
     g_other_bone.clear();
     std::vector<std::pair<float, std::uint32_t>> near;
@@ -4123,11 +4277,33 @@ void others_step(float dt, const float player[3]) {
         o.idle += ((speed < 0.3f ? 1.0f : 0.0f) - o.idle) * std::min(1.0f, dt * 3.0f);
         o.breath = std::fmod(o.breath + dt * 6.28318531f / std::max(1.3f, 4.0f - 2.2f * o.exertion - 0.8f * o.hurt - 1.2f * o.cold), 6.28318531f);
         o.shift = std::fmod(o.shift + dt * 6.28318531f / 8.0f, 6.28318531f);
-        // a glance at the player: close (2.5 m), in front, standing
+        // a glance at the player (v0.10.41: attention that comes and goes). A recording: "some chars are not following the camera
+        // vision, maybe because they already have a idle animation? make it random, dynamic and immersive to switch between the two".
+        // Within 4 m and not behind: spells of looking (1.5 to 5 s) and of not (2.5 to 6.5 s) at random, more often the nearer he is;
+        // a player running past within 5 m draws a look at once (a start); away from him the head looks round a little while idle,
+        // and tilts now and then
         {
             const float dx = player[0] - hips[0], dz = player[2] - hips[2], d = std::sqrt(dx * dx + dz * dz);
-            const bool look = o.idle > 0.5f && d < 2.5f && d > 0.3f && (dx * o.forward[0] + dz * o.forward[2]) > 0.2f * d;
-            o.gaze += ((look ? 0.6f : 0.0f) - o.gaze) * std::min(1.0f, dt * 1.2f);
+            const bool can = o.idle > 0.3f && d < 4.0f && d > 0.3f && (dx * o.forward[0] + dz * o.forward[2]) > -0.2f * d;
+            o.att_t -= dt;
+            if (o.att_t <= 0.0f) {
+                const float r = other_random(o);
+                if (o.att_on) {
+                    o.att_on = false, o.att_t = 2.5f + 4.0f * r;
+                    o.look_yaw = (other_random(o) - 0.5f) * 1.1f;   // (where the eyes go next, looking round)
+                } else {
+                    o.att_on = other_random(o) < (d < 2.0f ? 0.8f : d < 4.0f ? 0.5f : 0.2f);
+                    o.att_t = o.att_on ? 1.5f + 3.5f * r : 1.0f + 2.0f * r;
+                }
+            }
+            if (g_player_speed > 3.0f && d < 5.0f && o.startle < 0.05f) o.startle = 1.0f, o.att_on = true, o.att_t = std::max(o.att_t, 2.0f);
+            o.startle = std::max(0.0f, o.startle - dt * 0.5f);
+            const float want = can && o.att_on ? 0.55f + 0.3f * o.startle : 0.0f;
+            o.gaze += (want - o.gaze) * std::min(1.0f, dt * (o.startle > 0.5f ? 4.0f : 1.2f));
+            o.wander += ((o.att_on ? 0.0f : o.look_yaw * o.idle) - o.wander) * std::min(1.0f, dt * 0.8f);
+            o.tilt_t -= dt;
+            if (o.tilt_t <= 0.0f) o.tilt_t = 3.0f + 5.0f * other_random(o), o.tilt_want = (other_random(o) < 0.4f ? (other_random(o) - 0.5f) * 0.16f : 0.0f) * o.idle;
+            o.tilt += (o.tilt_want - o.tilt) * std::min(1.0f, dt * 1.5f);
         }
         // the chains: pushed back by the speed and by their own top's acceleration (v0.10.37, as the hero's: a turn swings them,
         // a spin flares a skirt), kicked by the thighs; the hair also swings against the head's turn
@@ -4176,6 +4352,11 @@ void others_step(float dt, const float player[3]) {
                     if (o.fresh) {
                         o.spd[c][j][k] += ((want - o.ang[c][j][k]) * stiff - o.spd[c][j][k] * damp) * dt;
                         o.ang[c][j][k] = std::clamp(o.ang[c][j][k] + o.spd[c][j][k] * dt, -0.5f, 0.5f);
+                        if (j == 0 && k == 0 && !hair) {   // v0.10.41: the thighs hold a skirt's tail out (leg_range)
+                            const PitchRange legs = leg_range(off, o.forward, o.right, thigh);
+                            if (o.ang[c][0][0] > legs.hi) o.ang[c][0][0] = legs.hi, o.spd[c][0][0] = std::min(o.spd[c][0][0], 0.0f);
+                            if (o.ang[c][0][0] < legs.lo) o.ang[c][0][0] = legs.lo, o.spd[c][0][0] = std::max(o.spd[c][0][0], 0.0f);
+                        }
                     }
                 }
                 g_other_bone[o.bones[r.chains[c][j]]] = (static_cast<std::uint32_t>(next.size()) << 8) | static_cast<std::uint32_t>(r.chains[c][j]);
@@ -4224,6 +4405,11 @@ void other_layers(std::uint32_t bone, std::uint32_t where, bool body) {
         body_turn_axes(bone, o.right, o.forward, 0.0f, std::sin(o.shift) * 0.02f * o.idle * g, 0.0f);
     } else if (i == r.head) {
         if (o.hurt > 0.01f) body_turn_axes(bone, o.right, o.forward, 0.1f * o.hurt * g, 0.0f, 0.0f);   // v0.10.24: hurt, the head a little down
+        if (std::fabs(o.tilt) > 1e-3f) body_turn_axes(bone, o.right, o.forward, 0.0f, o.tilt * g, 0.0f);   // v0.10.41: a small tilt
+        if (std::fabs(o.wander) * (1.0f - o.gaze) > 1e-3f) {   // v0.10.41: looking round while idle
+            const float up[3] = {0.0f, 1.0f, 0.0f};
+            rotate_rows(bone, up, o.wander * (1.0f - o.gaze) * g);
+        }
         if (o.gaze > 0.01f) {
             float pl[3];
             bone_place(4, pl);   // (the player's hips)
@@ -4450,8 +4636,17 @@ const SoftName &soft_name(std::uint32_t index) {
                     e.who = kWhoMinor;
                 else if (label == "Woman" || any("Waitress") || any("Female") || any("Old Lady") || any("Information Clerk") || first_is({"Stephanie", "Amber", "Kelly"}))
                     e.who = kWhoWoman;
-                else
+                // v0.10.41: a man only when the table says so (the label "Man", a man's trade or a named man); the crowd's labels that
+                // say nothing of who wears them (Officer, Patient, Refugee, Citizen, Medical Crew, Clerk, Teacher, Group, Caster...)
+                // are left to the model's shape, as an unnamed one: a recording, "some females dont have jiggle mechanics" (a woman
+                // officer, a refugee or a nurse had a crowd label and was taken for a man)
+                else if (label == "Man" || any("Male") || any("Waiter") || any("Old Man") || any("Mr.") || any("Guard") || any("Butler") ||
+                         any("Driver") || any("Ringmaster") || any("Mayor") || any("Detective") || any("Chef") || any("Janitor") ||
+                         any("Station Manager") || any("Construction") || static_cast<unsigned char>(label.empty() ? 0 : label[0]) >= 0x80 ||
+                         first_is({"Joshua", "Isaac", "Ivan", "Keith", "Gavin", "Aidan", "Jaden", "Desmon", "John", "Jasper", "Michael", "Richard"}))
                     e.who = kWhoOther;
+                else
+                    e.who = kWhoUnknown;
                 names[id - 1] = e;
             }
     }

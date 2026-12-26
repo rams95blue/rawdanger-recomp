@@ -106,6 +106,42 @@ description=A place in the game's own 2D pass for the engine's text, in the game
 // 0x0011E408: jal 0x00182370 (the pause box, after the scene's text) -> jal 0x0FF00338 (the engine's host call 206, which calls 0x182370 itself)
 patch=1,EE,0011E408,word,0FFC00CE
 
+[Culling]
+description=The game's culling goes through the engine (rawdanger-recomp v0.10.41, docs/GRAPHICS.md "How the game culls"). The game leaves out an object or a piece of the map when a box round it lies wholly outside the camera's clip box: 0x2D8720 (8 corners, 1 = outside) for the scene's objects and 0x2D8680 (-1 outside, 1 partly in, 0 inside) for each node of the map's quadtree. These words make the four calls of those tests host calls; the engine runs the test itself with the box 30 % larger (Settings > Debug > Culling: generous and edges kept) or as the game's (the game's); with edges kept, the default, the game's inline tests of its models also no longer leave one out at the screen's sides (words below). The boxes were made for the still model and the PS2's field of view: what animation, the cloth, the soft regions or a wider view push past them was cut at the screen's edges. Built in (code; RawDangerPC.exe's engine).
+// 0x00237F30, 0x002384F4, 0x003112D4: jal 0x002D8720 -> jal 0x0FF0033C (the engine's host call 207, which calls 0x2D8720 itself)
+// 0x002FD754: jal 0x002D8680 -> jal 0x0FF00340 (the engine's host call 208, which calls 0x2D8680 itself)
+patch=1,EE,00237F30,word,0FFC00CF
+patch=1,EE,002384F4,word,0FFC00CF
+patch=1,EE,003112D4,word,0FFC00CF
+patch=1,EE,002FD754,word,0FFC00D0
+// The game's inline tests (8 corners through the matrix in VU0, CLIP's six flags ANDed over the corners from a mask of 0x3F; the
+// object is left out when one flag stays: all corners outside one side): the masks at 0x003111D8 "addi a2,zero,0x3f", 0x00311A94
+// "addi a3,zero,0x3f", 0x00313364, 0x00318C04, 0x003272FC "addi a0,zero,0x3f". While the 16-bit variable at 0x7F14 (free EE kernel
+// memory, written by the engine: Settings > Debug > Culling "edges kept", the default) is 1 the mask is 0x30: only the near and far planes leave
+// an object out, never the screen's sides (the vector programs cannot draw a model wholly behind the camera: a test that took the
+// near plane away too drew garbage over the screen). pnach.py turns each pair into a toggle (toggles.txt). Not a switch of the Game
+// options: the engine owns the variable.
+patch=1,EE,E0010001,extended,00007F14
+patch=1,EE,003111D8,word,20060030
+patch=1,EE,E0010000,extended,00007F14
+patch=1,EE,003111D8,word,2006003F
+patch=1,EE,E0010001,extended,00007F14
+patch=1,EE,00311A94,word,20070030
+patch=1,EE,E0010000,extended,00007F14
+patch=1,EE,00311A94,word,2007003F
+patch=1,EE,E0010001,extended,00007F14
+patch=1,EE,00313364,word,20040030
+patch=1,EE,E0010000,extended,00007F14
+patch=1,EE,00313364,word,2004003F
+patch=1,EE,E0010001,extended,00007F14
+patch=1,EE,00318C04,word,20040030
+patch=1,EE,E0010000,extended,00007F14
+patch=1,EE,00318C04,word,2004003F
+patch=1,EE,E0010001,extended,00007F14
+patch=1,EE,003272FC,word,20040030
+patch=1,EE,E0010000,extended,00007F14
+patch=1,EE,003272FC,word,2004003F
+
 [Pause menu: PC rows]
 description=The game's own pause box (Start while playing) gets three more rows between CONTINUE and EXIT: SETTINGS, CONTROLS (keys and controller buttons) and DEBUG, which open those pages of the PC settings in the game's look (rawdanger-recomp v0.10.28, docs/UI.md). The box draws its rows from a list of (row, help line) records (in play 0x3A86B0) and takes its count from 0x48BFF4; RawDangerPC.exe's engine writes a longer list at 0xF4040 (memory below the program, unused), with the game's CONTINUE and EXIT around its rows, and the count. These words point the box at that list, move EXIT's check from the second row to the fifth (the game's Cross on rows 2 to 4 does nothing; the engine takes it) and make the box taller; since v0.10.36 its size, its rows' place and its text sizes come from words the engine writes, so that SETTINGS, CONTROLS and DEBUG open as pages drawn by the box itself. The tutorial's pause box (its own list 0x3A86D0, its cursor shared with its Yes / No question) stays as it was. Built in (code).
 // 0x00182AA0 / 0x00182AC0: lui $a2, 0x3B / addiu $a2, $a2, -0x7950 (the list 0x3A86B0) -> 0xF4040

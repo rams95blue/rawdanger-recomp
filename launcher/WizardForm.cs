@@ -1037,7 +1037,29 @@ namespace RawDangerLauncher
                 if (m == DialogResult.Cancel) return;
                 if (m == DialogResult.Yes) { BuildDiscs(new List<DiscInfo>(new DiscInfo[] { d }), false); return; }
             }
+            if (LacksCulling(d.GameName))
+            {
+                // v0.10.41: the game's culling goes through the engine (pnach [Culling]: four calls and five switched words in the code)
+                DialogResult c = MessageBox.Show(Lang.L("This game was built before v0.10.41, whose engine runs the game's culling itself (models no longer cut at the screen's edges; Settings > Debug > Culling). That lives in the game's code: rebuild it now? Saves and settings are kept. (Yes: rebuild, " + BuildTime.Minutes(BuildTime.Estimate(settings, d.GameName, false, out known)) + "; No: play anyway)",
+                                                        "このゲームは v0.10.41 より前のビルドです。v0.10.41 ではゲームのカリングをエンジンが行います（画面の端でモデルが欠けなくなります。設定 > デバッグ > カリング）。これはゲームのコードに入るため、今すぐ再ビルドしますか？セーブと設定は残ります。（はい：再ビルド、" + BuildTime.Minutes(BuildTime.Estimate(settings, d.GameName, false, out known)) + "　いいえ：このままプレイ）"),
+                                                 Program.AppName, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                if (c == DialogResult.Cancel) return;
+                if (c == DialogResult.Yes) { BuildDiscs(new List<DiscInfo>(new DiscInfo[] { d }), false); return; }
+            }
             PlayInBackground(d.GameName, null, null);
+        }
+
+        // v0.10.41: a build of the US program's code (it has [Head follows camera]'s word, 0x323EA4) without [Culling]'s (0x237F30)
+        bool LacksCulling(string game)
+        {
+            try
+            {
+                string file = Path.Combine(Games.Folder(settings, game), "patches.txt");
+                if (!File.Exists(file)) return false;
+                string text = File.ReadAllText(file).ToUpperInvariant();
+                return text.Contains("00323EA4") && !text.Contains("00237F30");
+            }
+            catch (Exception) { return false; }
         }
 
         // v0.10.24: a build of the US program's code (it has [Head follows camera]'s word, 0x323EA4) without [First-person look]'s (0x17694C)
@@ -1226,6 +1248,7 @@ namespace RawDangerLauncher
                 else if (s.StartsWith("Japanese subtitles", StringComparison.OrdinalIgnoreCase)) list.Add(s);
                 else if (s.StartsWith("First-person look", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: the first-person view turns smoothly, the mouse straight in (v0.10.24)   // built in: a setting in the game, English by default (v0.10.15)
                 else if (s.StartsWith("Debug menu", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: the developers' menu answers Cross (v0.8.6)
+                else if (s.StartsWith("Culling", StringComparison.OrdinalIgnoreCase)) list.Add(s);   // built in: the game's culling through the engine, Settings > Debug (v0.10.41)
                 else if (s.StartsWith("Widescreen", StringComparison.OrdinalIgnoreCase) && (wideBox.Checked || Enhanced.Is(d))) list.Add(s);
                 else if (s.IndexOf("post", StringComparison.OrdinalIgnoreCase) >= 0) list.Add(s);   // always built in: a switch (Original PS2 Post Processing Filter, on by default)
                 else if (s.StartsWith("Skip intro logos", StringComparison.OrdinalIgnoreCase) && (logosBox.Checked || Enhanced.Is(d))) list.Add(s);

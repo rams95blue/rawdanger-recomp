@@ -180,7 +180,10 @@ bool first_view_available();
 // v0.10.36: the pause box's pages (pnach [Pause menu: PC rows] with its page words): a page of rows the box draws itself (its title
 // over PAUSE, each row's help on the box's help line, the cursor on `cursor`); on false the box's own list again
 bool pause_pages_available();
-bool hero_shadow_feet(float &x, float &y);   // v0.10.40: the point under the hero's hips on the screen (GS pixels, with the offset)
+bool hero_shadow_feet(float &x, float &y);
+void set_cull_mode(int mode);   // v0.10.41: the game's box tests (0 the game's, 1 generous: boxes 30 % larger, 2 off)
+int cull_mode();
+void cull_counts(std::uint64_t &tests, std::uint64_t &hidden);   // box tests and boxes left out since the start   // v0.10.40: the point under the hero's hips on the screen (GS pixels, with the offset)
 std::vector<float> hero_shadow_capsules();   // v0.10.38: 8 floats a limb (screen ends, radius, depths, strength)
 void set_pause_page(bool on, const std::string &title, const std::vector<std::string> &text, const std::vector<std::string> &help, int cursor);   // v0.10.33: the first-person camera's words are known (PS2_FIRST_LOOK), host call or not   // the first-person view is on (camera mode 1)
 bool first_person_body_on();

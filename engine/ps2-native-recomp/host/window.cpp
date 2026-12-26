@@ -374,7 +374,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kDebugModelsRow = static_cast<std::size_t>(-54), // v0.10.29: the developers' debug models (collision, water, triggers)
                       kDebugTextRow = static_cast<std::size_t>(-55),   // v0.10.29: the developers' debug text consoles
                       kHudShapeRow = static_cast<std::size_t>(-56),    // v0.10.29: the HUD's shape in widescreen
-                      kPreOrderRow = static_cast<std::size_t>(-57);    // v0.10.37: the GPU's palette loads after the uploads
+                      kPreOrderRow = static_cast<std::size_t>(-57),    // v0.10.37: the GPU's palette loads after the uploads
+                      kCullRow = static_cast<std::size_t>(-58),        // v0.10.41: the game's culling (system.cpp cull_call)
+                      kLiveMapAllRow = static_cast<std::size_t>(-59);  // v0.10.41: the live map with every part of the floor
 // (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
 constexpr const char *kGpuSwitchText[4] = {"GPU (merge): uploads in 8 x 8 squares (off: one thread a pixel, as before)",
                                            "GPU (merge): snapshot cut to the pages read (off: the one range, as before)",
@@ -1000,6 +1002,7 @@ bool scene_playing_bars();   // v0.10.37: by the cinema bars
 bool driving();
 }
 namespace livemap {
+bool g_all = std::getenv("PS2_LIVEMAP_ALL") != nullptr;   // v0.10.41: every part of the floor, not only the ones found (Settings > Debug)
 
 float f32(std::uint32_t a) {
     const std::uint32_t w = ps2::ld32(a);
@@ -1286,7 +1289,7 @@ void build(Page &p, std::uint32_t rec, std::uint64_t hash) {
             for (int k = 0; k < 9; ++k) std::fprintf(stderr, " %08X", ps2::ld32(a + 4 * k));
             std::fprintf(stderr, " flag %d\n", flag(static_cast<std::int32_t>(ps2::ld32(a + 8))) ? 1 : 0);
         }
-        if (s < nspr && flag(static_cast<std::int32_t>(ps2::ld32(a + 8)))) shown[s] = 1;
+        if (s < nspr && (g_all || flag(static_cast<std::int32_t>(ps2::ld32(a + 8))))) shown[s] = 1;
     }
     if (log)
         for (std::uint32_t k = 0; k < nspr; ++k) {
@@ -1326,7 +1329,7 @@ void build(Page &p, std::uint32_t rec, std::uint64_t hash) {
 std::uint64_t marks_hash(std::uint32_t rec) {
     const std::uint32_t marks = ps2::ld32(rec + 0x50), nmark = ps2::ld32(rec + 0x54);
     if (!ram(marks) || nmark > 256) return 0;
-    std::uint64_t h = 1469598103934665603ull ^ rec;
+    std::uint64_t h = (1469598103934665603ull ^ rec) + (g_all ? 0x9E3779B97F4A7C15ull : 0ull);
     for (std::uint32_t m = 0; m < nmark; ++m) h = (h ^ (flag(static_cast<std::int32_t>(ps2::ld32(marks + 0x24 * m + 8))) ? m + 1 : 0)) * 1099511628211ull;
     return h;
 }
@@ -3252,10 +3255,18 @@ void menu_paint(bool show_again) {
                                   !ps2::gpu_switch_applies(n) ? "  n/a  " : ps2::gpu_switch(n) ? "<  on  >" : "<  off >");
                     debug_row(kPreOrderRow, "GPU: palette loads after the uploads (fewer dispatches; off: in the game's order)", ps2::gpu_switch(4) ? "<  on  >" : "<  off >");
                 }
+                {   // v0.10.41: the game's culling (docs/GRAPHICS.md "How the game culls")
+                    std::uint64_t tests = 0, hidden = 0;
+                    ps2::cull_counts(tests, hidden);
+                    static const char *const kCullWords[3] = {"<  the game's  >", "<  generous  >", "<  edges kept  >"};
+                    debug_row(kCullRow, "Culling: boxes left out " + std::to_string(hidden) + " of " + std::to_string(tests) +
+                                            " tests (edges kept: never at the screen's sides, only behind the camera)", kCullWords[std::clamp(ps2::cull_mode(), 0, 2)]);
+                }
                 {
                     std::size_t kept = 0;
                     std::error_code ec;
                     kept = livemap::g_pages.size();
+                    debug_row(kLiveMapAllRow, "Live map: every part of a floor (off: the parts found, as the game's map screen)", livemap::g_all ? "<  on  >" : "<  off >");
                     debug_row(kLiveMapRow, "Live map (the floor's map built from the disc like the map screen; " + std::to_string(kept) + " floors so far)",
                               std::string("< ") + keymap::live_map_size_word(g_keys.live_map) + " >");
                     debug_row(kLiveMapZoomRow, "Live map: scale (1 is the map screen's own, 2 three quarters, 3 half)", "< " + std::to_string(g_keys.live_map_zoom) + " >");
@@ -5309,6 +5320,19 @@ void menu_command(quickmenu::Command c, int step) {
                                 " (drawn where the game's subtitles go, for 6 s)";
                 std::fprintf(stderr, "[subtitles] test line %s\n", subtitles_jp::name_at(g_sub_test - 1).c_str());
             }
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kCullRow) {   // v0.10.41
+            ps2::set_cull_mode((ps2::cull_mode() + (step < 0 ? 2 : 1)) % 3);
+            static const char *const kNotes[3] = {"Culling: the game's own box tests", "Culling: generous (each box tested 30 % larger)",
+                                                  "Culling: edges kept (models left out only behind the camera or past the far plane)"};
+            g_recomp_note = kNotes[std::clamp(ps2::cull_mode(), 0, 2)];
+            std::fprintf(stderr, "[cull] %s\n", g_recomp_note.c_str());
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kLiveMapAllRow) {   // v0.10.41
+            livemap::g_all = !livemap::g_all;
+            g_recomp_note = livemap::g_all ? "Live map: every part of each floor" : "Live map: the parts found, as the game's map screen";
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSubLogRow) {

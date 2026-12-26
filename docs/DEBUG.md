@@ -179,6 +179,42 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.41: culling reverse engineered, the logged recordings worked
+
+- **Culling** (*"Reverse engineer how the Model culling works, so it can be enhanced"*): written up in docs/GRAPHICS.md, "How the
+  game culls": the camera's four matrix sets (0x2D7D20, the tables at 0x3A83E0 / 0x3A83F0 / 0x3A8400), the map's quadtree
+  (0x2FD7D0, 0x2FD6E0, the node test 0x2D8680), the objects' box test (0x2D8720, three callers), the five inline tests of the
+  models and the vector programs' CLIP. Tests made to learn it: the clip box shrunk to 100 (the picture cut to a sharp rectangle:
+  the programs clip there), the near plane pushed to 3, 7 and 20 m (the floor cut cleanly, the hero left out whole), culling taken
+  away entirely (garbage over the screen: models behind the camera must stay out). **Settings > Debug > Culling**: the game's,
+  generous, **edges kept** (the default: no model left out at the screen's sides any more; 2 to 4 % more draws, off screen). Needs
+  a rebuild (the launcher offers it). `PS2_CULL=0|1|2`, `PS2_CULL_LOG=1` (the called tests' counts every second).
+- **The same principle on other functions**:
+  - *The guests' names* (0x406628, 140 entries: label, surname, first name, flags, number): read whole, it showed why "some females
+    dont have jiggle": the crowd's labels (Officer, Patient, Refugee, Citizen, Medical Crew, Clerk, Teacher, Group, Caster...) say
+    nothing of who wears them and were taken for men. Now a man only when the table says so (the label "Man", "Male...", a man's
+    trade, a named man), the rest by the model's shape as an unnamed one (adult heights only; minors never, as before).
+  - *The live map's pages* (0x67C294 / 0x67C298, docs/UI.md): a floor's sprites show once their mark's first flag is set (the map
+    pieces found). "Some maps are missing in the minimap" can be pieces not found yet: Settings > Debug > *Live map: every part of
+    a floor* shows them all (`PS2_LIVEMAP_ALL=1`), to tell a missing page from an unfound piece.
+  - *Frame generation and the scenes*: the made pictures rest while the cinema bars are on (500 ms): the scenes cut, fade and lay
+    their subtitles over the 3D, and the pictures made between the game's showed the lines coming and going (two recordings,
+    "blinking subtitles", "bugged subtitles"). `PS2_FRAME_GEN_SCENES=1` keeps it in scenes.
+- **The logged recordings**:
+  - *"skirt clipping player, need to account for the legs"*: the thighs are the skirt's colliders now (system.cpp `leg_range`): a
+    front tail's pitch toward the body has a ceiling that comes down as the thigh on its side swings forward, a back tail a floor
+    that goes up as it swings back; the tail is held there (the spring's overshoot went through the leg). The hero and every guest.
+  - *"first person camera is not following the player animations if debilitated"*: the first-person eye adds the head bone's
+    motion past its own slow mean (1.5 s): a limp, a sway, the bob of a hurt walk come through; a crouch or a slow lean stays the
+    game's. `PS2_FIRST_HEAD=0` turns it off.
+  - *"some chars are not following the camera vision... make it random, dynamic and immersive"* and *"BODY LANGUAGE FEATURE -
+    EXPAND"*: the guests' attention comes and goes (within 4 m and not behind them: spells of looking at the player, 1.5 to 5 s,
+    and of not, 2.5 to 6.5 s, at random, more often the nearer he is), a player running past within 5 m draws a look at once (a
+    start), away from him the head looks round a little while idle, and a small tilt now and then.
+  - *"prompts are not showing keyboards ones"*: the log shows the keyboard in use the whole run (no "a controller in use" line),
+    so the keys were sent; the recording's folder was gone, so the screen with the pad's symbol is not known yet (the prompt
+    pictures are matched by texture: one not in the list keeps the pad's). Needs that screen in a recording.
+
 ## v0.10.40: the December 26 afternoon recordings
 
 Twenty recordings and the log of that run (ps2run_2026-12-26_14-04-09.log):
