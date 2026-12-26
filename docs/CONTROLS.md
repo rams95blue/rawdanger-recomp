@@ -32,8 +32,8 @@ the camera pulls out (`PS2_FIRST_HEAD_DELAY`, steps, default 5).
 
 Hold Triangle (Right Mouse, V) and the left stick or the mouse looks around. Settings > Controls has two rows for it (v0.10.32):
 
-- **First-person view**: how wide it sees, in degrees across (keys.ini `first_person_fov = 90 deg`, or `ps2`: 58 at 16:9, the
-  same as the follow camera's). The follow camera's own width is Settings > Picture > Field of view.
+- **First-person view**: how wide it sees, in degrees across (keys.ini `first_person_fov = 90 deg`, the default since v0.10.37, or
+  `ps2`: 58 at 16:9, the same as the follow camera's). The follow camera's own width is Settings > Camera > Field of view (also 90 degrees by default since v0.10.37; `field_of_view = ps2` for the game's).
 - **Body in first person**: the hero's own arms, chest and legs when you look down (keys.ini `first_person_body = on`). The
   game hides him there; with this on his head is folded away and the eye sits a little forward over his chest. Off by default.
 

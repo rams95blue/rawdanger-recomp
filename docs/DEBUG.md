@@ -177,6 +177,15 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.37: 90 degrees, the bodies, performance
+
+- **90 degrees across by default** for the follow camera and the first-person view (keys.ini `field_of_view`, `first_person_fov`;
+  `ps2` for the game's 58 at 16:9). A keys.ini line already there is kept as it is.
+- `PS2_CLOTH_LOG=1`: every 10 frames, the hero's speed, thighs' swing, wetness and his six coat tails' angles, and each character
+  near's chains (`[cloth] ...`). `PS2_ALL_BONES_LOG=1` prints each model's roles as read now (from its tree).
+- **Fixed** (docs/ANIMATION.md, v0.10.37): no body language, cloth springs or soft regions for anyone more than 10 m up (the
+  bridge), and the roles of wading or crouched characters.
+
 ## v0.10.36: the pause box's pages, the picture's effects
 
 - **The pause box's SETTINGS, CONTROLS and DEBUG pages are drawn by the game's box code** (docs/UI.md, "The PC pages drawn by

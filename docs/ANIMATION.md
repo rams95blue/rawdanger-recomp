@@ -66,6 +66,35 @@ chain hung from a head bone is treated as hair (a softer spring, pushed by the h
 with no further change. None of the models seen so far has one; a recording with Stephanie (playing her, or near her) will show
 whether hers is made that way.
 
+**v0.10.37: the bodies read right everywhere, and more to the cloth and the soft parts**
+
+- **Fixed: above 10 m nobody had body language.** A model's roles were read only once its bones looked built (their heights
+  spread over 0.3 to 10 m), and the bones left at the model's origin were counted: on the bridge (14.7 m up) every model looked
+  unbuilt for good, so every character there lost the breathing, the skirts' and coats' springs and the soft regions. The bones at
+  the origin are no longer counted.
+- **Fixed: the roles from the tree, not from "up".** The spine was the hips' child highest up, the head the spine's next bone: a
+  hero wading or crouched (the flooded hall) had his head taken for an arm and the partner no spine at all. Now: the hips are the
+  bone with three or more children one of which leads to the chest; the chest is the first bone along it with three or more
+  children; the head is the chest's child with the smallest subtree (an arm has five or more bones). Checked on the bridge, the
+  flooded hall and the station: the heroes hips 4, chest 6, head 7; Stephanie hips 3, chest 5, head 6, six skirt chains and her
+  hair bone.
+- **The coat tails and skirts** (the hero's six chains and every character's): each chain is now moved by the acceleration of its
+  own top bone, not the hips': a turn on the spot swings the tails behind the turn, a spin flares them out (the pull toward the
+  middle at the chain's top), as the physics of a pendulum hung from a moving point. The thigh on the chain's side kicks a front
+  tail forward as it swings forward and a back tail back (only the swing: the thighs' slow mean is taken out, so sitting or
+  crouching does not hold the hem out). Soaked (the hero's wetness) the cloth swings 40 % less and settles sooner (more damping).
+  Standing, a slow breath of air moves each chain a little, each at its own time.
+- **The soft regions** (a bust's sides, long hair): gravity as the bone is turned from upright (the model is made upright, already
+  hanging): bending over or lying, the bust sags toward the ground and hanging hair falls the way the head is tilted. A bust's three
+  directions have their own springs (up and down the softest, about 2 Hz, up to 3 cm; side to side the stiffest, 2.8 Hz, 1.6 cm; in
+  and out between) and the two sides are a few per cent apart, so after a few swings they move out of step instead of as one block.
+  The region reaches 11 cm (was 8.5) and takes the torso's vertices on other bones too (at half): the women's models are low
+  (Stephanie's side of the bust is one point; the ring round it, 7 to 9 cm away, is on the spine) and the ring now follows a
+  little, so the point no longer moves alone.
+- Checked with the hero running and turning on the bridge (`PS2_CLOTH_LOG=1`): the tails trail by up to 0.2 radians running,
+  swing forward when he stops, and the thigh's kick shows on the tail on its side; Stephanie, sitting, keeps her skirt as the game
+  poses it.
+
 **Soft regions** (v0.10.26): a bust's sides and long hair cut into the head's mesh swing on springs, by moving their vertices in a
 per-character copy of the model's data (docs/MODELS.md, "Soft regions"): adult women whose models show a bust (two lobes at
 the chest) or are listed, and any model with hair hanging below and behind the head. With Body language.

@@ -8515,7 +8515,8 @@ void game_post(const std::uint32_t *p) {
     if (hwcache::g_on) hwcache::write_region(p[0], p[1], 0x00, 0, 0, w - 1, h - 1, hwcache::kCopy);
     mark_rendered(frame);
     if (g_dec_on) stamp_pages(frame, true);
-    for (std::uint32_t phase = 0; phase < 2; ++phase) {
+    const bool copy_needed = (p[7] & (7u | 18u)) != 0;   // v0.10.37: the colour grade alone reads no neighbour: one dispatch
+    for (std::uint32_t phase = copy_needed ? 0u : 1u; phase < 2; ++phase) {
         std::array<std::uint32_t, kParamStride / 4> record{};
         for (std::size_t i = 0; i < 32; ++i) record[i] = p[i];
         record[6] = phase, record[16] = 0;

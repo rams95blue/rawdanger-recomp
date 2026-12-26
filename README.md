@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/rams95blue/rawdanger-recomp/releases"><img alt="release" src="https://img.shields.io/github/v/release/rams95blue/rawdanger-recomp?style=flat-square&color=ffcc00&labelColor=141210&label=release"></a>
-  <img alt="version" src="https://img.shields.io/badge/build-v0.10.36-ffcc00?style=flat-square&labelColor=141210">
+  <img alt="version" src="https://img.shields.io/badge/build-v0.10.37-ffcc00?style=flat-square&labelColor=141210">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-ffcc00?style=flat-square&labelColor=141210">
   <img alt="engine" src="https://img.shields.io/badge/engine-ps2--native--recomp%20fork-ffcc00?style=flat-square&labelColor=141210">
   <img alt="game data" src="https://img.shields.io/badge/game%20data-not%20included-d6281c?style=flat-square&labelColor=141210">
@@ -30,7 +30,7 @@
 | | |
 |---|---|
 | **Enhanced Edition** | Built from your five discs: the US game with the European release's corrections (the "Survived" stamp, a missing newspaper document, dialogue typos) and the Japanese voices, faces, signs, logo and opening film, each switchable while you play, and **Japanese subtitles** for the voiced lines (F1 -> Settings -> Sound -> Subtitles, in the Japanese disc's own font). Runs at **60 FPS at the game's own speed** (its world, animations and camera step 60 times a second; 30 and the PS2's 20 under Advanced in the launcher), and **frame generation** draws pictures in between for 120 FPS and up. Its title reads ENHANCED EDITION with the build number. |
-| **Any resolution, any screen** | Internal resolution 1x to 8x, widescreen, full screen, Vulkan or Direct3D 12, FSR 1, anti-aliasing (SMAA, FXAA or supersampling), sharpening, field of view 80 to 150 %. |
+| **Any resolution, any screen** | Internal resolution 1x to 8x, widescreen, full screen, Vulkan or Direct3D 12, FSR 1, anti-aliasing (SMAA, FXAA or supersampling), sharpening, field of view 45 to 110 degrees across (90 by default, third and first person). |
 | **The PS2 look, kept or cleaned** | The game's own glow, tint and haze in one cheap GPU pass; ambient occlusion (up to a finer *high*), contact shadows, bloom, depth of field in scenes, camera motion blur and five colour grades (film, cold, warm, bleach bypass, noir), each a switch in Settings > Picture; softer character lighting with a rim light; a hero who looks wet when soaked, his clothes glistening; distance fog as made, light or off; rain on the lens that follows the weather; cutscene bars from none (the default) to 100 %. |
 | **Live map and a calmer HUD** | The game's own map drawn in a corner while you play (size, scale, corner, north up or turning, when it shows); the HUD keeps its 4:3 shape in widescreen and can fade while you stand still, show only when it tells you something, or hide. |
 | **Voices** | The Japanese voices as a switch, Japanese subtitles, and **Extra voices** for the 30 lines the English release left silent (AI clones of each character's English actor); sound chip voices read with cubic interpolation. |
@@ -124,7 +124,7 @@ tools...** lists them with their links and where they are found (docs/BUILD_TOOL
   the background, menu look), **Picture** (upscale filter: raw pixels, soft, sharp or FSR 1; anti-aliasing: smooth edges,
   SMAA low to ultra, FXAA, or **supersampling** (the game drawn at twice your screen's height and reduced: the only one that
   smooths every edge, at a cost in GPU time); **sharpen the picture** (off,
-  low, medium, high; off by default: the picture is crisp by itself); text and menus; **field of view** (80 % to 150 % of the game's); the **PS2 post-processing filter** (the
+  low, medium, high; off by default: the picture is crisp by itself); text and menus; **field of view** (45 to 110 degrees across, 90 by default; the game's is 58 at 16:9); the **PS2 post-processing filter** (the
   game's own glow, tint and haze; on by default: now one GPU-friendly pass, as cheap as off, and without the blurry picture
   it used to bring); **cutscene black bars** by opacity, 0 (removed: the picture fills the screen; the default since v0.10.29) up to 100 % (as
   the game draws them); rain on the lens (on by default, as hard as it rains, in gusts, heavier when the camera looks up),

@@ -2358,8 +2358,14 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
     let y = i / w;
     let fl = locate(0u, prm(0u), prm(1u), x, y);
     if (prm(6u) == 0u) {
-        scratch[prm(16u) + i] = load_at(fl, 0u);
-        scratch[prm(16u) + w * h + i] = read_sample(prm(5u), prm(4u), prm(1u), x, y, 0u);
+        // v0.10.37: the colours only for the effects that read their neighbours' (bloom, depth of field, motion blur); the depth
+        // only for those that read depth (depth of field, contact shadows)
+        if ((prm(7u) & 7u) != 0u) {
+            scratch[prm(16u) + i] = load_at(fl, 0u);
+        }
+        if ((prm(7u) & 18u) != 0u) {
+            scratch[prm(16u) + w * h + i] = read_sample(prm(5u), prm(4u), prm(1u), x, y, 0u);
+        }
         return;
     }
     let flags = prm(7u);

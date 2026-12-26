@@ -230,6 +230,38 @@ What the reports showed (an i7-12700, 64 GB, an RTX 3060 on Direct3D 12, 2x):
   instead of Direct3D 12 (Settings > Display > Graphics API; wgpu's Vulkan path issues the many small compute runs of the
   painter with less overhead on some drivers), and a look at the `[slow]` lines.
 
+## Performance (v0.10.37): the December 25 log
+
+The log of December 25 (v0.10.36, an i7-12700 with 20 threads, 64 GB, an RTX 3060 on Direct3D 12) ran at 55 fps on average with a
+1 % low of 37 fps. Every `[slow]` line of it was at 3x (after the switch from 2x at frame 16,000) and says the same: the graphics
+card busy 87 to 93 %, the drawing thread waiting for it 30 to 45 % of the time, no processor thread over 70 %. At 3x in the
+flooded hall the card is the limit, not the processor, the disc or the new effects.
+
+Where the card's time goes, measured here with `PS2_GPU_BENCH=40,3` at 3x in the flooded hall (frame 17,960 of the test states;
+the CPU Vulkan driver, so the times are far bigger than on a real card, but the shares hold):
+
+| Work | Share | What it is |
+|---|---|---|
+| The painter's drawing runs | 93 % | The engine's compute rasteriser, per sample (9 a pixel at 3x) |
+| Two runs of 778 to 788 triangles | 40 % | The flood's water: 8-bit textures, blended, alpha-tested, about 19 screens of overdraw, drawn twice (the second with the destination alpha test) |
+| The sprite-only runs | 35 % | The game's own screen passes: the last picture laid back over the new one, its glow buffers (16-bit) and the depth passes |
+| Uploads and palettes | 1 % | |
+| Ambient occlusion, the colour filter, the new effects | a few % | One pass each a frame, per game pixel |
+
+The PS2 filter switched off changes nothing there (the glow passes are not the filter's). So the frame rate at 3x in the flooded
+scenes is set by the engine's painter, which draws exactly what the PS2 draws, overdraw included; the card path that other
+emulators use (`PS2_GPU_HW=1`) is upstream's experiment and slower than the painter for now. What this version does:
+
+- **The new effects cost less**: the picture's effects copy only what they read (the colours for bloom, depth of field and
+  motion blur; the depth for depth of field and contact shadows), and the colour grade alone runs in one dispatch.
+- **The AO no longer runs four or five times a frame with the PS2 filter off** (v0.10.36; it ran on every copy of the picture).
+- **For a steady 60 in the flooded scenes on a card like the RTX 3060: 2x** (Settings > Display), or 3x elsewhere. The slow
+  renderer's hint says so when the card holds the game back for five seconds.
+
+The next step for the card is in the painter itself: the glow buffers drawn at the PS2's resolution (they are blurred anyway; at 3x
+each of their pixels is painted nine times) and a fast path for full-screen sprites that only copy and blend. Both change the
+engine's drawing core and need checks against the console's pictures; they are on the roadmap.
+
 ## More advanced graphics: what is possible (v0.10.35)
 
 The renderer draws what the PS2's graphics chip is given: triangles and sprites already on the screen, with their depth, colour and

@@ -74,7 +74,7 @@ struct Config {
 
     int menu_game_runs = 1;    // rawdanger-recomp: the game goes on behind the quick menu (off: it waits, as before)
     int filter_pass = -1;      // rawdanger-recomp: the post processing in one GPU pass (1) or drawn the game's way (0); -1: as the launcher says
-    int field_of_view = 0;     // rawdanger-recomp: the camera's horizontal field of view in degrees (0: the game's, 58 at 16:9, 45 at 4:3;
+    int field_of_view = 90;    // rawdanger-recomp: the camera's horizontal field of view in degrees (0: the game's, 58 at 16:9, 45 at 4:3; v0.10.37: 90 by default;
                                // v0.10.4: degrees, was % of the game's: an old "field_of_view = 120" is read as per cent and turned into degrees)
     int ambient_occlusion = 1; // rawdanger-recomp: 0 off, 1 light, 2 strong, 3 high (v0.10.36) (the game's depth, before its colour filter)
     // v0.10.36: the picture's effects (keys.ini bloom, depth_of_field, motion_blur, colour_grade, contact_shadows; order of
@@ -120,7 +120,7 @@ struct Config {
     int anim_layers = 1;       // rawdanger-recomp: the hero breathes, hunches when wet, shivers, leans into turns; snaps smoothed
     int wet_look = 1;          // rawdanger-recomp: the hero looks wet when the clothes are (PS2_HERO_WET, the GPU); 0 off
     int subtitles_jp = 0;      // rawdanger-recomp v0.10.15: the voiced lines' subtitles in Japanese (PS2_SUBTITLES_JP; keys.ini subtitles)
-    int first_person_fov = 0;  // rawdanger-recomp v0.10.32: the first-person view's field of view in degrees across (0: the game's, as the follow camera's at the PS2's)
+    int first_person_fov = 90; // rawdanger-recomp v0.10.32: the first-person view's field of view in degrees across (0: the game's, as the follow camera's at the PS2's; v0.10.37: 90 by default)
     int drive_steer = 1;       // v0.10.33: W drives where the car points, A / D turn it; 0: the stick picks the way to go from the camera, as on the PS2
     int drive_back = 1;        // v0.10.32: the stick pulled back reverses the car (Square, the game's brake and reverse); 0: it turns the car round, as on the PS2
     int first_person_body = 1; // v0.10.33: on by default (players looked for it); v0.10.32: the hero's body seen in the first-person view (his head hidden); 0: none, as on the PS2

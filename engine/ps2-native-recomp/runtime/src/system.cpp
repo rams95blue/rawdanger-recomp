@@ -3394,8 +3394,37 @@ struct HeroBones {
     // v0.10.24: the body's soft parts follow the steps: the upper body gives a little with each footfall and landing (a spring
     // pushed by the hips' up and down change of speed); the hands: a tremor when cold, hurt or out of breath, the fingers' fidget
     float vy = 0.0f, bounce = 0.0f, bounce_spd = 0.0f, finger_phase = 0.0f, tremor_phase = 0.0f;
+    // v0.10.37: each hanging chain moved by its own top's acceleration (a turn on the spot swings the tails, a spin flares them),
+    // kicked by the thigh on its side, heavier when soaked, a breath of air standing
+    float pivot_prev[6][3] = {}, pivot_vel[6][3] = {}, pivot_acc[6][3] = {};
+    bool have_pivot = false;
+    float breeze_phase = 0.0f;
+    float thigh_avg[2] = {};   // the thighs' slow mean: only their swing kicks (sitting or crouched they stay forward, still)
 };
 HeroBones g_hb;
+// v0.10.37: what moves a hanging chain, from the body around it (the hero's and every character's): its top's acceleration in the
+// body's frame, the thigh on its side, how wet. want: the chain's top pitch (positive: the hem trails behind) and roll (positive:
+// the hem toward the body's right)
+struct ChainPush { float pitch, roll; };
+ChainPush chain_push(const float top_acc[3], const float top_off[3], const float *forward, const float *right, float fwd_speed,
+                     const float thigh_swing[2], float wet, float breeze, int c) {
+    const float fa = top_acc[0] * forward[0] + top_acc[2] * forward[2];
+    const float sa = top_acc[0] * right[0] + top_acc[2] * right[2];
+    const float ox = top_off[0] * right[0] + top_off[2] * right[2], oz = top_off[0] * forward[0] + top_off[2] * forward[2];
+    const float ol = std::sqrt(ox * ox + oz * oz);
+    const float front = ol > 0.01f ? oz / ol : 0.0f, side = ol > 0.01f ? ox / ol : 0.0f;
+    // the thigh on the chain's side (both for one in the middle): one swinging forward pushes a front tail forward (the hem out:
+    // negative pitch), one swinging back pushes a back tail back
+    const float leg = side > 0.35f ? thigh_swing[1] : side < -0.35f ? thigh_swing[0] : 0.5f * (thigh_swing[0] + thigh_swing[1]);
+    float kick = 0.0f;
+    if (front > 0.3f) kick = -0.9f * std::max(0.0f, leg - 0.12f) * front;
+    else if (front < -0.3f) kick = 0.9f * std::max(0.0f, -leg - 0.12f) * -front;
+    const float heavy = 1.0f - 0.4f * std::clamp(wet, 0.0f, 1.0f);   // soaked cloth hangs: smaller swings
+    ChainPush p;
+    p.pitch = std::clamp((0.06f * fwd_speed + 0.035f * fa) * heavy + kick + breeze * 0.012f * std::sin(c * 1.9f), -0.35f, 0.55f);
+    p.roll = std::clamp(-0.03f * sa * heavy + breeze * 0.015f * std::sin(c * 2.7f + 1.0f), -0.3f, 0.3f);
+    return p;
+}
 std::atomic<float> g_anim_gain{[] { const char *v = std::getenv("PS2_ANIM_GAIN"); return v && *v ? static_cast<float>(std::atof(v)) : 1.0f; }()};   // debug (Settings > Debug): the layers made bigger to see them
 int hero_bone_index(std::uint32_t bone) {
     const std::uint32_t pid = ld32(g_head.player);
@@ -3478,6 +3507,7 @@ void anim_step() {
     const float dt = std::clamp(static_cast<float>(now - g_hb.frame_prev) / 60.0f, 1.0f / 60.0f, 0.25f);
     const bool fresh = g_hb.frame_prev != 0 && now > g_hb.frame_prev && now - g_hb.frame_prev < 30;
     g_hb.frame_prev = now;
+    if (!fresh) g_hb.have_pivot = false;   // (a gap: the chains' tops measured again from here)
     float hips[3];
     bone_place(4, hips);
     float l[3], r[3];
@@ -3511,21 +3541,54 @@ void anim_step() {
             g_hb.vel[k] += (v[k] - g_hb.vel[k]) * std::min(1.0f, dt * 8.0f);
             g_hb.acc[k] = (g_hb.vel[k] - before) / dt;
         }
-        // the hanging chains: a spring each, pushed back by the speed and the change of speed, swinging out in turns
+        // the hanging chains: a spring each, pushed back by the speed and by the acceleration of the chain's own top (v0.10.37:
+        // was the hips': a turn on the spot left the tails still; now the tails lag a turn and flare out in a spin), kicked by the
+        // thighs, heavier when soaked, a breath of air standing
         const float fwd_speed = g_hb.vel[0] * g_hb.forward[0] + g_hb.vel[2] * g_hb.forward[2];
-        const float fwd_acc = g_hb.acc[0] * g_hb.forward[0] + g_hb.acc[2] * g_hb.forward[2];
-        const float side_acc = g_hb.acc[0] * g_hb.right[0] + g_hb.acc[2] * g_hb.right[2];
-        for (int c = 0; c < 6; ++c) {
-            // pitch: positive turns the chain's top forward about the waist, so its hem trails behind
-            const float want[2] = {std::clamp(0.06f * fwd_speed + 0.03f * fwd_acc, -0.3f, 0.5f),
-                                   std::clamp(-0.025f * side_acc + 0.02f * std::sin(g_hb.breath_phase + c), -0.25f, 0.25f)};
+        float thigh[2] = {0.0f, 0.0f};   // (the left and right thigh's swing: knee ahead of the hip, over the thigh's length)
+        for (int s = 0; s < 2 && g_hb.count >= 16; ++s) {
+            float hp[3], kn[3];
+            bone_place(8 + 4 * s, hp), bone_place(9 + 4 * s, kn);
+            const float d[3] = {kn[0] - hp[0], kn[1] - hp[1], kn[2] - hp[2]};
+            const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            const float side = (hp[0] - hips[0]) * g_hb.right[0] + (hp[2] - hips[2]) * g_hb.right[2];
+            if (l > 0.05f && std::isfinite(l)) thigh[side > 0.0f ? 1 : 0] = (d[0] * g_hb.forward[0] + d[2] * g_hb.forward[2]) / l;
+        }
+        for (int s = 0; s < 2; ++s) {
+            g_hb.thigh_avg[s] += (thigh[s] - g_hb.thigh_avg[s]) * std::min(1.0f, dt * (g_hb.have_pivot ? 1.2f : 1000.0f));
+            thigh[s] -= g_hb.thigh_avg[s];
+        }
+        g_hb.breeze_phase = std::fmod(g_hb.breeze_phase + dt * 0.8f, 6.28318531f);
+        const float breeze = g_hb.idle * (0.5f + 0.5f * std::sin(g_hb.breeze_phase) * std::sin(g_hb.breeze_phase * 0.37f + 1.0f));
+        const float wet_cloth = g_hb.wet;
+        for (int c = 0; c < 6 && 30 + 3 * c < g_hb.count; ++c) {
+            float top[3];
+            bone_place(30 + 3 * c, top);
+            for (int k = 0; k < 3; ++k) {
+                float v = g_hb.have_pivot ? (top[k] - g_hb.pivot_prev[c][k]) / dt : 0.0f;
+                if (!std::isfinite(v) || std::fabs(v) > 20.0f) v = 0.0f;
+                const float before = g_hb.pivot_vel[c][k];
+                g_hb.pivot_vel[c][k] += (v - g_hb.pivot_vel[c][k]) * std::min(1.0f, dt * 8.0f);
+                g_hb.pivot_acc[c][k] = g_hb.have_pivot ? std::clamp((g_hb.pivot_vel[c][k] - before) / dt, -40.0f, 40.0f) : 0.0f;
+                g_hb.pivot_prev[c][k] = top[k];
+            }
+            const float off[3] = {top[0] - hips[0], top[1] - hips[1], top[2] - hips[2]};
+            const ChainPush push = chain_push(g_hb.pivot_acc[c], off, g_hb.forward, g_hb.right, fwd_speed, thigh, wet_cloth,
+                                              breeze + 0.6f * std::sin(g_hb.breath_phase + c) * g_hb.idle, c);
+            const float want[2] = {push.pitch, push.roll};
             for (int k = 0; k < 2; ++k) {
-                // stiffness 40, damping 7: a swing of about a second that settles
-                const float force = (want[k] - g_hb.sway_ang[c][k]) * 40.0f - g_hb.sway_spd[c][k] * 7.0f;
+                // stiffness 40, damping 7: a swing of about a second that settles (soaked: damped more, it settles sooner)
+                const float force = (want[k] - g_hb.sway_ang[c][k]) * 40.0f - g_hb.sway_spd[c][k] * (7.0f + 4.0f * wet_cloth);
                 g_hb.sway_spd[c][k] += force * dt;
                 g_hb.sway_ang[c][k] = std::clamp(g_hb.sway_ang[c][k] + g_hb.sway_spd[c][k] * dt, -0.6f, 0.6f);
             }
         }
+        g_hb.have_pivot = true;
+        static const bool cloth_log = std::getenv("PS2_CLOTH_LOG") != nullptr;
+        if (cloth_log && now % 10 == 0)
+            std::fprintf(stderr, "[cloth] frame %llu hero: speed %.2f thighs %+.2f %+.2f wet %.2f, tails pitch %+.3f %+.3f %+.3f %+.3f %+.3f %+.3f roll %+.3f %+.3f\n",
+                         static_cast<unsigned long long>(now), fwd_speed, thigh[0], thigh[1], wet_cloth, g_hb.sway_ang[0][0], g_hb.sway_ang[1][0],
+                         g_hb.sway_ang[2][0], g_hb.sway_ang[3][0], g_hb.sway_ang[4][0], g_hb.sway_ang[5][0], g_hb.sway_ang[0][1], g_hb.sway_ang[1][1]);
     }
     if (fresh) {
         // v0.10.24: the hips' up and down (y down): a footfall or a landing pushes the upper body's spring
@@ -3705,6 +3768,7 @@ struct Roles {
     int count = 0, hips = -1, spine = -1, chest = -1, head = -1, arm_l = -1, arm_r = -1;
     std::vector<std::vector<int>> chains;   // each: its bones from the top
     std::vector<int> hair;                  // which chains hang from the head
+    int leg[2][2] = {{-1, -1}, {-1, -1}};   // v0.10.37: the two legs' first two bones (the thigh: hip, knee)
 };
 std::unordered_map<std::uint32_t, Roles> g_roles;   // by the model's address
 const Roles &model_roles(std::uint32_t model) {
@@ -3730,42 +3794,70 @@ const Roles &model_roles(std::uint32_t model) {
     // v0.10.23: the roles are read from where the bones are; a model seen before its bones were built (a scene that has just loaded:
     // every bone at the same place) is read again later, not kept as "no head, no arms" (v0.10.22 kept it: the layers went off)
     {
+        // v0.10.37: the bones left at the model's origin (the roots before the hips: x and z exactly 0) are not counted. They made
+        // the span the height the character stands at: on the bridge (14.7 m up) every model was "not built yet" for good, and
+        // everyone above 10 m lost the layers, the skirts' springs and the soft regions
         float lo = 1e9f, hi = -1e9f;
+        int counted = 0;
         for (int i = 0; i < n; ++i) {
-            const float v = y(i);
-            if (!std::isfinite(v)) { lo = 1e9f; break; }
-            lo = std::min(lo, v), hi = std::max(hi, v);
+            const float v = y(i), vx = word_float(ld32(bones[i] + 0x40u)), vz = word_float(ld32(bones[i] + 0x48u));
+            if (!std::isfinite(v) || !std::isfinite(vx) || !std::isfinite(vz)) { lo = 1e9f; break; }
+            if (vx == 0.0f && vz == 0.0f) continue;
+            lo = std::min(lo, v), hi = std::max(hi, v), ++counted;
         }
-        if (!(hi - lo > 0.3f && hi - lo < 10.0f)) {
+        if (!(counted * 2 >= n && hi - lo > 0.3f && hi - lo < 10.0f)) {
             static Roles not_yet;
             not_yet = Roles{};
             not_yet.count = -1;
             return not_yet;
         }
     }
-    for (int i = 0; i < n && r.hips < 0; ++i) if (kids[i].size() >= 3) r.hips = i;
+    // v0.10.37: the roles from the tree alone (v0.10.23-v0.10.36 took "up" from where the bones were: a hero wading or crouched
+    // in the flooded hall had his head taken for an arm, the partner no spine at all, and both lost their layers there)
+    int size[96];
+    for (int i = n - 1; i >= 0; --i) {   // (a bone's subtree: itself and below; children come after their parent in the list)
+        size[i] = 1;
+        for (int k : kids[i]) size[i] += k > i ? size[k] : 1;
+    }
+    const auto has_branch = [&](int top) {   // a bone with three or more children in the subtree (the chest)
+        std::vector<int> todo{top};
+        for (std::size_t q = 0; q < todo.size() && q < 96; ++q) {
+            if (kids[todo[q]].size() >= 3) return true;
+            for (int k : kids[todo[q]]) todo.push_back(k);
+        }
+        return false;
+    };
+    for (int i = 0; i < n && r.hips < 0; ++i) {
+        if (kids[i].size() < 3) continue;
+        int branches = 0;
+        for (int k : kids[i]) branches += has_branch(k) ? 1 : 0;
+        if (branches == 1) r.hips = i;   // (one of its children leads to the chest; a root over the hips has the hips below)
+    }
     if (r.hips >= 0) {
-        // the spine: from the hips, the child highest up, then on while there is one higher up
+        // the spine: from the hips, the child that leads to the chest, then on to the chest (a bone with three or more children);
+        // the head is the chest's child with the smallest subtree (the arms have five or more bones; a head with hair, a few)
         std::vector<int> spine;
-        int at = r.hips;
-        for (int guard = 0; guard < 8; ++guard) {
-            int up = -1;
-            for (int k : kids[at]) if (y(k) < y(at) - 0.02f && (up < 0 || y(k) < y(up))) up = k;
-            if (up < 0) break;
-            spine.push_back(up);
-            at = up;
+        int at = -1;
+        for (int k : kids[r.hips]) if (has_branch(k)) at = k;
+        for (int guard = 0; guard < 8 && at >= 0; ++guard) {
+            spine.push_back(at);
+            if (kids[at].size() >= 3) {
+                int head = -1;
+                for (int k : kids[at]) if (head < 0 || size[k] < size[head]) head = k;
+                if (head >= 0) spine.push_back(head);
+                break;
+            }
+            int next = -1;
+            for (int k : kids[at]) if (has_branch(k)) next = k;
+            at = next;
         }
         for (int k : spine) if (kids[k].size() >= 3 && r.chest < 0) r.chest = k;
         if (r.chest >= 0 && spine.size() >= 2) {
-            // the head: the spine's bone just above the chest (v0.10.23: not the spine's end, which on a woman of the banquet hall
-            // is a bone over the head, her hair's, so the head turned was that bone); what goes on above it hangs from the head
             const auto at_chest = std::find(spine.begin(), spine.end(), r.chest);
             r.head = (at_chest != spine.end() && at_chest + 1 != spine.end()) ? *(at_chest + 1) : -1;
             for (int k : spine) { if (k == r.chest) break; r.spine = k; }
             for (int k : kids[r.chest]) {
                 if (k == r.head || std::find(spine.begin(), spine.end(), k) != spine.end()) continue;
-                const float x = word_float(ld32(bones[k] + 0x40u)) - word_float(ld32(bones[r.chest] + 0x40u));
-                (void)x;
                 if (r.arm_l < 0) r.arm_l = k; else if (r.arm_r < 0) r.arm_r = k;
             }
             // chains: the hips' children that are not the spine and do not reach the feet; the head's children
@@ -3799,6 +3891,7 @@ const Roles &model_roles(std::uint32_t model) {
             std::sort(below.begin(), below.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
             for (std::size_t b = 0; b < below.size(); ++b)
                 if (b >= 2 || below[b].first <= 0.0f) r.chains.push_back(below[b].second);
+                else if (below[b].second.size() >= 2) r.leg[b][0] = below[b].second[0], r.leg[b][1] = below[b].second[1];
             if (r.head >= 0)
                 for (int k : kids[r.head]) {
                     r.hair.push_back(static_cast<int>(r.chains.size()));
@@ -3824,6 +3917,9 @@ struct Other {
     // v0.10.24: as the hero: out of breath, hurt and cold (their own health and temperature), the shiver, the upper body giving with
     // each footfall, the arms a little behind a turn
     float exertion = 0.0f, hurt = 0.0f, cold = 0.0f, shiver = 0.0f, vy = 0.0f, bounce = 0.0f, bounce_spd = 0.0f, arm = 0.0f, arm_spd = 0.0f;
+    float pivot_prev[12][3] = {}, pivot_vel[12][3] = {}, pivot_acc[12][3] = {};   // v0.10.37: each chain's top (as the hero's)
+    bool have_pivot = false;
+    float thigh_avg[2] = {};
     bool fresh = false;
     std::uint64_t seen = 0;
 };
@@ -3927,18 +4023,46 @@ void others_step(float dt, const float player[3]) {
             const bool look = o.idle > 0.5f && d < 2.5f && d > 0.3f && (dx * o.forward[0] + dz * o.forward[2]) > 0.2f * d;
             o.gaze += ((look ? 0.6f : 0.0f) - o.gaze) * std::min(1.0f, dt * 1.2f);
         }
-        // the chains: pushed back by the speed and its change, out in turns; the hair also swings against the head's turn
+        // the chains: pushed back by the speed and by their own top's acceleration (v0.10.37, as the hero's: a turn swings them,
+        // a spin flares a skirt), kicked by the thighs; the hair also swings against the head's turn
         const float fwd_speed = o.vel[0] * o.forward[0] + o.vel[2] * o.forward[2];
         const float fwd_acc = o.acc[0] * o.forward[0] + o.acc[2] * o.forward[2];
         const float side_acc = o.acc[0] * o.right[0] + o.acc[2] * o.right[2];
+        float thigh[2] = {0.0f, 0.0f};
+        for (int s = 0; s < 2; ++s) {
+            if (r.leg[s][0] < 0) continue;
+            float hp[3], kn[3];
+            place(r.leg[s][0], hp), place(r.leg[s][1], kn);
+            const float d[3] = {kn[0] - hp[0], kn[1] - hp[1], kn[2] - hp[2]};
+            const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            const float side = (hp[0] - hips[0]) * o.right[0] + (hp[2] - hips[2]) * o.right[2];
+            if (l > 0.05f && std::isfinite(l)) thigh[side > 0.0f ? 1 : 0] = (d[0] * o.forward[0] + d[2] * o.forward[2]) / l;
+        }
+        if (!o.fresh) o.have_pivot = false;
+        for (int s = 0; s < 2; ++s) {
+            o.thigh_avg[s] += (thigh[s] - o.thigh_avg[s]) * std::min(1.0f, dt * (o.have_pivot ? 1.2f : 1000.0f));
+            thigh[s] -= o.thigh_avg[s];
+        }
         for (std::size_t c = 0; c < r.chains.size() && c < 12; ++c) {
             const bool hair = std::find(r.hair.begin(), r.hair.end(), static_cast<int>(c)) != r.hair.end();
+            float top[3];
+            place(r.chains[c][0], top);
+            for (int k = 0; k < 3; ++k) {
+                float v = o.have_pivot ? (top[k] - o.pivot_prev[c][k]) / dt : 0.0f;
+                if (!std::isfinite(v) || std::fabs(v) > 20.0f) v = 0.0f;
+                const float before = o.pivot_vel[c][k];
+                o.pivot_vel[c][k] += (v - o.pivot_vel[c][k]) * std::min(1.0f, dt * 8.0f);
+                o.pivot_acc[c][k] = o.have_pivot ? std::clamp((o.pivot_vel[c][k] - before) / dt, -40.0f, 40.0f) : 0.0f;
+                o.pivot_prev[c][k] = top[k];
+            }
+            const float off[3] = {top[0] - hips[0], top[1] - hips[1], top[2] - hips[2]};
+            const ChainPush push = hair ? ChainPush{std::clamp(0.06f * fwd_speed + 0.03f * fwd_acc, -0.3f, 0.5f), std::clamp(-0.025f * side_acc - 0.05f * o.yaw_rate, -0.3f, 0.3f)}
+                                        : chain_push(o.pivot_acc[c], off, o.forward, o.right, fwd_speed, thigh, 0.0f, 0.4f * o.idle * (0.5f + 0.5f * std::sin(o.shift * 3.0f + c)), static_cast<int>(c));
             for (std::size_t j = 0; j < r.chains[c].size() && j < 4; ++j) {
                 for (int k = 0; k < 2; ++k) {
                     float want;
                     if (j == 0) {
-                        want = k == 0 ? std::clamp(0.06f * fwd_speed + 0.03f * fwd_acc, -0.3f, 0.5f)
-                                      : std::clamp(-0.025f * side_acc - (hair ? 0.05f * o.yaw_rate : 0.0f), -0.3f, 0.3f);
+                        want = k == 0 ? push.pitch : push.roll;
                     } else {
                         want = o.ang[c][j - 1][k] * 0.55f;
                     }
@@ -3951,6 +4075,12 @@ void others_step(float dt, const float player[3]) {
                 g_other_bone[o.bones[r.chains[c][j]]] = (static_cast<std::uint32_t>(next.size()) << 8) | static_cast<std::uint32_t>(r.chains[c][j]);
             }
         }
+        o.have_pivot = true;
+        static const bool cloth_log = std::getenv("PS2_CLOTH_LOG") != nullptr;
+        if (cloth_log && now % 10 == 0 && !r.chains.empty())
+            std::fprintf(stderr, "[cloth] frame %llu character %06X: speed %.2f thighs %+.2f %+.2f, %zu chains, first pitch %+.3f roll %+.3f, last %+.3f %+.3f\n",
+                         static_cast<unsigned long long>(now), ch, fwd_speed, thigh[0], thigh[1], r.chains.size(), o.ang[0][0][0], o.ang[0][0][1],
+                         o.ang[std::min<std::size_t>(r.chains.size(), 12) - 1][0][0], o.ang[std::min<std::size_t>(r.chains.size(), 12) - 1][0][1]);
         for (int part : {r.spine, r.chest, r.head, r.arm_l, r.arm_r})
             if (part >= 0) g_other_bone[o.bones[part]] = (static_cast<std::uint32_t>(next.size()) << 8) | static_cast<std::uint32_t>(part);
         next.push_back(o);
@@ -4366,15 +4496,18 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
         SoftRegion reg;
         reg.bone = r.chest, reg.kind = 0;
         for (int c = 0; c < 3; ++c) reg.centre[c] = side_c[s][c] / side_n[s];
-        const float radius = 0.085f;
+        // v0.10.37: 11 cm (was 8.5) and the torso's vertices on other bones too (at half): the women's models are low (Stephanie's
+        // side of the bust is one point, its four strip copies; the ring round it, 7 to 9 cm away, is on the spine): the ring now
+        // follows a little, so the point no longer moves alone like a tent pole
+        const float radius = 0.11f;
         for (const V &v : all) {
-            if (v.wc < 0.3f) continue;
+            if (v.wh > 0.3f) continue;   // (never the head's)
             // (an egg: half the reach upward, so a collar, a bow or a badge above stays put; y is down)
             const float dx = v.p[0] - reg.centre[0], dy = (v.p[1] - reg.centre[1]) * (v.p[1] < reg.centre[1] ? 2.0f : 1.0f), dz = v.p[2] - reg.centre[2];
             const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
             if (dist >= radius || front(v.p) < front(reg.centre) - 0.06f) continue;
             const float t = 1.0f - dist / radius;
-            const float g = v.wc * t * t * (3.0f - 2.0f * t);
+            const float g = std::max(v.wc, 0.5f) * t * t * (3.0f - 2.0f * t);
             if (g < 0.02f) continue;
             reg.verts.push_back({v.at, {static_cast<std::int16_t>(ld16(v.at)), static_cast<std::int16_t>(ld16(v.at + 2)), static_cast<std::int16_t>(ld16(v.at + 4))}, g / v.scale, v.scale});
         }
@@ -4598,19 +4731,27 @@ void soft_step_inner(float dt) {
             // the world's acceleration in the bone's bind space (the rotation's rows are the bind axes in the world)
             float ab[3];
             for (int i = 0; i < 3; ++i) ab[i] = r.a[0] * rot[i][0] + r.a[1] * rot[i][1] + r.a[2] * rot[i][2];
+            // v0.10.37: gravity as the bone is turned from upright (the model is made upright, its shape already hanging): bending
+            // over, lying, a head tilted: the soft part sags or the hair hangs toward the ground (y down: gravity +9.8 in y)
+            for (int i = 0; i < 3; ++i) ab[i] -= 9.8f * rot[i][1] * (r.kind == 0 ? 0.6f : 0.5f) - (i == 1 ? 9.8f * (r.kind == 0 ? 0.6f : 0.5f) : 0.0f);
             // a bust: about 2.5 Hz, lightly damped (it swings two or three times after a step); hair: about 1.3 Hz, softer
-            // (a walk's footfalls, 2-4 m/s2 at the chest about twice a second, swing a bust by 1-2 cm; a run's, up to the limit)
-            const float stiff = r.kind == 0 ? 250.0f : 70.0f, damp = r.kind == 0 ? 8.0f : 5.0f, push = r.kind == 0 ? 0.5f : 0.8f;
-            const float limit = r.kind == 0 ? 0.025f : 0.06f;
+            // (a walk's footfalls, 2-4 m/s2 at the chest about twice a second, swing a bust by 1-2 cm; a run's, up to the limit).
+            // v0.10.37: a bust per axis (up and down the softest, 2 Hz; side to side the stiffest, 2.8 Hz; in and out between), and
+            // the two sides a few per cent apart, so they drift out of step after a few swings instead of moving as one block
+            const float side_tune = r.kind == 0 ? (r.centre[0] > 0.0f ? 1.04f : 0.96f) : 1.0f;
+            const float stiff3[3] = {r.kind == 0 ? 310.0f : 70.0f, r.kind == 0 ? 165.0f : 60.0f, r.kind == 0 ? 240.0f : 75.0f};
+            const float damp = r.kind == 0 ? 7.0f : 5.0f, push = r.kind == 0 ? 0.5f : 0.8f;
+            const float limit3[3] = {r.kind == 0 ? 0.016f : 0.06f, r.kind == 0 ? 0.03f : 0.05f, r.kind == 0 ? 0.022f : 0.06f};
             const int sub = 4;
             const float h = dt / sub;
             for (int n = 0; n < sub; ++n)
                 for (int k = 0; k < 3; ++k) {
-                    r.v[k] += (-stiff * r.d[k] - damp * r.v[k] - push * ab[k]) * h;
+                    r.v[k] += (-stiff3[k] * side_tune * r.d[k] - damp * r.v[k] - push * ab[k]) * h;
                     r.d[k] += r.v[k] * h;
                 }
-            const float len = std::sqrt(r.d[0] * r.d[0] + r.d[1] * r.d[1] + r.d[2] * r.d[2]);
-            if (len > limit) for (int k = 0; k < 3; ++k) r.d[k] *= limit / len, r.v[k] *= 0.5f;
+            // (an ellipsoid limit: each axis its own reach; the speed halved where it is met, a soft stop)
+            const float e = std::sqrt((r.d[0] / limit3[0]) * (r.d[0] / limit3[0]) + (r.d[1] / limit3[1]) * (r.d[1] / limit3[1]) + (r.d[2] / limit3[2]) * (r.d[2] / limit3[2]));
+            if (e > 1.0f) for (int k = 0; k < 3; ++k) r.d[k] /= e, r.v[k] *= 0.5f;
             float off[3] = {r.d[0] * g, r.d[1] * g, r.d[2] * g};
             if (test) {   // (PS2_SOFT_TEST: the region pushed up by 8 cm, and a bust's also forward, to see which vertices move)
                 const float swing = std::sin(static_cast<float>(now) * 0.2f) > 0.0f ? 1.0f : 0.0f;
