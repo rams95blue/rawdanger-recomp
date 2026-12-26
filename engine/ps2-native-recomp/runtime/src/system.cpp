@@ -64,6 +64,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #endif
 
@@ -4564,6 +4565,10 @@ float mouth(int who) {
     return a + (b - a) * f * f;   // (held on the letter, moving to the next at its end)
 }
 }  // namespace talk
+// v0.10.45: models whose head is part of the chest's piece (nothing on the head bone: the low-poly "Man" models), found by the
+// soft regions' read (soft_build); their head's turns go on the chest bone instead (a recording: "add body language support for
+// theses low poly static npcs")
+std::unordered_set<std::uint32_t> g_headless_models;
 struct Other {
     std::uint32_t model = 0, ch = 0;
     int index = -1;                       // v0.10.42: the character's number (the speaker's nods)
@@ -4575,6 +4580,9 @@ struct Other {
     float ang[12][4][2] = {}, spd[12][4][2] = {};   // the chains' joints (up to 4 each): two angles, a spring each
     // v0.10.24: as the hero: out of breath, hurt and cold (their own health and temperature), the shiver, the upper body giving with
     // each footfall, the arms a little behind a turn
+    bool partner = false;                 // v0.10.45: a hero beside the player (the heroes' layouts keep worn things: the partner)
+    float look_at[3] = {};                // v0.10.45: where the head turns when it looks (the player, or whoever speaks)
+    float concern = 0.0f;                 // v0.10.45: the partner's worry for a hurt, cold or soaked player (eased)
     float wet = 0.0f, wet_want = 0.0f, wet_check = 0.0f;   // v0.10.42: their top's wetness (the heroes' layouts keep worn things; the people around none), eased
     float exertion = 0.0f, hurt = 0.0f, cold = 0.0f, shiver = 0.0f, vy = 0.0f, bounce = 0.0f, bounce_spd = 0.0f, arm = 0.0f, arm_spd = 0.0f;
     float pivot_prev[12][3] = {}, pivot_vel[12][3] = {}, pivot_acc[12][3] = {};   // v0.10.37: each chain's top (as the hero's)
@@ -4697,7 +4705,9 @@ void others_step(float dt, const float player[3]) {
                 o.wet_check = 0.5f, o.wet_want = 0.0f;
                 for (std::uint32_t c = 0; c < 235; ++c)
                     if (ld32(g_head.table + 4u * c) == ch) {
-                        if (worn_wetness(static_cast<std::int32_t>(c), t, 8) > 0) o.wet_want = std::clamp(t[0], 0.0f, 1.0f);
+                        const int nw = worn_wetness(static_cast<std::int32_t>(c), t, 8);
+                        if (nw > 0) o.wet_want = std::clamp(t[0], 0.0f, 1.0f);
+                        o.partner = nw > 0;
                         break;
                     }
             }
@@ -4722,9 +4732,27 @@ void others_step(float dt, const float player[3]) {
         // Within 4 m and not behind: spells of looking (1.5 to 5 s) and of not (2.5 to 6.5 s) at random, more often the nearer he is;
         // a player running past within 5 m draws a look at once (a start); away from him the head looks round a little while idle,
         // and tilts now and then
+        // v0.10.45 (asked: "refine body language ... RE player and partner system"): two more. (1) Listening: while someone speaks
+        // a line (talk: the message window's speaker) within 6 m, the others turn their heads to him or her, not to the player, in
+        // spells as long as the line; the speaker's own head is left to the nods. (2) The partner (a hero beside the player: the
+        // heroes' layouts are the ones with worn things in the thing pool) watches the player from farther (8 m), more often, and
+        // longer when the player is hurt, cold or soaked (the concern rises with the player's own state, the hero's body layers').
+        float target[3] = {player[0], player[1], player[2]};
+        bool listening = false;
+        if (talk::g_line.who >= 0 && talk::g_line.who != o.index && talk::mouth(talk::g_line.who) > 0.0f) {
+            const std::uint32_t sp = ld32(g_head.table + 4u * static_cast<std::uint32_t>(talk::g_line.who));
+            if (in_ram(sp)) {
+                const float sx = word_float(ld32(sp + 0x40)), sy = word_float(ld32(sp + 0x44)), sz = word_float(ld32(sp + 0x48));
+                const float ex = sx - hips[0], ez = sz - hips[2];
+                if (std::isfinite(sx) && ex * ex + ez * ez < 36.0f && ex * ex + ez * ez > 0.09f) target[0] = sx, target[1] = sy, target[2] = sz, listening = true;
+            }
+        }
+        o.concern += (((o.partner ? 1.0f : 0.0f) * std::clamp(g_hb.hurt + 0.6f * g_hb.cold + 0.3f * g_hb.wet, 0.0f, 1.0f)) - o.concern) * std::min(1.0f, dt * 0.4f);
+        std::copy(target, target + 3, o.look_at);
         {
-            const float dx = player[0] - hips[0], dz = player[2] - hips[2], d = std::sqrt(dx * dx + dz * dz);
-            const bool can = o.idle > 0.3f && d < 4.0f && d > 0.3f && (dx * o.forward[0] + dz * o.forward[2]) > -0.2f * d;
+            const float dx = target[0] - hips[0], dz = target[2] - hips[2], d = std::sqrt(dx * dx + dz * dz);
+            const float reach = listening ? 6.0f : o.partner ? 8.0f : 4.0f;
+            const bool can = (o.idle > 0.3f || listening) && d < reach && d > 0.3f && (dx * o.forward[0] + dz * o.forward[2]) > -0.2f * d;
             o.att_t -= dt;
             if (o.att_t <= 0.0f) {
                 const float r = other_random(o);
@@ -4732,13 +4760,14 @@ void others_step(float dt, const float player[3]) {
                     o.att_on = false, o.att_t = 2.5f + 4.0f * r;
                     o.look_yaw = (other_random(o) - 0.5f) * 1.1f;   // (where the eyes go next, looking round)
                 } else {
-                    o.att_on = other_random(o) < (d < 2.0f ? 0.8f : d < 4.0f ? 0.5f : 0.2f);
-                    o.att_t = o.att_on ? 1.5f + 3.5f * r : 1.0f + 2.0f * r;
+                    o.att_on = other_random(o) < std::min(1.0f, (d < 2.0f ? 0.8f : d < 4.0f ? 0.5f : 0.2f) + (o.partner ? 0.25f + 0.4f * o.concern : 0.0f));
+                    o.att_t = o.att_on ? (1.5f + 3.5f * r) * (1.0f + o.concern) : (1.0f + 2.0f * r) * (1.0f - 0.5f * o.concern);
                 }
             }
             if (g_player_speed > 3.0f && d < 5.0f && o.startle < 0.05f) o.startle = 1.0f, o.att_on = true, o.att_t = std::max(o.att_t, 2.0f);
             o.startle = std::max(0.0f, o.startle - dt * 0.5f);
-            const float want = can && o.att_on ? 0.55f + 0.3f * o.startle : 0.0f;
+            if (listening) o.att_on = true, o.att_t = std::max(o.att_t, 0.5f);
+            const float want = can && o.att_on ? std::min(0.95f, 0.55f + 0.3f * o.startle + 0.15f * o.concern + (listening ? 0.2f : 0.0f)) : 0.0f;
             o.gaze += (want - o.gaze) * std::min(1.0f, dt * (o.startle > 0.5f ? 4.0f : 1.2f));
             o.wander += ((o.att_on ? 0.0f : o.look_yaw * o.idle) - o.wander) * std::min(1.0f, dt * 0.8f);
             o.tilt_t -= dt;
@@ -4825,6 +4854,24 @@ void other_layers(std::uint32_t bone, std::uint32_t where, bool body) {
     if (it == g_roles.end()) return;
     const Roles &r = it->second;
     const float g = g_anim_gain.load(std::memory_order_relaxed);
+    // v0.10.45: a model with its head on the chest's piece: the head's turns (looking, listening, nodding, tilting) go on the chest
+    // bone, at 60 % (the whole upper body turns a little: its head cannot alone)
+    const bool headless = g_headless_models.count(o.model) != 0;
+    if (headless && i == r.chest && body) {
+        const float k = 0.6f * g;
+        if (o.talking > 0.01f) body_turn_axes(bone, o.right, o.forward, (o.speak - 0.35f) * 0.06f * o.talking * k, std::sin(o.shift * 3.0f) * 0.025f * o.talking * k, 0.0f);
+        if (std::fabs(o.tilt) > 1e-3f) body_turn_axes(bone, o.right, o.forward, 0.0f, o.tilt * k, 0.0f);
+        const float up[3] = {0.0f, 1.0f, 0.0f};
+        if (std::fabs(o.wander) * (1.0f - o.gaze) > 1e-3f) rotate_rows(bone, up, o.wander * (1.0f - o.gaze) * k);
+        if (o.gaze > 0.01f) {
+            const float hx = -word_float(ld32(bone + 0x30)), hz = -word_float(ld32(bone + 0x38));
+            const float px = word_float(ld32(bone + 0x40)), pz = word_float(ld32(bone + 0x48));
+            float d = std::atan2(o.look_at[0] - px, o.look_at[2] - pz) - std::atan2(hx, hz);
+            while (d > 3.14159265f) d -= 6.28318531f;
+            while (d < -3.14159265f) d += 6.28318531f;
+            if (std::fabs(d) < 1.6f && hx * hx + hz * hz > 0.01f) rotate_rows(bone, up, std::clamp(d, -0.6f, 0.6f) * o.gaze * k);
+        }
+    }
     // v0.10.42: whoever speaks nods a little with the open syllables and tilts the head slowly (a few degrees; in scenes too)
     if (i == r.head && o.talking > 0.01f) {
         const float nod = (o.speak - 0.35f) * 0.06f * o.talking, tilt = std::sin(o.shift * 3.0f) * 0.025f * o.talking;
@@ -4858,8 +4905,7 @@ void other_layers(std::uint32_t bone, std::uint32_t where, bool body) {
             rotate_rows(bone, up, o.wander * (1.0f - o.gaze) * g);
         }
         if (o.gaze > 0.01f) {
-            float pl[3];
-            bone_place(4, pl);   // (the player's hips)
+            float pl[3] = {o.look_at[0], o.look_at[1], o.look_at[2]};   // (v0.10.45: the player's hips, or whoever speaks)
             const float hx = -word_float(ld32(bone + 0x30)), hz = -word_float(ld32(bone + 0x38));
             const float px = word_float(ld32(bone + 0x40)), pz = word_float(ld32(bone + 0x48));
             float d = std::atan2(pl[0] - px, pl[2] - pz) - std::atan2(hx, hz);
@@ -5352,6 +5398,7 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
         int on_head = 0;
         for (std::size_t q = 0; q < all.size(); ++q) head_w[q] = all[q].wh, on_head += all[q].wh >= 0.9f;
         if (on_head < 8 && r.chest >= 0) {
+            g_headless_models.insert(model);
             head_bone = r.chest;
             for (std::size_t q = 0; q < all.size(); ++q) head_w[q] = all[q].wc >= 0.9f && all[q].p[1] <= head[1] + 0.02f ? 1.0f : 0.0f;
         }

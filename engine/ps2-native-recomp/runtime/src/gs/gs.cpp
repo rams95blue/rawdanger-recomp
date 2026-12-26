@@ -1220,6 +1220,7 @@ namespace hudfade {
 std::atomic<int> g_alpha{128};
 std::uint32_t g_lo = 0, g_hi = 0;
 std::uint32_t g_font = 0, g_font_clut = 0;   // the game's font sheet in that range: only with this palette is it the HUD's ("Dry")
+std::uint32_t g_text[4] = {};                // v0.10.45: sheets in that range that are texts only (the message windows' font)
 bool g_read = false;
 void read_env() {
     if (!g_read) {
@@ -1236,6 +1237,16 @@ void read_env() {
             g_font = static_cast<std::uint32_t>(std::strtoul(v, &end, 16));
             if (end && *end == ':') g_font_clut = static_cast<std::uint32_t>(std::strtoul(end + 1, nullptr, 16));
         }
+        // v0.10.45: PS2_HUD_TEXT=SHEET[,SHEET...] (hex): sheets in the HUD's range that only ever hold texts (Raw Danger: 3718, the
+        // message windows' and subtitles' font); never the HUD
+        if (const char *v = std::getenv("PS2_HUD_TEXT"))
+            for (int i = 0; i < 4 && *v;) {
+                char *end = nullptr;
+                const unsigned long t = std::strtoul(v, &end, 16);
+                if (end == v) break;
+                g_text[i++] = static_cast<std::uint32_t>(t);
+                v = *end ? end + 1 : end;
+            }
     }
 }
 bool known() { read_env(); return g_hi > g_lo; }
@@ -1250,6 +1261,13 @@ bool is_hud(const State &s, int needed, int &x0, int &x1, int &ofx, std::uint64_
     if (((c.frame >> 16) & 0x3Fu) != 10u) return false;   // not the 640-wide picture
     const std::uint32_t tbp = static_cast<std::uint32_t>(c.tex0 & 0x3FFFu);
     if (tbp < g_lo || tbp >= g_hi) return false;
+    // v0.10.45 (recordings: "flashing subtitles", "subtitles blinking", "weird graphical glitches"): the HUD is 2D, drawn with UV
+    // coordinates. The range also holds the floor's light patches (0x3753, 3D fans with perspective) and the message windows' font
+    // (0x3718): a subtitle's letters at the left and right of its line and the patches' pieces in a bottom corner were taken for
+    // the HUD, narrowed to 3/4 towards the edge (the line's ends drawn twice, apart) and faded with the dynamic HUD (they came and went)
+    if (!(attr & 0x100u)) return false;
+    for (const std::uint32_t t : g_text)
+        if (t && tbp == t) return false;
     if (g_font && tbp == g_font && static_cast<std::uint32_t>((c.tex0 >> 37) & 0x3FFFu) != g_font_clut) return false;   // a text, not the HUD
     ofx = static_cast<int>(c.xyoffset & 0xFFFFu);
     const int ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
@@ -1259,7 +1277,14 @@ bool is_hud(const State &s, int needed, int &x0, int &x1, int &ofx, std::uint64_
         const int x = (static_cast<int>(s.queue[i].x) - ofx) >> 4, y = (static_cast<int>(s.queue[i].y) - ofy) >> 4;
         x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y);
     }
-    return y0 >= 340 && !(x1 > 180 && x0 < 460);   // in a bottom corner
+    const bool corner = y0 >= 340 && !(x1 > 180 && x0 < 460);   // in a bottom corner
+    if (static const bool log = std::getenv("PS2_HUD_LOG") != nullptr; log && corner && ps2::frame_count() % 30 == 0) {
+        int y1 = -(1 << 30);
+        for (int i = 0; i < needed; ++i) y1 = std::max(y1, (static_cast<int>(s.queue[i].y) - ofy) >> 4);
+        std::fprintf(stderr, "[hud] tbp %X clut %X piece %d..%d x %d..%d y, uv %u,%u, z %08X, a %u, rgb %u %u %u, prim %llX, corner %d\n", tbp, static_cast<unsigned>((c.tex0 >> 37) & 0x3FFFu), x0, x1, y0, y1, s.queue[0].u >> 4, s.queue[0].v >> 4,
+                     s.queue[0].z, s.queue[0].a, s.queue[0].r, s.queue[0].g, s.queue[0].b, static_cast<unsigned long long>(attr), corner ? 1 : 0);
+    }
+    return corner;
 }
 // false: leave the draw out
 [[gnu::noinline]] bool step(State &s, int needed) {

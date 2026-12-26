@@ -179,6 +179,16 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.45: the flashing subtitles found, listening and the partner, the low-poly people's heads
+
+| Note | Done |
+|---|---|
+| flashing subtitles (since December 24, "something in the PS2 filter") | found with the recording's own pictures (frames\\*.qoi: the subtitle cut at both ends, then gone) and reproduced with the launcher's HUD settings: the HUD's texture range (PS2_HUD_TEX 3700-3800) also holds the message windows' font (0x3718) and the floor's light patches (0x3753). A subtitle's letters at the left and right of its line (and the patches' pieces in a bottom corner) were taken for the HUD: narrowed to 3/4 towards the edge (the line's ends drawn twice, apart) and faded with the dynamic HUD (so they came and went). The HUD is now 2D only (UV coordinates; the patches are 3D) and `PS2_HUD_TEXT=3718` (the launcher) names the font that is a text only. The same was behind "weird graphical glitches" at the bottom corners in the rain |
+| refine body language, the player and partner system | listening: while someone speaks a line within 6 m, the others turn their heads to the speaker (the message window's speaker, talk), not to the player, as long as the line lasts. The partner (a hero beside the player: the heroes' layouts are the ones with worn things in the thing pool) watches the player from 8 m, more often, and longer and more intently when the player is hurt, cold or soaked |
+| body language for the low-poly static people | their head is part of the chest's piece (nothing is skinned to the head bone), so the head's turns did nothing: looks, listening, nods and tilts go on the chest bone at 60 % for them |
+
+Debug: `PS2_HUD_LOG=1` (each 30th frame, every piece taken for the HUD: sheet, palette, place, alpha).
+
 ## v0.10.44: upstream merged, the map-select crash guarded, the evening recordings
 
 **Upstream ps2-native-recomp merged** (83 changes up to `8e7b63b`, engine/FORK.md): VU0 and vector-program fixes, a lighter film
