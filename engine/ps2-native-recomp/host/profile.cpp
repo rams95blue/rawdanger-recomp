@@ -137,3 +137,7 @@ void write_profile(const char *path) {
     for (const auto &[name, hits] : outside) std::fprintf(f, "@ %llu %s\n", static_cast<unsigned long long>(hits), name.c_str());
     std::fclose(f);
 }
+
+// rawdanger-recomp v0.10.43: the slow watchdog's burst (host/profile.hpp) is Windows only for now
+void profile_note_thread() {}
+bool profile_burst(const std::string &, double) { return false; }

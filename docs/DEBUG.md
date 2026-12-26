@@ -179,6 +179,22 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.43: lips, nods, short hair for everyone, crouched body language, the slow watchdog
+
+| Asked | Done |
+|---|---|
+| a better facial expressions system and lip dubbing | Reverse engineered first: the faces are painted, with no face bones; the game itself swaps the face's textures (the eyes blink, the mouth shows open with teeth on voiced lines: seen frame by frame on the Del Ray reception line). Added: the **jaw** of every model (the head's front vertices in the lowest third of the face, the chin most, the neck's ring little) moves down and back with a timeline made from the line's own text, so it follows the words for voiced and dubbed lines alike: open on vowels (a most, i least), shut on m, b, p, nearly on f, v, half on other consonants, a pause at a comma and a longer one at a full stop, about 14 letters a second; a line waiting for Cross keeps the mouth shut once said. The speaker comes from the message window itself (no hook needed): the windows' list 0x629720, +0x6C the line, +0x74 how many wait, +0x78 the lines (0x58 each, +4 the record: +0 the flags, low byte the speaking character's number, 0xFF the player's; +4 the text; +8 the voice's name). `PS2_TALK="WINDOWS,PLAYER"` (the launcher: `629720,48F3E4`), `PS2_TALK_LOG=1` (each line with its speaker and length) |
+| body language | whoever speaks nods a little on the open syllables and tilts the head slowly (a few degrees), in scenes too (the people around: the hero's head is the camera's) |
+| crouch animations have body language? | they had all of it, made for standing: now the crouch is measured (the hips over the lowest toe, 0.9 m standing, 0.5 m crouched) and crouched the standing weight shift mostly goes, a small uneven balancing sway from foot to foot replaces it, and the breath shows in the back |
+| hair physics on every person | most models have no long hair and no hair bones: the back and the crown of the head's own mesh is now a region of its own (short hair: 4 to 6 mm at most, about 2 Hz, the farther back and higher the more, never the face). The low-poly people ("Man", 1,200 vertices, no spine) carry the head on the chest bone: their head is found by height, and their short hair goes on the chest bone |
+| low resolution mode | (for testing here: the harness runs at 1x already) |
+| a watchdog that reads memory when performance is bad, to reverse engineer after | Settings > Debug **Slow watchdog** (keys.ini `slow_watch`, on). Once a second, in the game itself (its game scene, no menu, 20 s after a start or a state load) it reads the console frames that ran, the game's steps against the steps it waits for (the vblanks a step it keeps), the window's frame rate, CPU and GPU, the threads' loads, the culling's box tests of that second and the shapes drawn a frame. Four slow seconds in a row (under 90 %) write `reports\<time>_f<frame>_slow`: report.state (the machine at that moment, to load and reverse engineer the place), the card, the picture, the log, **slow.txt** (why, the map by the game's own table, the scene, camera and player, the settings, the last 20 seconds of numbers) and on Windows **profile.txt** (the emulation thread sampled for 5 s: its busiest functions, the recompiled game's named by address). At most three a run, three minutes apart. Send those folders: they are what to reverse engineer next |
+
+Audio levels (`ps2::iop::spu2::levels`: each core's streamed input and voices, eased) are measured for later use; the text
+timeline is what moves the lips now (the game's voices and its music share core 0's voices).
+
+The recordings are now read from `RawDanger-Enhanced-OLD\reports`.
+
 ## v0.10.42: quit rows, warp, low resolution, Amber's soft regions, the December 26 evening recordings
 
 New in Settings > Debug:

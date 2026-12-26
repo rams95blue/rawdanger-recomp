@@ -187,7 +187,12 @@ struct WarpMap { std::uint32_t area = 0, a = 0, b = 0; std::string name; };
 std::vector<WarpMap> warp_maps();
 bool warp_available();
 bool request_warp(const WarpMap &m, int gate);
-int warp_state();   // 0 idle, 1-4 under way, 11 done, 9 not from the game, 8 the map select did not come
+int warp_state();
+std::string map_now();   // v0.10.43: the map running, by the game's table ("" unknown)
+// v0.10.43: the slow watchdog's report: a problem report (the state, the card, the picture, the log) into reports\<folder> with
+// `note` as slow.txt; false while one is waiting. reports_path(): that reports folder
+bool request_report(const std::string &folder, const std::string &note);
+std::string reports_path();   // 0 idle, 1-4 under way, 11 done, 9 not from the game, 8 the map select did not come
 void set_title_row(int state);   // v0.10.42: the title screen's list: 0 as the game draws it, 1 higher with EXIT, 2 EXIT chosen, 3 higher (gs.cpp)
 int pause_pc_rows();   // v0.10.42: the PC rows of the pause box (4 with QUIT TO DESKTOP, 3 in an older build)   // v0.10.42: the pause box's QUIT TO DESKTOP row asks again (its first Cross)
 void set_cull_mode(int mode);   // v0.10.41: the game's box tests (0 the game's, 1 generous: boxes 30 % larger, 2 off)

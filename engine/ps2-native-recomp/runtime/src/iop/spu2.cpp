@@ -917,6 +917,7 @@ void note_batch(const std::int32_t (&peak_pre)[2], std::int32_t peak_out) {
     bump(g_totals.batches);
 }
 
+std::atomic<float> g_levels[4] = {};   // rawdanger-recomp v0.10.42 (levels())
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
     std::int16_t out[kBatch * 2];
@@ -962,6 +963,16 @@ void tick() {
         // full master volume 0x7FFE): a report for Ace Combat 04's bomb impacts (up to 15 voices of one rumble, hard right) gave a sum of
         // 83203, which wrapped negative, so the right side jumped between full positive and full negative (a loud crackle).
         render_input(c, in, c ? nullptr : rings[0][0], c ? nullptr : rings[0][1]);
+        if (output) {   // rawdanger-recomp v0.10.42: the levels (levels() below)
+            std::int64_t si = 0, sv = 0;
+            for (unsigned n = 0; n < kBatch; ++n)
+                si += std::abs(in[0][n]) + std::abs(in[1][n]), sv += std::abs(clamp16(dry[0][n])) + std::abs(clamp16(dry[1][n]));
+            const float li = static_cast<float>(si) / (2.0f * kBatch * 32768.0f), lv = static_cast<float>(sv) / (2.0f * kBatch * 32768.0f);
+            for (int q = 0; q < 2; ++q) {
+                const float now = q ? lv : li, was = g_levels[c * 2 + q].load(std::memory_order_relaxed);
+                g_levels[c * 2 + q].store(was + (now - was) * (now > was ? 0.35f : 0.08f), std::memory_order_relaxed);
+            }
+        }
         for (unsigned side = 0; side < 2; ++side) {
             const std::int32_t from_core0 = static_cast<std::int16_t>(k.avol[side]);
             for (unsigned n = 0; n < kBatch; ++n) {
@@ -1658,6 +1669,9 @@ bool volume_set(std::uint32_t reg) { return (reg & 0x8000u) || (reg & 0x7FFFu); 
 
 // The sound part of the problem report: plain lines (indented four spaces) that tell from one report whether the game's sound driver
 // starts voices, whether sound data reached the sound memory, whether the stream (auto-DMA) goes on and whether anything comes out.
+void levels(float out[4]) {
+    for (int i = 0; i < 4; ++i) out[i] = g_levels[i].load(std::memory_order_relaxed);
+}
 std::string summary() {
     constexpr auto kRelaxed = std::memory_order_relaxed;
     const std::uint64_t now = kernel::now();

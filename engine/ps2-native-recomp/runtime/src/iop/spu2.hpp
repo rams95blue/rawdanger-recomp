@@ -28,5 +28,8 @@ std::string summary();
 void set_sink(std::function<void(const std::int16_t *samples, std::size_t frames)> sink);
 // v0.10.29 saved the voices with one more field in them: a load that fails is tried again with this on (system.cpp, load_state)
 void load_v1029_layout(bool on);
+// rawdanger-recomp v0.10.42: how loud each core's streamed input (ADMA) and voices are now (0 ... 1, the mean of the samples'
+// size, eased), for the lip movement of whoever speaks (system.cpp talk); [0] [1] core 0 input / voices, [2] [3] core 1's
+void levels(float out[4]);
 
 }

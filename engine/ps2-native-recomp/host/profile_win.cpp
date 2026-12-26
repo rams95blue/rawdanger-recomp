@@ -250,6 +250,9 @@ void start_profile(std::uint64_t from_frame) {
     };
 }
 
+namespace {
+void write_samples(const char *path, const std::vector<Sample> &g_samples, std::size_t total);
+}
 void write_profile(const char *path) {
     g_running.store(false);
     if (g_thread.joinable()) g_thread.join();
@@ -257,7 +260,49 @@ void write_profile(const char *path) {
         CloseHandle(g_target);
         g_target = nullptr;
     }
-    const std::size_t total = g_count.load();
+    write_samples(path, g_samples, g_count.load());
+}
+
+// rawdanger-recomp v0.10.43: the slow watchdog's burst (host/profile.hpp): the emulation thread noted once, then sampled for a few
+// seconds by a thread of its own whenever the watchdog asks, the list written as write_profile's
+namespace {
+HANDLE g_burst_target = nullptr;
+std::atomic<bool> g_burst_busy{false};
+}
+void profile_note_thread() {
+    if (g_burst_target) return;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_burst_target,
+                         THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0))
+        g_burst_target = nullptr;
+}
+bool profile_burst(const std::string &path, double seconds) {
+    if (!g_burst_target || g_burst_busy.exchange(true)) return false;
+    std::thread([path, seconds]() {
+        std::vector<Sample> samples;
+        samples.reserve(static_cast<std::size_t>(seconds * 1100.0) + 16);
+        timeBeginPeriod(1);
+        const ULONGLONG until = GetTickCount64() + static_cast<ULONGLONG>(seconds * 1000.0);
+        while (GetTickCount64() < until) {
+            Sample s{};
+            if (SuspendThread(g_burst_target) != static_cast<DWORD>(-1)) {
+                CONTEXT c{};
+                c.ContextFlags = CONTEXT_FULL;
+                const bool got = GetThreadContext(g_burst_target, &c) != 0;
+                if (got) s.pc = static_cast<std::uintptr_t>(c.Rip), s.caller = *reinterpret_cast<const std::uintptr_t *>(c.Rsp);
+                ResumeThread(g_burst_target);
+                if (got) samples.push_back(s);
+            }
+            Sleep(1);
+        }
+        timeEndPeriod(1);
+        write_samples(path.c_str(), samples, samples.size());
+        g_burst_busy.store(false);
+    }).detach();
+    return true;
+}
+
+namespace {
+void write_samples(const char *path, const std::vector<Sample> &g_samples, std::size_t total) {
     std::FILE *f = std::fopen(path, "w");
     if (!f) return;
     const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(GetModuleHandleA(nullptr));
@@ -321,3 +366,4 @@ void write_profile(const char *path) {
         if (shown++ < 60) std::fprintf(f, "%5.1f%% %7llu  %s\n", percent(hits), static_cast<unsigned long long>(hits), name.c_str());
     std::fclose(f);
 }
+}  // namespace

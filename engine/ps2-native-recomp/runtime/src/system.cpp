@@ -135,6 +135,12 @@ std::vector<Event> g_events;
 std::atomic<bool> g_halted{false};  // set by the window thread when it is closed, read by the emulation thread (and the vector unit loops)
 std::string g_halt_reason;
 std::uint64_t g_frames = 0;
+// v0.10.42: who speaks now (the lip movement, talk below): the speaking character's number from the line's record (0xFF: the
+// player's), whether the line is voiced, and the frame it came up and was last typed
+std::atomic<int> g_talk_who{-1};
+std::atomic<bool> g_talk_voiced{false};
+std::atomic<std::uint64_t> g_talk_since{0}, g_talk_seen{0};
+std::uint32_t g_talk_record = 0;
 std::uint64_t g_iop_synced = 0;
 bool g_state_request = false;
 bool g_file_state_request = false;  // the request is for --save-state, not (only) for a key
@@ -3130,6 +3136,31 @@ std::vector<WarpMap> warp_maps() {
     return out;
 }
 bool warp_available() { return warp::spec().set; }
+// v0.10.43: the map running now (the place the game keeps 16 bytes before the map select's: area and the map's numbers), by the
+// table's name ("AREA02\\M2_03_00"), "" where unknown
+std::string map_now() {
+    const warp::Spec &s = warp::spec();
+    if (!s.set) return {};
+    const std::uint32_t area = ld32(s.sel - 0x10), a = ld32(s.sel - 0x0C), b = ld32(s.sel - 0x08);
+    for (const WarpMap &m : warp_maps())
+        if (m.area == area && m.a == a && m.b == b) return m.name + " (gate " + std::to_string(static_cast<std::int32_t>(ld32(s.sel - 0x04))) + ")";
+    return "area " + std::to_string(area) + " map " + std::to_string(a) + "-" + std::to_string(b);
+}
+#ifndef __EMSCRIPTEN__
+bool request_report(const std::string &folder, const std::string &note) {   // v0.10.43: the slow watchdog
+    {
+        std::lock_guard<std::mutex> hold(quick::g_report_named_lock);
+        if (!quick::g_report_named.empty()) return false;
+        quick::g_report_named = folder, quick::g_report_note = note;
+    }
+    quick_request(QuickKey::report);
+    return true;
+}
+std::string reports_path() { return os::utf8(quick::reports_dir()); }
+#else
+bool request_report(const std::string &, const std::string &) { return false; }
+std::string reports_path() { return {}; }
+#endif
 bool request_warp(const WarpMap &m, int gate) { return warp::request(m.area, m.a, m.b, gate); }
 int warp_state() { const int p = warp::g_phase.load(); return p ? p : warp::g_result.load() == 0 ? 0 : 10 + warp::g_result.load(); }
 int pause_pc_rows() { return pause_rows::pc_rows(); }
@@ -3718,6 +3749,7 @@ struct HeroBones {
     float vel[3] = {}, acc[3] = {};                         // the hips' speed and its change (metres a second, eased)
     float sway_ang[6][2] = {}, sway_spd[6][2] = {};         // v0.10.0: the six hanging chains (bones 30-47 in threes): two angles each
     float idle = 0.0f, lean = 0.0f, wet = 0.0f, cold = 0.0f;   // eased
+    float crouch = 0.0f;                                    // v0.10.42: how crouched (the hips over the toes), eased
     float right[3] = {1, 0, 0}, forward[3] = {0, 0, -1};    // the body's, from the shoulders (last step)
     // v0.10.21, Body language: what the body keeps from the last seconds
     float exertion = 0.0f;                                  // out of breath after running (0 ... 1, builds in ~8 s of running, ~12 s to go)
@@ -3968,6 +4000,15 @@ void anim_step() {
     if (!std::isfinite(turn)) turn = 0.0f;
     const float ease = std::min(1.0f, dt * 3.0f);
     g_hb.idle += ((speed < 0.25f ? 1.0f : 0.0f) - g_hb.idle) * ease;
+    {   // v0.10.42 (asked: "crouch animations have body language applied?"): the hips' height over the lowest toe (y down); standing
+        // about 0.9 m, crouched 0.5 m or less
+        float toe = -1e9f;
+        for (int b : {10, 11, 14, 15})
+            if (b < g_hb.count) { float p[3]; bone_place(b, p); if (std::isfinite(p[1])) toe = std::max(toe, p[1]); }
+        const float h = toe > -1e8f ? toe - hips[1] : 1.0f;
+        const float want = std::isfinite(h) ? std::clamp((0.78f - h) / 0.26f, 0.0f, 1.0f) : 0.0f;
+        g_hb.crouch += (want - g_hb.crouch) * std::min(1.0f, dt * 4.0f);
+    }
     g_hb.lean += (std::clamp(turn * std::min(speed, 6.0f) * 0.02f, -0.14f, 0.14f) - g_hb.lean) * ease;
     const float w = hero_wetness();
     g_hb.wet += ((w > 0.0f ? w : 0.0f) - g_hb.wet) * std::min(1.0f, dt * 0.5f);
@@ -4072,8 +4113,13 @@ float breath_now() {   // -1 ... 1 scaled: how far into a breath (deeper out of 
 void anim_layers(int i, std::uint32_t bone) {
     const float g = g_anim_gain.load(std::memory_order_relaxed);
     if (i == 5) {   // the spine: the lean into turns, half the hunch, the weight shifting standing still, carried on by starts and stops
-        const float shift = std::sin(g_hb.shift_phase) * 0.025f * g_hb.idle;
-        body_turn(bone, (0.05f * g_hb.wet + g_hb.mom_ang + 0.05f * g_hb.hurt + 0.03f * g_hb.exertion * g_hb.idle) * g, (g_hb.lean + shift) * g, 0.0f);
+        // (v0.10.42, crouched: the standing weight shift mostly gone, a small balancing sway from foot to foot instead, a little
+        // quicker and uneven, and the breath seen in the back)
+        const float c = g_hb.crouch;
+        const float shift = std::sin(g_hb.shift_phase) * 0.025f * g_hb.idle * (1.0f - 0.75f * c);
+        const float balance = c * g_hb.idle * (0.010f * std::sin(g_hb.drift_phase[1] * 9.0f) + 0.005f * std::sin(g_hb.drift_phase[0] * 13.0f));
+        const float back_breath = c * breath_now() * 0.010f;
+        body_turn(bone, (0.05f * g_hb.wet + g_hb.mom_ang + 0.05f * g_hb.hurt + 0.03f * g_hb.exertion * g_hb.idle + back_breath) * g, (g_hb.lean + shift + balance) * g, 0.0f);
     } else if (i >= 30 && i < 48) {   // a hanging chain (coat tails, the skirt): its first joint's spring, then the two below it
         const int c = (i - 30) / 3, j = (i - 30) % 3;
         if (j == 0) body_turn(bone, g_hb.sway_ang[c][0] * g, g_hb.sway_ang[c][1] * g, 0.0f);
@@ -4271,8 +4317,91 @@ const Roles &model_roles(std::uint32_t model) {
                      r.spine, r.chest, r.head, r.arm_l, r.arm_r, r.chains.size(), r.hair.size(), r.ok ? "" : ": left as the game makes it");
     return g_roles[model] = r;
 }
+// v0.10.42 (asked: "lip dubbing"): the lips of whoever speaks. Reverse engineered: the message windows (a list from 0x629720,
+// +4 the next) keep the line shown at +0x6C, how many wait at +0x74 and the lines at +0x78 (0x58 bytes each, +4 the record: +0 the
+// flags, low byte the speaking character's number, 0xFF the player's, byte 2 the kind, 2 a choice; +4 the text; +8 the voice's
+// name). A new record starts the line; the mouth then follows its text letter by letter at a speaking pace (about 14 letters a
+// second, a pause at a comma and a longer one at a full stop): open on a vowel (a most, i least), shut on m, b and p, nearly shut
+// on f and v, half on the other consonants, almost shut between words. It works for voiced and unvoiced (dubbed) lines alike; a
+// line waiting for Cross keeps the mouth shut once its text is said. PS2_TALK="WINDOWS,PLAYER" (Raw Danger US: "629720,48F3E4").
+namespace talk {
+struct Spec { bool set = false; std::uint32_t windows = 0, player = 0; };
+const Spec &spec() {
+    static const Spec s = [] {
+        Spec r;
+        unsigned long a = 0, b = 0;
+        if (const char *e = std::getenv("PS2_TALK"); e && std::sscanf(e, "%lx,%lx", &a, &b) == 2) r = {true, static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b)};
+        return r;
+    }();
+    return s;
+}
+struct Line { std::uint32_t record = 0; int who = -1; std::string text; std::vector<float> at; std::uint64_t start = 0; };
+Line g_line;
+std::uint64_t g_polled = ~0ull;
+void poll() {
+    const Spec &s = spec();
+    if (!s.set || g_polled == g_frames) return;
+    g_polled = g_frames;
+    std::uint32_t w = ld32(s.windows);
+    for (int n = 0; n < 4 && w >= 0x100000u && w < 0x2000000u; ++n, w = ld32(w + 4)) {
+        const std::uint32_t line = ld32(w + 0x6C);
+        if (ld32(w + 0x74) == 0 || line >= 32) continue;
+        const std::uint32_t rec = ld32(w + 0x78 + line * 0x58 + 4);
+        if (rec < 0x100000u || rec >= 0x2000000u) continue;
+        const std::uint32_t flags = ld32(rec);
+        if (((flags >> 16) & 0xFFu) == 2u) continue;   // (a choice: shown, not said)
+        if (rec == g_line.record) return;
+        Line l;
+        l.record = rec, l.start = g_frames;
+        l.who = static_cast<int>((flags & 0xFFu) == 0xFFu ? ld32(s.player) & 0xFFu : flags & 0xFFu);
+        const std::uint32_t t = ld32(rec + 4);
+        for (std::uint32_t i = 0; i < 300 && t >= 0x100000u && t + i < 0x2000000u; ++i) {
+            const char ch = static_cast<char>(ld8(t + i));
+            if (!ch) break;
+            l.text.push_back(ch);
+        }
+        float when = 0.0f;   // (seconds: each letter's start)
+        for (char ch : l.text) {
+            l.at.push_back(when);
+            when += (ch == '.' || ch == '!' || ch == '?') ? 0.30f : (ch == ',' || ch == ';' || ch == ':') ? 0.18f : ch == '\n' ? 0.05f : 1.0f / 14.0f;
+        }
+        l.at.push_back(when);
+        g_line = std::move(l);
+        static const bool log = std::getenv("PS2_TALK_LOG") != nullptr;
+        if (log) std::fprintf(stderr, "[talk] frame %llu character %d says (%.1f s): %s\n", static_cast<unsigned long long>(g_frames), g_line.who, when, g_line.text.c_str());
+        return;
+    }
+}
+float shape(char ch) {
+    switch (ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch) {
+    case 'a': return 1.0f;
+    case 'o': return 0.85f;
+    case 'e': return 0.7f;
+    case 'u': return 0.55f;
+    case 'i': case 'y': return 0.5f;
+    case 'm': case 'b': case 'p': return 0.0f;
+    case 'f': case 'v': return 0.15f;
+    case ' ': return 0.1f;
+    case '.': case ',': case '!': case '?': case ';': case ':': case '\n': case '-': return 0.0f;
+    default: return ch >= 0 && std::isalpha(static_cast<unsigned char>(ch)) ? 0.35f : 0.1f;
+    }
+}
+// how open this character's mouth should be now (0 ... 1)
+float mouth(int who) {
+    if (who < 0 || who != g_line.who || g_line.text.empty()) return 0.0f;
+    const float t = static_cast<float>(g_frames - g_line.start) / 60.0f - 0.15f;   // (the window opens first)
+    if (t < 0.0f || t >= g_line.at.back()) return 0.0f;
+    const std::size_t i = static_cast<std::size_t>(std::upper_bound(g_line.at.begin(), g_line.at.end(), t) - g_line.at.begin()) - 1;
+    if (i >= g_line.text.size()) return 0.0f;
+    const float span = g_line.at[i + 1] - g_line.at[i], f = span > 0.0f ? (t - g_line.at[i]) / span : 0.0f;
+    const float a = shape(g_line.text[i]), b = i + 1 < g_line.text.size() ? shape(g_line.text[i + 1]) : 0.0f;
+    return a + (b - a) * f * f;   // (held on the letter, moving to the next at its end)
+}
+}  // namespace talk
 struct Other {
     std::uint32_t model = 0, ch = 0;
+    int index = -1;                       // v0.10.42: the character's number (the speaker's nods)
+    float speak = 0.0f, talking = 0.0f;   // v0.10.42: the mouth's opening followed, and whether it speaks now (eased)
     std::uint32_t bones[96] = {};
     float hips_prev[3] = {}, vel[3] = {}, acc[3] = {};
     float right[3] = {1, 0, 0}, forward[3] = {0, 0, -1};
@@ -4407,6 +4536,13 @@ void others_step(float dt, const float player[3]) {
                     }
             }
             o.wet += (o.wet_want - o.wet) * std::min(1.0f, dt * 0.5f);
+            // v0.10.42: speaking (talk): the head nods a little on the open syllables, in scenes too (other_layers)
+            if (o.index < 0)
+                for (std::uint32_t c = 0; c < 235; ++c)
+                    if (ld32(g_head.table + 4u * c) == ch) { o.index = static_cast<int>(c); break; }
+            const float mo = talk::mouth(o.index);
+            o.speak += (mo - o.speak) * std::min(1.0f, dt * 10.0f);
+            o.talking += ((mo > 0.05f ? 1.0f : 0.0f) - o.talking) * std::min(1.0f, dt * (mo > 0.05f ? 4.0f : 1.0f));
         }
         o.shiver = std::fmod(o.shiver + dt * 6.28318531f * 7.0f, 6.28318531f);
         std::copy(hips, hips + 3, o.hips_prev);
@@ -4523,6 +4659,11 @@ void other_layers(std::uint32_t bone, std::uint32_t where, bool body) {
     if (it == g_roles.end()) return;
     const Roles &r = it->second;
     const float g = g_anim_gain.load(std::memory_order_relaxed);
+    // v0.10.42: whoever speaks nods a little with the open syllables and tilts the head slowly (a few degrees; in scenes too)
+    if (i == r.head && o.talking > 0.01f) {
+        const float nod = (o.speak - 0.35f) * 0.06f * o.talking, tilt = std::sin(o.shift * 3.0f) * 0.025f * o.talking;
+        body_turn_axes(bone, o.right, o.forward, nod * g, tilt * g, 0.0f);
+    }
     if (!body) {   // (v0.10.37: a scene, a fixed camera, the first-person view: the chains only, the body as the game makes it)
         for (std::size_t c = 0; c < r.chains.size() && c < 12; ++c)
             for (std::size_t j = 0; j < r.chains[c].size() && j < 4; ++j)
@@ -4695,6 +4836,8 @@ struct SoftModel {
     std::uint32_t span = 0;   // the model file's length (to the next one)
     std::vector<std::uint32_t> bones;
     float wet = 0.0f, wet_want = 0.0f, wet_check = 0.0f;   // v0.10.42: the top's wetness (heroes' layouts; 0 for the people around), eased
+    int index = -1;                                         // v0.10.42: the character's number (the speaker's lips)
+    float jaw = 0.0f, jaw_spd = 0.0f;                       // v0.10.42: the mouth's opening (0 ... 1), a quick spring
 };
 std::unordered_map<std::uint32_t, SoftModel> g_soft;   // by the character's record
 std::atomic<bool> g_soft_on{[] { const char *v = std::getenv("PS2_SOFT"); return !(v && *v == '0'); }()};
@@ -4934,6 +5077,13 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
                 for (const V &v : all)
                     if (v.p[1] > chest[1] - 0.30f && v.p[1] < chest[1] + 0.25f && std::fabs(v.p[0]) < 0.22f)
                         std::fprintf(stderr, "[softv] %+.3f %+.3f %+.3f wc %.2f ws %.2f wh %.2f\n", v.p[0], v.p[1], v.p[2], v.wc, v.ws, v.wh);
+            {
+                int nh = 0;
+                float hy0 = 1e9f, hy1 = -1e9f, hz0 = 1e9f, hz1 = -1e9f;
+                for (const V &v : all)
+                    if (v.wh >= 0.9f) ++nh, hy0 = std::min(hy0, v.p[1]), hy1 = std::max(hy1, v.p[1]), hz0 = std::min(hz0, v.p[2]), hz1 = std::max(hz1, v.p[2]);
+                std::fprintf(stderr, "[soft]   head bone at y %.3f z %.3f: %d vertices on it, y %.3f..%.3f z %.3f..%.3f\n", head[1], head[2], nh, hy0, hy1, hz0, hz1);
+            }
             std::fprintf(stderr, "[soft]   chest y %.3f (bone %d, spine %d, head %d): %d vertices in its band, %d on the chest, the most on it %.2f, on the spine %.2f; vertices y %.2f..%.2f\n",
                          chest[1], r.chest, r.spine, r.head, band, heavy, best_wc, best_ws, ymin, ymax);
         }
@@ -5027,6 +5177,80 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
             m.regions.push_back(std::move(reg));
         }
     }
+    // v0.10.42: the low-poly people (the "Man" models: 1,200 vertices, no spine) have nothing on the head bone: the head is part of
+    // the chest's piece. For them the head is what lies above the head bone's height on the chest bone, and their short hair and jaw
+    // regions go on the chest bone (it carries the head's mesh)
+    int head_bone = r.head;
+    std::vector<float> head_w(all.size());
+    {
+        int on_head = 0;
+        for (std::size_t q = 0; q < all.size(); ++q) head_w[q] = all[q].wh, on_head += all[q].wh >= 0.9f;
+        if (on_head < 8 && r.chest >= 0) {
+            head_bone = r.chest;
+            for (std::size_t q = 0; q < all.size(); ++q) head_w[q] = all[q].wc >= 0.9f && all[q].p[1] <= head[1] + 0.02f ? 1.0f : 0.0f;
+        }
+    }
+    // v0.10.42 (a recording: "hair physics should works on every person"): short hair. Most models have no long hair (nothing
+    // hangs below and behind the head) and no hair bones: their hair is the back and the crown of the head's own mesh. Those
+    // vertices (on the head bone, behind its middle, from the nape up) are a region of their own, kind 2: a few millimetres at most,
+    // stiffer and quicker than long hair, the farther back and the higher the more, the face never (nothing in front of the bone)
+    if (std::none_of(m.regions.begin(), m.regions.end(), [](const SoftRegion &g) { return g.kind == 1; })) {
+        SoftRegion reg;
+        reg.bone = head_bone, reg.kind = 2;
+        float c[3] = {}, n = 0.0f;
+        for (std::size_t q = 0; q < all.size(); ++q) {
+            const V &v = all[q];
+            const float behind = front(head) - 0.01f - front(v.p), up = head[1] + 0.07f - v.p[1];   // (y down)
+            if (head_w[q] < 0.9f || behind <= 0.0f || up <= 0.0f || v.p[1] < head[1] - 0.32f) continue;
+            const float g = std::clamp(behind / 0.08f, 0.0f, 1.0f) * (0.35f + 0.65f * std::clamp(up / 0.22f, 0.0f, 1.0f));
+            if (g < 0.05f) continue;
+            reg.verts.push_back({v.at, {static_cast<std::int16_t>(ld16(v.at)), static_cast<std::int16_t>(ld16(v.at + 2)), static_cast<std::int16_t>(ld16(v.at + 4))}, g / v.scale, v.scale});
+            for (int k = 0; k < 3; ++k) c[k] += v.p[k];
+            n += 1.0f;
+        }
+        if (reg.verts.size() >= 4) {
+            for (int k = 0; k < 3; ++k) reg.centre[k] = c[k] / n;
+            float most = 0.0f;   // (the fullest vertex moves the region's whole offset)
+            for (const SoftVert &v : reg.verts) most = std::max(most, v.gain * scale_of(v));
+            if (most > 0.0f)
+                for (SoftVert &v : reg.verts) v.gain /= most;
+            m.regions.push_back(std::move(reg));
+        }
+    }
+    // v0.10.42 (asked: "a better facial expressions system and lip dubbing"): the jaw. The faces are painted (no face bones, the mouth
+    // is in the head's texture), so the lips are moved as the head's mesh: its front vertices in the lowest third of the face (the
+    // chin and the lower lip's row) are a region of their own, kind 3, moved down and a little back as the mouth opens (talk below)
+    {
+        float ymin = 1e9f, ymax = -1e9f;
+        for (std::size_t q = 0; q < all.size(); ++q)
+            if (const V &v = all[q]; head_w[q] >= 0.9f && front(v.p) - front(head) > 0.02f && v.p[1] > head[1] - 0.32f && v.p[1] < head[1] + 0.10f) ymin = std::min(ymin, v.p[1]), ymax = std::max(ymax, v.p[1]);
+        SoftRegion reg;
+        reg.bone = head_bone, reg.kind = 3;
+        const float face = ymax - ymin;
+        if (log) std::fprintf(stderr, "[soft]   the face's front: y %.3f..%.3f (%.3f)\n", ymin, ymax, face);
+        if (face > 0.04f && face < 0.40f) {
+            float c[3] = {}, n = 0.0f;
+            for (std::size_t q = 0; q < all.size(); ++q) {
+            const V &v = all[q];
+                if (head_w[q] < 0.9f || front(v.p) - front(head) <= 0.02f || v.p[1] < ymin || v.p[1] > ymax) continue;
+                const float low = (v.p[1] - (ymax - 0.34f * face)) / (0.34f * face);   // (0 at two thirds down the face, 1 at the chin; y down)
+                if (low <= 0.0f) continue;
+                // (the chin most, about 60 % down the zone; the neck's ring under it little: it stretches, it does not talk)
+                const float gain = std::clamp(1.0f - std::fabs(std::clamp(low, 0.0f, 1.0f) - 0.6f) / 0.6f, 0.15f, 1.0f);
+                reg.verts.push_back({v.at, {static_cast<std::int16_t>(ld16(v.at)), static_cast<std::int16_t>(ld16(v.at + 2)), static_cast<std::int16_t>(ld16(v.at + 4))}, gain / v.scale, v.scale});
+                for (int k = 0; k < 3; ++k) c[k] += v.p[k];
+                n += 1.0f;
+            }
+            if (reg.verts.size() >= 2) {
+                for (int k = 0; k < 3; ++k) reg.centre[k] = c[k] / n;
+                float most = 0.0f;
+                for (const SoftVert &v : reg.verts) most = std::max(most, v.gain * scale_of(v));
+                if (most > 0.0f)
+                    for (SoftVert &v : reg.verts) v.gain /= most;
+                m.regions.push_back(std::move(reg));
+            }
+        }
+    }
     for (const auto &[call, end] : pieces) {
         bool has = false;
         for (const SoftRegion &reg : m.regions)
@@ -5035,7 +5259,7 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
     }
     if (log)
         for (const SoftRegion &reg : m.regions)
-            std::fprintf(stderr, "[soft]   %s on bone %d: %zu vertices around (%.3f, %.3f, %.3f)\n", reg.kind == 0 ? "bust side" : "hair", reg.bone,
+            std::fprintf(stderr, "[soft]   %s on bone %d: %zu vertices around (%.3f, %.3f, %.3f)\n", reg.kind == 0 ? "bust side" : reg.kind == 1 ? "hair" : reg.kind == 2 ? "short hair" : "jaw", reg.bone,
                          reg.verts.size(), reg.centre[0], reg.centre[1], reg.centre[2]);
     return true;
 }
@@ -5099,6 +5323,12 @@ void soft_step(float dt) {
     g_soft_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
 }
 void soft_step_inner(float dt) {
+    if (static const bool talk_log = std::getenv("PS2_TALK_LOG") != nullptr; talk_log && g_frames % 10 == 0) {
+        float lv[4];
+        iop::spu2::levels(lv);
+        std::fprintf(stderr, "[talk] frame %llu who %d (since %llu, seen %llu) levels in0 %.4f v0 %.4f in1 %.4f v1 %.4f\n", static_cast<unsigned long long>(g_frames), g_talk_who.load(),
+                     static_cast<unsigned long long>(g_talk_since.load()), static_cast<unsigned long long>(g_talk_seen.load()), lv[0], lv[1], lv[2], lv[3]);
+    }
     const bool on = g_soft_on.load(std::memory_order_relaxed) && g_anim_on.load(std::memory_order_relaxed) && ld32(g_head.when) == g_head.when_value;
     if (!on) {
         for (auto &[ch, m] : g_soft) soft_restore(m);
@@ -5181,6 +5411,7 @@ void soft_step_inner(float dt) {
             for (std::uint32_t c = 0; c < 235; ++c)
                 if (ld32(g_head.table + 4u * c) == ch) {
                     float t[8];
+                    m.index = static_cast<int>(c);
                     if (worn_wetness(static_cast<std::int32_t>(c), t, 8) > 0) m.wet_want = std::clamp(t[0], 0.0f, 1.0f);
                     break;
                 }
@@ -5204,7 +5435,21 @@ void soft_step_inner(float dt) {
         for (const auto &[off, bytes] : m.moved) std::memcpy(copy + off, src + off, bytes);   // (only these pieces are drawn from it)
         const bool test = g_soft_test == 999 || (g_soft_test == -2 && ch == g_soft_nearest) ||
                           [&] { for (std::uint32_t c = 0; c < 235; ++c) if (ld32(g_head.table + 4u * c) == ch) return g_soft_test == static_cast<int>(c); return false; }();
+        talk::poll();
         for (SoftRegion &r : m.regions) {
+            if (r.kind == 3) {   // v0.10.42: the jaw (talk above): a quick, well damped spring toward the mouth's opening
+                const float want = talk::mouth(m.index);
+                m.jaw_spd += ((want - m.jaw) * 900.0f - m.jaw_spd * 50.0f) * dt;
+                m.jaw = std::clamp(m.jaw + m.jaw_spd * dt, -0.1f, 1.2f);
+                const float off[3] = {0.0f, 0.0075f * m.jaw, 0.0025f * m.jaw};   // (down and back: y down, the front is -z)
+                for (const SoftVert &v : r.verts)
+                    for (int k = 0; k < 3; ++k) {
+                        const float moved = static_cast<float>(v.orig[k]) + off[k] * v.gain;
+                        const std::int16_t nv = static_cast<std::int16_t>(std::clamp(std::lround(moved), -32768l, 32767l));
+                        std::memcpy(copy + (v.at - m.file) + 2u * k, &nv, 2);
+                    }
+                continue;
+            }
             float w[3], rot[3][3];
             soft_world(m, r, w, rot);
             if (!std::isfinite(w[0]) || !std::isfinite(w[1]) || !std::isfinite(w[2])) continue;
@@ -5247,7 +5492,7 @@ void soft_step_inner(float dt) {
             }
             // v0.10.37: gravity as the bone is turned from upright (the model is made upright, its shape already hanging): bending
             // over, lying, a head tilted: the soft part sags or the hair hangs toward the ground (y down: gravity +9.8 in y)
-            const float sag = r.kind == 0 ? 0.6f : 0.5f * (1.0f + 0.6f * m.wet);   // (v0.10.42: wet hair hangs heavier)
+            const float sag = r.kind == 0 ? 0.6f : r.kind == 2 ? 0.15f : 0.5f * (1.0f + 0.6f * m.wet);   // (v0.10.42: wet hair hangs heavier)
             for (int i = 0; i < 3; ++i) ab[i] -= 9.8f * rot[i][1] * sag - (i == 1 ? 9.8f * sag : 0.0f);
             // a bust: about 2.5 Hz, lightly damped (it swings two or three times after a step); hair: about 1.3 Hz, softer
             // (a walk's footfalls, 2-4 m/s2 at the chest about twice a second, swing a bust by 1-2 cm; a run's, up to the limit).
@@ -5259,9 +5504,14 @@ void soft_step_inner(float dt) {
             const float wet = m.wet;
             const float side_tune = r.kind == 0 ? (r.centre[0] > 0.0f ? 1.04f : 0.96f) : 1.0f;
             const float wet_k = r.kind == 0 ? 1.0f + 0.5f * wet : 1.0f - 0.3f * wet, wet_reach = 1.0f - 0.35f * wet;
-            const float stiff3[3] = {(r.kind == 0 ? 310.0f : 70.0f) * wet_k, (r.kind == 0 ? 165.0f : 60.0f) * wet_k, (r.kind == 0 ? 240.0f : 75.0f) * wet_k};
-            const float damp = (r.kind == 0 ? 7.0f : 5.0f) * (1.0f + 0.8f * wet), push = r.kind == 0 ? 0.5f : 0.8f;
-            const float limit3[3] = {(r.kind == 0 ? 0.016f : 0.06f) * wet_reach, (r.kind == 0 ? 0.03f : 0.05f) * wet_reach, (r.kind == 0 ? 0.022f : 0.06f) * wet_reach};
+            // (short hair, kind 2: about 2 Hz, 4 to 6 mm at most)
+            static constexpr float kStiff[3][3] = {{310.0f, 165.0f, 240.0f}, {70.0f, 60.0f, 75.0f}, {170.0f, 150.0f, 170.0f}};
+            static constexpr float kLimit[3][3] = {{0.016f, 0.03f, 0.022f}, {0.06f, 0.05f, 0.06f}, {0.006f, 0.004f, 0.006f}};
+            static constexpr float kDamp[3] = {7.0f, 5.0f, 6.0f}, kPush[3] = {0.5f, 0.8f, 0.3f};
+            const int kd = std::clamp(r.kind, 0, 2);
+            const float stiff3[3] = {kStiff[kd][0] * wet_k, kStiff[kd][1] * wet_k, kStiff[kd][2] * wet_k};
+            const float damp = kDamp[kd] * (1.0f + 0.8f * wet), push = kPush[kd];
+            const float limit3[3] = {kLimit[kd][0] * wet_reach, kLimit[kd][1] * wet_reach, kLimit[kd][2] * wet_reach};
             const int sub = 4;
             const float h = dt / sub;
             for (int n = 0; n < sub; ++n)
@@ -5275,7 +5525,7 @@ void soft_step_inner(float dt) {
             float off[3] = {r.d[0] * g, r.d[1] * g, r.d[2] * g};
             if (shake) {
                 char line[160];
-                std::snprintf(line, sizeof line, "%s%s %+5.1f %+5.1f %+5.1f mm", g_soft_status.empty() ? "" : ";", r.kind == 0 ? (r.centre[0] > 0.0f ? "bust left" : "bust right") : "long hair",
+                std::snprintf(line, sizeof line, "%s%s %+5.1f %+5.1f %+5.1f mm", g_soft_status.empty() ? "" : ";", r.kind == 0 ? (r.centre[0] > 0.0f ? "bust left" : "bust right") : r.kind == 1 ? "long hair" : "short hair",
                               r.d[0] * 1000.0f, r.d[1] * 1000.0f, r.d[2] * 1000.0f);
                 std::lock_guard<std::mutex> hold(g_soft_status_lock);
                 g_soft_status += line;
@@ -5298,7 +5548,7 @@ void soft_step_inner(float dt) {
         if (log && now % 30 == 0)
             for (const SoftRegion &r : m.regions)
                 std::fprintf(stderr, "[soft] frame %llu character %06X %s: offset (%+.1f %+.1f %+.1f) mm, acceleration (%+.1f %+.1f %+.1f) m/s2\n",
-                             static_cast<unsigned long long>(now), ch, r.kind == 0 ? "bust" : "hair", r.d[0] * 1000.0f, r.d[1] * 1000.0f, r.d[2] * 1000.0f, r.a[0], r.a[1], r.a[2]);
+                             static_cast<unsigned long long>(now), ch, r.kind == 0 ? "bust" : r.kind == 1 ? "hair" : "short hair", r.d[0] * 1000.0f, r.d[1] * 1000.0f, r.d[2] * 1000.0f, r.a[0], r.a[1], r.a[2]);
     }
     // characters gone (a scene left): forgotten (their copies' room comes back when every model is read again)
     for (auto it = g_soft.begin(); it != g_soft.end();) {
@@ -5744,6 +5994,17 @@ void subtitle_call(Cpu &c) {
                 const std::uint32_t n = ld32(record + 8);
                 if (n >= 0x100000u && n < 0x2000000u) name = guest_string(n, 40);
             }
+        }
+    }
+    if (record >= 0x100000u && record < 0x2000000u) {   // v0.10.42: the speaker, for the lips
+        const std::uint32_t flags = ld32(record);
+        if (((flags >> 16) & 0xFFu) != 2u) {
+            std::uint32_t who = flags & 0xFFu;
+            if (who == 0xFFu) who = ld32(g_text_voice_player) & 0xFFu;
+            if (record != g_talk_record) g_talk_record = record, g_talk_since = g_frames;
+            g_talk_who = static_cast<int>(who);
+            g_talk_voiced = !name.empty() || (g_text_voice != nullptr);
+            g_talk_seen = g_frames;
         }
     }
     // an unvoiced line, once each time it comes up: its key to the window, which plays the dub if there is one (a voiced line

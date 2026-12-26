@@ -304,6 +304,7 @@ std::string with_new_defaults(const std::string &file_text) {
     (void)changed;
     return out;
 }
+std::string with_slow_watch(const std::string &file_text, int on) { return with_line(file_text, "slowwatch", std::string("slow_watch = ") + (on ? "on" : "off")); }
 std::string with_low_res(const std::string &file_text, int on) { return with_line(file_text, "lowres", std::string("low_res = ") + (on ? "on" : "off")); }
 std::string with_record_ask(const std::string &file_text, int on) { return with_line(file_text, "recordnote", std::string("record_note = ") + (on ? "on" : "off")); }
 std::string with_record_pictures(const std::string &file_text, int on) { return with_line(file_text, "recordpictures", std::string("record_pictures = ") + (on ? "on" : "off")); }
@@ -1022,6 +1023,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             if (v == "on" || v == "1") config.key_prompts = 1;
             else if (v == "off" || v == "0") config.key_prompts = 0;
             else bad("key_prompts is on or off, ignored");
+            continue;
+        }
+        if (name == "slowwatch") {   // v0.10.43: the slow watchdog
+            const std::string v = squash(value);
+            if (v == "on" || v == "1") config.slow_watch = 1;
+            else if (v == "off" || v == "0") config.slow_watch = 0;
+            else bad("slow_watch is on or off, ignored");
             continue;
         }
         if (name == "lowres") {   // v0.10.42: the debug's low resolution for quick tests

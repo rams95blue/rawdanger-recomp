@@ -1181,6 +1181,7 @@ int main(int argc, char **argv) {
         const char *profile = std::getenv("PS2_PROFILE");
         const char *profile_from = std::getenv("PS2_PROFILE_FROM");
         if (profile) start_profile(profile_from ? std::strtoull(profile_from, nullptr, 10) : 0);
+        profile_note_thread();   // rawdanger-recomp v0.10.43: the slow watchdog's profile samples this (the emulation) thread
         const int result = ps2::run();
         if (profile) write_profile(profile);
         ps2::flush_memory_card();

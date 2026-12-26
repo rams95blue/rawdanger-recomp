@@ -886,14 +886,26 @@ std::string report_info(bool emergency, const fs::path &dir, bool has_state, boo
     return t;
 }
 
+// rawdanger-recomp v0.10.43: the slow watchdog's report (request_report): its folder's name and a note written beside the rest
+std::mutex g_report_named_lock;
+std::string g_report_named, g_report_note;
 void report(bool emergency) {
+    std::string named, note;
+    {
+        std::lock_guard<std::mutex> hold(g_report_named_lock);
+        named.swap(g_report_named), note.swap(g_report_note);
+    }
     std::vector<std::uint8_t> state;
     bool has_state = false;
     if (!emergency) {
         state::Writer w;
         std::string why;
         const Serialized result = serialize(w, why);
-        if (result == Serialized::busy && retry_later(kReport, 2)) return;
+        if (result == Serialized::busy && retry_later(kReport, 2)) {
+            std::lock_guard<std::mutex> hold(g_report_named_lock);   // (kept for the try again)
+            g_report_named = named, g_report_note = note;
+            return;
+        }
         g_tries[2] = 0;
         if (result == Serialized::done) {
             state = std::move(w.out);
@@ -902,7 +914,7 @@ void report(bool emergency) {
             std::fprintf(stderr, "[keys] the report has no save state: %s\n", why.c_str());
         }
     }
-    const fs::path dir = reports_dir() / (stamp() + "_" + frame_text() + (emergency ? "_noanswer" : ""));
+    const fs::path dir = reports_dir() / (!named.empty() ? fs::path(named) : fs::path(stamp() + "_" + frame_text() + (emergency ? "_noanswer" : "")));
     std::error_code error;
     fs::create_directories(dir, error);
     if (error) {
@@ -933,9 +945,10 @@ void report(bool emergency) {
     const std::string log = os::hide_home(g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured in this run)\n"));
     const std::string info = os::hide_home(report_info(emergency, dir, has_state, has_card, has_picture, state.size()));
     if (!inputs.empty()) inputs = os::hide_home(std::move(inputs));  // only the report's copy: the recording itself keeps the real paths
-    worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h, log, info, has_state, has_card, has_picture, inputs = std::move(inputs), inputs_state, inputs_card]() {
+    worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h, log, info, has_state, has_card, has_picture, inputs = std::move(inputs), inputs_state, inputs_card, note]() {
         std::string why;
         bool ok = write_whole(dir / "info.txt", info.data(), info.size(), why);
+        if (!note.empty()) ok = write_whole(dir / "slow.txt", note.data(), note.size(), why) && ok;   // (v0.10.43: the watchdog's)
         ok = write_whole(dir / "log.txt", log.data(), log.size(), why) && ok;
         if (has_picture) {
             const std::vector<std::uint8_t> png = make_png(pixels.data(), w, h);
@@ -957,7 +970,8 @@ void report(bool emergency) {
             if (!inputs_card.empty() && fs::exists(inputs_card, copy_error)) fs::copy_file(inputs_card, dir / (recording_name + ".ps2"), fs::copy_options::overwrite_existing, copy_error);
         }
         std::fprintf(stderr, "[keys] report written: %s%s\n", os::utf8(dir).c_str(), ok ? "" : (" (a file failed: " + why + ")").c_str());
-        notice(ok ? 3 : 4, ok ? "Problem noted (F9), thank you" : "The report could not be written completely: " + why);
+        notice(ok ? 3 : 4, ok ? (note.empty() ? std::string("Problem noted (F9), thank you") : std::string("Slow moment noted (Settings > Debug > Slow watchdog)"))
+                              : "The report could not be written completely: " + why);
     });
 }
 

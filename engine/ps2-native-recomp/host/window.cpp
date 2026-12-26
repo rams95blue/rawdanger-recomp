@@ -76,6 +76,7 @@
 #include <chrono>
 #include <cctype>
 #include <cmath>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <array>
@@ -96,6 +97,9 @@
 #include "quickmenu.hpp"
 #include "subtitles_jp.hpp"
 #include "slow_hint.hpp"
+#ifdef PS2_PROFILE
+#include "profile.hpp"
+#endif
 #include "ps2/card_wait.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/cpu.hpp"
@@ -386,7 +390,8 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kLowResRow = static_cast<std::size_t>(-60),      // v0.10.42: low resolution for quick tests
                       kWarpRow = static_cast<std::size_t>(-61),        // v0.10.42: warp to a map (the game's own map loader): the map
                       kWarpGateRow = static_cast<std::size_t>(-62),    //   its gate
-                      kWarpGoRow = static_cast<std::size_t>(-63);      //   go
+                      kWarpGoRow = static_cast<std::size_t>(-63),      //   go
+                      kSlowWatchRow = static_cast<std::size_t>(-64);   // v0.10.43: the slow watchdog
 std::size_t g_warp_pick = 0;   // v0.10.42: the Debug page's warp: the map (an index in ps2::warp_maps()) and the gate
 int g_warp_gate = 0;
 // (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
@@ -3343,6 +3348,8 @@ void menu_paint(bool show_again) {
                                   "go");
                     }
                 }
+                debug_row(kSlowWatchRow, "Slow watchdog: four slow seconds write a report (the state, slow.txt with the numbers and the map, a 5 s profile)",
+                          g_keys.slow_watch ? "<  on  >" : "<  off >");
                 debug_row(kLowResRow, std::string("Low resolution for quick tests: 1x from the next start (now ") + std::to_string(g_scale_now == keymap::kScaleAuto ? 0 : g_scale_now) +
                                           "x), the occlusion, effects and frame generation off at once", g_keys.low_res ? "<  on  >" : "<  off >");
                 {   // v0.10.41: the game's culling (docs/GRAPHICS.md "How the game culls")
@@ -5438,6 +5445,13 @@ void menu_command(quickmenu::Command c, int step) {
             }
             break;
         }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSlowWatchRow) {   // v0.10.43
+            g_keys.slow_watch = !g_keys.slow_watch;
+            const int v = g_keys.slow_watch;
+            rewrite_keys_file([v](const std::string &t) { return keymap::with_slow_watch(t, v); }, "slow_watch");
+            g_recomp_note = v ? "Slow watchdog on: a slow moment writes a report into reports\\ (at most three a run)" : "Slow watchdog off";
+            break;
+        }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kLowResRow) {   // v0.10.42
             g_keys.low_res = !g_keys.low_res;
             low_res_effects(g_keys.low_res != 0);
@@ -6615,6 +6629,88 @@ void watch_slow(double seconds, double frames, double card_wait) {
     g_slow_text = slowhint::text(s.scale, ps2::gs::offered_backend() != nullptr);
 }
 
+// v0.10.43 (asked: "a watchdog that reads memory, and if performance is bad it can RE after"): Settings > Debug "Slow watchdog"
+// (keys.ini slow_watch, on by default). Once a second, in the game itself (its game scene, no menu, 20 s after a start or a state
+// load), it reads how many console frames ran (full speed 59.94) and how many steps the game made against the steps it waits for
+// (20, 30 or 60 a second: the vblanks a step it keeps), with the window's frame rate, the CPU and GPU, the threads' loads, the
+// culling's counts and the shapes drawn. Four slow seconds in a row (under 90 % on either) write a report into reports\
+// <time>_f<frame>_slow: the machine's state there (to load and reverse engineer the place later), the memory card, the picture, the
+// log, slow.txt (the last 20 seconds of those numbers, the map from the game's own table, the scene, the camera, the player, the
+// settings) and profile.txt (Windows: the emulation thread sampled for 5 s, its busiest functions; the recompiled game's are
+// named by their address). At most three a run, three minutes apart.
+std::deque<std::string> g_slow_history;
+void slow_watchdog(double window_fps, const std::string &cpu_gpu) {
+    static std::uint64_t frames_before = 0, steps_before = 0, prims_before = 0;
+    static Uint32 last_at = 0, settle_until = 0, last_report = 0;
+    static int slow_run = 0, reports = 0;
+    static std::uint64_t last_frame_seen = 0;
+    const Uint32 now = SDL_GetTicks();
+    const std::uint64_t frame = ps2::frame_count(), steps = ps2::hero_steps(), prims = ps2::primitives_drawn();
+    const double secs = last_at ? static_cast<double>(now - last_at) / 1000.0 : 0.0;
+    const bool jumped = frame < last_frame_seen || (last_frame_seen && frame - last_frame_seen > 400);   // (a state loaded)
+    last_frame_seen = frame;
+    if (!last_at || jumped) settle_until = now + 20000;
+    const double vblanks = secs > 0.0 && frame >= frames_before ? static_cast<double>(frame - frames_before) / secs : 0.0;
+    const double step_rate = secs > 0.0 && steps >= steps_before ? static_cast<double>(steps - steps_before) / secs : 0.0;
+    const double drawn = secs > 0.0 && prims >= prims_before ? static_cast<double>(prims - prims_before) / std::max(1.0, vblanks * secs) : 0.0;
+    frames_before = frame, steps_before = steps, prims_before = prims, last_at = now;
+    std::uint32_t wait = 0;
+    if (debug_steps().set) {
+        const std::uint32_t g = ps2::ld32(debug_steps().pointer);
+        if (g >= 0x100000u && g < 0x2000000u) wait = ps2::ld32(g + debug_steps().offset);
+    }
+    const double want_steps = wait > 0 && wait < 10 ? 60.0 / wait : 0.0;
+    const DebugScenes &ds = debug_scenes();
+    const bool in_game = !ds.set || !ds.from || ps2::ld32(ds.address - 4) == ds.from;
+    if (g_menu.is_open() || !in_game || secs <= 0.0 || secs > 3.0) {   // (a menu, a title or a load, a stop of the window: not counted)
+        slow_run = 0;
+        if (g_menu.is_open()) settle_until = std::max<Uint32>(settle_until, now + 5000);
+        return;
+    }
+    std::uint64_t tests_all = 0, hidden_all = 0;
+    ps2::cull_counts(tests_all, hidden_all);
+    static std::uint64_t tests_before = 0, hidden_before = 0;
+    const std::uint64_t tests = tests_all >= tests_before ? tests_all - tests_before : 0, hidden = hidden_all >= hidden_before ? hidden_all - hidden_before : 0;
+    tests_before = tests_all, hidden_before = hidden_all;
+    char line[320];
+    std::snprintf(line, sizeof line, "frame %llu: %.1f console frames/s, game steps %.1f of %.0f, window %.1f fps, CPU/GPU %s, %.0f shapes a frame, culling %llu box tests %llu out this second, threads %s",
+                  static_cast<unsigned long long>(frame), vblanks, step_rate, want_steps, window_fps, cpu_gpu.c_str(), drawn,
+                  static_cast<unsigned long long>(tests), static_cast<unsigned long long>(hidden), ps2::os::thread_loads().substr(0, 140).c_str());
+    g_slow_history.push_back(line);
+    while (g_slow_history.size() > 20) g_slow_history.pop_front();
+    if (!g_keys.slow_watch) return;
+    const bool slow = vblanks < 59.94 * 0.9 || (want_steps > 0.0 && step_rate < want_steps * 0.9);
+    slow_run = slow ? slow_run + 1 : 0;
+    if (slow_run < 4 || static_cast<Sint32>(now - settle_until) < 0 || (last_report && now - last_report < 180000) || reports >= 3) return;
+    ++reports, last_report = now, slow_run = 0;
+    char stamp[48];
+    const std::time_t t = std::time(nullptr);
+    std::strftime(stamp, sizeof stamp, "%Y-%m-%d_%H-%M-%S", std::localtime(&t));
+    const std::string folder = std::string(stamp) + "_f" + std::to_string(frame) + "_slow";
+    std::string note = "Slow moment noted by the watchdog (Settings > Debug > Slow watchdog)\n\n";
+    note += std::string("Why: ") + (vblanks < 59.94 * 0.9 ? "the console ran slower than full speed (" + std::to_string(static_cast<int>(vblanks + 0.5)) + " of 60 frames a second)" : "") +
+            (want_steps > 0.0 && step_rate < want_steps * 0.9 ? std::string(vblanks < 59.94 * 0.9 ? "; " : "") + "the game made " + std::to_string(static_cast<int>(step_rate + 0.5)) + " of its " +
+                 std::to_string(static_cast<int>(want_steps + 0.5)) + " steps a second" : std::string()) + "\n";
+    note += "Map: " + ps2::map_now() + "\n";
+    if (debug_info().set) note += debug_info_text() + "\n";
+    note += "Settings: scale " + std::to_string(g_scale_now) + "x, frame generation " + std::to_string(g_keys.frame_generation) + ", ambient occlusion " +
+            std::to_string(g_keys.ambient_occlusion) + ", culling " + std::to_string(ps2::cull_mode()) + ", low resolution " + (g_keys.low_res ? "on" : "off") + "\n";
+    note += "\nThe last seconds, one a line:\n";
+    for (const std::string &l : g_slow_history) note += "  " + l + "\n";
+    note += "\nreport.state is the machine at the slow moment: ps2run <program> --load-state report.state\n";
+#ifdef PS2_PROFILE
+    note += "profile.txt: the emulation thread sampled for 5 seconds from here (where it is not there, sampling is not built for this system)\n";
+#endif
+    std::error_code ec;
+    const std::filesystem::path dir = ps2::os::path(ps2::reports_path()) / ps2::os::path(folder);
+    std::filesystem::create_directories(dir, ec);
+    if (!ps2::request_report(folder, note)) return;
+#ifdef PS2_PROFILE
+    profile_burst(ps2::os::utf8(dir / "profile.txt"), 5.0);
+#endif
+    std::fprintf(stderr, "[watchdog] slow: %s\n", line);
+}
+
 void show_speed() {
     static std::uint64_t start = 0, frames = 0;
     static double cpu_start = 0.0, gpu_start = 0.0, card_start = 0.0;
@@ -6641,6 +6737,11 @@ void show_speed() {
                   (cpu - cpu_start) / seconds * 100.0, (gpu - gpu_start) / (seconds * 10.0), resident_mb(), queued, stretched);
     g_speed_title = title;
     refresh_title();
+    {   // v0.10.43: the slow watchdog
+        char cg[48];
+        std::snprintf(cg, sizeof cg, "%.0f %% / %.0f %%", (cpu - cpu_start) / seconds * 100.0, (gpu - gpu_start) / (seconds * 10.0));
+        slow_watchdog(static_cast<double>(frames) / seconds, cg);
+    }
     if (g_stats_on) {
         char a[64], b[64], c[64];
         std::snprintf(a, sizeof a, "%.1f", static_cast<double>(frames) / seconds);
