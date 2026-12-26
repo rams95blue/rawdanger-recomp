@@ -68,12 +68,16 @@ a faded or switched-off HUD made noclip take the camera instead of the hero. v0.
 so noclip flies the camera instead, with the same keys, the right stick turning it; when the scene ends the camera is the
 game's again.
 
-## F1 while playing: the game's pause box (v0.10.37)
+## F1 and Esc (v0.10.40)
 
-While playing (the hero on screen, no scene), F1 opens the game's own pause box and shows its SETTINGS page in it (Start for a
-tenth of a second, then the page): the settings drawn by the game. **Shift+F1** opens the window's menu instead (as F1 does in
-the menus, the title, the scenes, and in a game build without the pause box's page words). The one-time tip "F1 opens the
-settings" and the "F1 = menu" note over the title are gone.
+**F1 opens the window's quick menu, everywhere** (v0.10.37 to v0.10.39 opened the game's pause box on F1 while playing; asked:
+"F1 should not prompt the in-game menu, for that only Esc"). **Esc** is the pad's Start: the game's own pause box, with its
+SETTINGS, CONTROLS and DEBUG pages. The one-time tip "F1 opens the settings" and the "F1 = menu" note over the title stay gone.
+
+In the pause box's pages the mouse works on the page's own lines (v0.10.40): pointing picks a line, a click turns a value one step
+(or opens a line that is an action). Before, the pointer went to the window panel's lines, which are not drawn while the box shows
+the page, so a click in the box changed an unseen line: mostly the first, the internal resolution ("why the resolution keeps going
+to 4x").
 
 ## The quick menu (F1) (v0.10.34)
 

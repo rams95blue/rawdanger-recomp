@@ -179,6 +179,44 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.40: the December 26 afternoon recordings
+
+Twenty recordings and the log of that run (ps2run_2026-12-26_14-04-09.log):
+
+- *"Why the resolution keeps going to 4x?"*: the log shows every change right after the pause box's SETTINGS page opened
+  (`[menu] resolution 4x, now` after `the pause box: SETTINGS`). With the page in the box, the pointer still went to the window
+  panel's lines, which are not drawn then: a click in the box turned an unseen line, the first being the internal resolution.
+  The pointer now picks the page's own lines in the box (window.cpp `box_line_at`), and a click turns the line under it.
+- *F1*: the window's menu only again; Esc (Start) is the game's pause box (docs/CONTROLS.md).
+- *"menus dont work properly in the tutorial / menu bug / menu is bugged in the story"*: F1 opened the box, a second F1 closed
+  the page, a third opened the window menu over the open box (the log's F1 / closes / F1 runs); with F1 the window's menu only,
+  that is gone. The page in the box: its letters were smaller than the box's own and a long line made the box as wide as the
+  screen; now 14 x 18 letters in 13-pixel cells, at most 44 letters, a value's note in brackets goes to the help line, the
+  position in the title (`3/14`) in place of the `^` and `v` marks (the `v` cut the line's first letters), and a note left
+  by the previous page no longer shows as this page's help (the CONTROLS page showed the DEBUG page's soft-regions note). The
+  box's own help lines are shorter (they were cut at both ends).
+- *"shadows are duped and dont look very good" / "shadows should be at the same position of the original but with high
+  quality and 11 model likeness"*: the game's round shadow under the hero is left out while the hero's shadow is on (gs.cpp `heroblob`: its 8
+  see-through triangles of a 64 x 64 8-bit texture, the ones touching the point under his hips; `PS2_SHADOW_BLOB=1` keeps it),
+  and the light comes from nearly straight above as the game's (it was 50 degrees up, throwing the shape to one side), with a
+  crisper edge.
+- *"slow down"* (the tutorial's start): the log shows the VU1 thread at 99 to 100 % and 12 to 19 frames a second for about 10 s
+  while vector programs the build lacks ran in the interpreter and waited to be compiled at below normal priority. The vector
+  programs now compile at normal priority from the start (`PS2_VU_LIVE_PRIORITY=low` keeps the old way); v0.10.39's kept caches
+  make it once per translator version.
+- *Performance at 3x and 4x*: the log's `[slow]` lines show the RTX 3060 the limit (the drawing thread waiting for it 50 to 70 %
+  of the time, 30 frames a second at 3x in the story's rooms). AUTO resolution now follows the card (docs/GRAPHICS.md);
+  with a fixed 3x or 4x the picture stays as chosen.
+- *Model culling* ("still having problems with models culling"): looked at, not fixed. What is known: the camera's two tables at
+  0x3A83E0 and 0x3A8400 (half width 448 with the widescreen patch, half height 240, near 0.01, far, then 2047, 2047: the GS's
+  whole drawing range as the clip box) and the CLIP instruction in every one of the build's 153 VU1 memory images: the programs leave out
+  a whole triangle when a corner falls outside that box. The older recordings show triangles missing near the camera (a guest's
+  shoulder at the bottom of the screen, a guest's legs while she fades). A recording made with this version (F9) replays here
+  (the Dec 24 one no longer does: "the replay went another way"), which is what the fix needs.
+- Noted for later (ROADMAP): blinking subtitles (two recordings), prompts showing the pad's buttons while playing on the
+  keyboard, the skirt clipping through the legs, jiggle too subtle on some women, maps missing from the minimap, the first-person
+  camera not following a debilitated walk, the head-follow look against idle animations, the guests' body language.
+
 ## v0.10.39: the hero's shadow, the tutorial's slow start
 
 - **The hero's shadow** (Settings > Picture > *Hero's shadow*, keys.ini `hero_shadow = off | soft | dark`, default *soft*): the

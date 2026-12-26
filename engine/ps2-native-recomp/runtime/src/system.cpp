@@ -2404,9 +2404,10 @@ constexpr std::uint32_t kList[1] = {0xF4040u}, kOriginal[1] = {0x3A86B0u};   // 
 constexpr std::uint32_t kRecords = 0xF4100u, kTexts = 0xF4300u;
 constexpr std::uint32_t kCounts[1] = {0x48BFF4u}, kObject = 0x48F504u, kPatched = 0x182AC0u, kPatchedWord = 0x24C64040u;
 struct Row { const char *text, *help; };
-constexpr Row kRows[] = {{"SETTINGS", "Picture, sound, controls and game options (F1)."},
-                         {"CONTROLS", "Change keys and controller buttons."},
-                         {"DEBUG", "Test switches and logs, for a problem report."}};
+// (v0.10.40: short, the box's help line shows about 30 letters; F1 is the window's own menu now)
+constexpr Row kRows[] = {{"SETTINGS", "Picture, sound and options."},
+                         {"CONTROLS", "Keys and controller buttons."},
+                         {"DEBUG", "Test switches and logs."}};
 constexpr int kCount = 2 + static_cast<int>(std::size(kRows));
 // the pnach section is in the program (its word in memory: the program is loaded patched)
 bool on() { return ld32(kPatched) == kPatchedWord; }
@@ -2462,8 +2463,9 @@ bool write_page() {
     const int n = std::min(static_cast<int>(p.text.size()), kPageRows);
     // the rows' size: 12 x 17 glyphs, 12 pixels a letter cell, 18 a line (the game's own: 14 x 18, 16, 18); the font is narrower than
     // its cells (about 9 pixels a letter at 12), so the box is sized by that
-    constexpr int kStepX = 12, kStepY = 18, kFirst = 13, kMostLetters = 64, kHelpLetters = 70;
-    constexpr float kLetterW = 9.0f;
+    // v0.10.40: the letters nearer the box's own (14 x 18, a cell of 13; they were 12 x 17 in 12, and looked small beside PAUSE)
+    constexpr int kStepX = 13, kStepY = 18, kFirst = 13, kMostLetters = 44, kHelpLetters = 52;
+    constexpr float kLetterW = 10.0f;
     std::size_t longest = box_text(p.title, kMostLetters).size();
     std::vector<std::string> rows(static_cast<std::size_t>(n)), helps(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) {
@@ -2476,7 +2478,7 @@ bool write_page() {
     const int left = column * kStepX - 4, width = std::max(text_w + 8, 130);
     const int top = kFirst * kStepY - 30, bottom = (kFirst + n) * kStepY;
     put_geometry({static_cast<std::uint32_t>(left), static_cast<std::uint32_t>(top), static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(bottom - top + 2),
-                  static_cast<std::uint32_t>(column), kFirst, 12, 17, kStepX, kStepY, 12, 12, 16, static_cast<std::uint32_t>(top), static_cast<std::uint32_t>(column * kStepX - 16)});
+                  static_cast<std::uint32_t>(column), kFirst, 14, 18, kStepX, kStepY, 12, 11, 16, static_cast<std::uint32_t>(top), static_cast<std::uint32_t>(column * kStepX - 16)});
     // the texts, the records (the game's form: flags, text, voice, voiced, number, three zeros) and the list
     std::uint32_t text = kPageTexts;
     const auto put = [&](const std::string &s) {
@@ -2904,8 +2906,9 @@ FreeCameraSetup g_free_camera_setup;
 }  // namespace
 // v0.10.36: the pause box's pages (see pause_rows)
 // v0.10.38: the hero's shadow capsules for the picture's effects pass (empty when they are older than a few frames)
-namespace { std::vector<float> shadow_copy(); }
+namespace { std::vector<float> shadow_copy(); bool feet_copy(float &x, float &y); }
 std::vector<float> hero_shadow_capsules() { return shadow_copy(); }
+bool hero_shadow_feet(float &x, float &y) { return feet_copy(x, y); }
 bool pause_pages_available() { return pause_rows::on() && pause_rows::pages_patched(); }
 void set_pause_page(bool on, const std::string &title, const std::vector<std::string> &text, const std::vector<std::string> &help, int cursor) {
     std::lock_guard<std::mutex> hold(pause_rows::g_page_lock);
@@ -3303,6 +3306,10 @@ void model_capsules(const std::uint32_t bones[48], float upper, float lower, std
 std::mutex g_shadow_lock;
 std::vector<float> g_shadow_caps;
 std::uint64_t g_shadow_frame = 0;
+// v0.10.40: where the game's round shadow of the hero lies (the point under his hips on the floor, on the screen in the GS's pixels
+// with the context's offset): the GS leaves out the round shadow drawn there while the hero's own shadow is on (gs.cpp heroblob)
+std::atomic<float> g_feet_x{0.0f}, g_feet_y{0.0f};
+std::atomic<std::uint64_t> g_feet_frame{0};
 void update_hero_shadow(const std::uint32_t bones[48]) {
     const HeroWet &h = hero_wet_setup();
     float m[16];
@@ -3328,8 +3335,17 @@ void update_hero_shadow(const std::uint32_t bones[48]) {
     std::vector<float> caps;
     if (floor_y > -1e8f) {
         floor_y += 0.06f;
-        // the light: from above, a little to one side (the rooms' main lights come from above: docs/MODELS.md, Lighting)
-        float L[3] = {0.55f, 1.0f, 0.38f};   // (about 50 degrees up: long enough to show his shape)
+        // v0.10.40: the light from nearly straight above, as the game's own round shadow (asked: "at the same position of the
+        // original"); v0.10.39 had it about 50 degrees up, which threw the shape well to one side next to the game's sprite
+        float L[3] = {0.12f, 1.0f, 0.08f};
+        {   // the point under his hips: where the game puts its round shadow
+            float hp[3];
+            if (place(kLimbs[0].from, hp)) {
+                hp[1] = floor_y;
+                const P q = project(hp);
+                if (q.ok) g_feet_x.store(q.x), g_feet_y.store(q.y), g_feet_frame.store(frame_count());
+            }
+        }
         const float ll = std::sqrt(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
         for (float &v : L) v /= ll;
         static const int kShadowLimbs[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};   // (kLimbs: the torso, the shoulders, the head, the arms, the legs)
@@ -3351,8 +3367,8 @@ void update_hero_shadow(const std::uint32_t bones[48]) {
             if (!ps.ok || !ps2.ok) continue;
             const float r = std::max(std::hypot(ps.x - pa.x, ps.y - pa.y), std::hypot(ps2.x - pa.x, ps2.y - pa.y));
             const float high = 0.5f * (ha + hb);
-            const float strength = std::clamp(1.15f - high / 3.5f, 0.55f, 1.0f);   // (the head's shadow a little lighter than the feet's)
-            caps.insert(caps.end(), {pa.x, pa.y, pb.x, pb.y, r * (1.0f + 0.12f * high), pa.z, pb.z, strength});
+            const float strength = std::clamp(1.1f - high / 4.0f, 0.65f, 1.0f);   // (the head's shadow a little lighter than the feet's)
+            caps.insert(caps.end(), {pa.x, pa.y, pb.x, pb.y, r * (1.0f + 0.06f * high), pa.z, pb.z, strength});
         }
     }
     static const bool log = std::getenv("PS2_SHADOW_LOG") != nullptr;
@@ -3365,6 +3381,11 @@ void update_hero_shadow(const std::uint32_t bones[48]) {
     std::lock_guard<std::mutex> hold(g_shadow_lock);
     g_shadow_caps.swap(caps);
     g_shadow_frame = frame_count();
+}
+bool feet_copy(float &x, float &y) {
+    if (frame_count() > g_feet_frame.load(std::memory_order_relaxed) + 10) return false;
+    x = g_feet_x.load(std::memory_order_relaxed), y = g_feet_y.load(std::memory_order_relaxed);
+    return true;
 }
 std::vector<float> shadow_copy() {
     std::lock_guard<std::mutex> hold(g_shadow_lock);

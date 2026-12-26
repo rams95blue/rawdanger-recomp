@@ -214,7 +214,12 @@ bool build(const std::vector<Pending> &batch, const std::string &id, Timing &tim
     job.compiler = g->compiler;
     job.flags = g->flags;
     job.jobs = g->jobs;
-    job.below_normal = true;
+    // rawdanger-recomp v0.10.40: at normal priority from the start. A vector program the build lacks runs in the interpreter until
+    // it is compiled, and the VU1 thread is then the game's whole pace (a tutorial start: 12 to 19 frames a second for 10 s, the VU1
+    // thread at 100 %, while the compiler waited at below normal priority). A library is a second or two of one processor.
+    // PS2_VU_LIVE_PRIORITY=low keeps the old way.
+    static const bool low = ps2::os::env("PS2_VU_LIVE_PRIORITY") == "low";
+    job.below_normal = low;
     job.say = [](const std::string &text) { say("%s", text.c_str()); };
     {
         std::lock_guard lock(g->mutex);

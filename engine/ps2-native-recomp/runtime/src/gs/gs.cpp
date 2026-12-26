@@ -2434,6 +2434,30 @@ void interp_step(const float *data, int n) {
 #endif
 }
 
+// v0.10.40: the game's round shadow under the hero, left out while his own shadow is on (Settings > Picture > Hero's shadow): a
+// recording, "shadows are duped". Each character's is 8 see-through triangles (a 2 x 2 grid) of a 64 x 64 8-bit texture with a low
+// vertex alpha (about 0x0C), blended over the floor (A0 B1 C0 D1); the hero's is the one whose triangles touch the point under his
+// hips (system.cpp hero_shadow_feet). The guests keep theirs. PS2_SHADOW_BLOB=1 keeps the hero's too.
+namespace heroblob {
+bool hide(const State &s, std::uint64_t attr) {
+    static const bool keep = std::getenv("PS2_SHADOW_BLOB") != nullptr;
+    if (keep) return false;
+    const Context &c = s.ctx[(attr >> 9) & 1u];
+    if (((c.tex0 >> 20) & 0x3Fu) != 0x13u || ((c.tex0 >> 26) & 0xFu) != 6u || ((c.tex0 >> 30) & 0xFu) != 6u) return false;
+    if ((c.alpha & 0xFFu) != 0x44u) return false;
+    for (int i = 0; i < 3; ++i) if (s.queue[i].a > 0x30u) return false;
+    float fx = 0, fy = 0;
+    if (!ps2::hero_shadow_feet(fx, fy)) return false;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (int i = 0; i < 3; ++i) {
+        const float x = static_cast<float>(s.queue[i].x) / 16.0f, y = static_cast<float>(s.queue[i].y) / 16.0f;
+        x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+    }
+    const float dx = std::max({x0 - fx, 0.0f, fx - x1}), dy = std::max({y0 - fy, 0.0f, fy - y1});
+    return dx * dx + dy * dy < 20.0f * 20.0f && x1 - x0 < 260.0f && y1 - y0 < 200.0f;
+}
+}  // namespace heroblob
+
 [[gnu::always_inline]] static inline void kick(bool draw) {
     State &s = g_state;
     const std::uint32_t prim = static_cast<std::uint32_t>(s.prim) & 7u;
@@ -2497,6 +2521,12 @@ void interp_step(const float *data, int n) {
         draw = rdfilter::step(s, attr);
     }
     if (draw && (ui::g_on.load(std::memory_order_relaxed) || ui::g_for_frames.load(std::memory_order_relaxed))) [[unlikely]] ui::add(s, needed);
+#ifdef PS2_GPU
+    if (draw && prim == 3 && rdfilter::g_post[rdfilter::kPostShadow].load(std::memory_order_relaxed) > 0) [[unlikely]] {
+        const std::uint64_t attr = (s.prmodecont & 1u) ? s.prim : ((s.prim & 7u) | (s.prmode & ~7ull));
+        if ((attr & 0x50u) == 0x50u && heroblob::hide(s, attr)) draw = false;   // (TME and ABE)
+    }
+#endif
     if (draw) {
         if (!trace::any() || trace::draw(s, needed)) {
             if (cpu_raster()) raster::draw(s, s.queue, needed);

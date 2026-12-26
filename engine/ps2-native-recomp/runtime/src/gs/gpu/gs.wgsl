@@ -2480,7 +2480,7 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (!plain && abs(z0 - ze) > ze * 0.06 + 64.0) {
                 continue;   // not the floor under him there (him, a step, a wall in front)
             }
-            dark = max(dark, (1.0 - smoothstep(r * 0.7, r * 1.3, d)) * strength);
+            dark = max(dark, (1.0 - smoothstep(r * 0.85, r * 1.1, d)) * strength);   // (v0.10.40: a crisper edge)
         }
         shade = shade * (1.0 - dark * f32((prm(17u) >> 16u) & 0xFFu) / 256.0 * 0.85);
     }

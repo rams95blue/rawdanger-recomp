@@ -2674,6 +2674,7 @@ bool pad_bind_pressed(SDL_GameController *pad, const keymap::PadBind &bind, std:
 void open_box_page(int r) {
     g_boxed = ps2::pause_pages_available();   // (before open_menu: its first painting must not draw the panel)
     g_boxed_row = r, g_boxed_top = 0;
+    g_notice_text.clear(), g_recomp_note.clear();   // v0.10.40: a note from the last page is not this page's help
     open_menu(r == 1 ? "the pause box: SETTINGS" : r == 2 ? "the pause box: CONTROLS" : "the pause box: DEBUG");
     if (r == 1) g_menu.open_native();
     else if (r == 2) { g_menu.open_native_keys(); g_key_note.clear(); }
@@ -3332,14 +3333,26 @@ void menu_paint(bool show_again) {
             g_boxed_top = std::clamp(g_boxed_top, 0, std::max(0, n - kShown));
             std::vector<std::string> text, help;
             for (int i = g_boxed_top; i < std::min(n, g_boxed_top + kShown); ++i) {
-                std::string t = lines[static_cast<std::size_t>(i)].text;
-                if (i == g_boxed_top && g_boxed_top > 0) t = "^ " + t;                       // more above
-                if (i == g_boxed_top + kShown - 1 && i < n - 1) t = "v " + t;               // more below
+                // v0.10.40: the box's line is the name and its value; a note in brackets after the value ("(pictures between...)")
+                // goes to the help line instead (the long lines made the box as wide as the screen and its letters small)
+                std::string t = lines[static_cast<std::size_t>(i)].text, note;
+                if (const std::size_t close = t.rfind('>'); close != std::string::npos) {
+                    const std::size_t open = t.find('(', close);
+                    if (open != std::string::npos) {
+                        note = t.substr(open);
+                        if (note.size() > 2 && note.front() == '(' && note.back() == ')') note = note.substr(1, note.size() - 2);
+                        t.erase(open);
+                    }
+                }
+                while (!t.empty() && t.back() == ' ') t.pop_back();
                 text.push_back(t);
-                help.push_back(i == sel && !v.recomp_note.empty() && lines[static_cast<std::size_t>(i)].help.empty() ? v.recomp_note : lines[static_cast<std::size_t>(i)].help);
+                std::string h = i == sel && !v.recomp_note.empty() && lines[static_cast<std::size_t>(i)].help.empty() ? v.recomp_note : lines[static_cast<std::size_t>(i)].help;
+                if (h.empty() && !note.empty()) h = note;
+                help.push_back(h);
             }
             std::string title = g_menu.title();
             if (g_boxed_row == 3 && g_menu.on_debug_tab()) title = "DEBUG";
+            if (n > kShown) title += "   " + std::to_string(sel + 1) + "/" + std::to_string(n);   // (v0.10.40: in place of the ^ and v marks)
             if (!g_recomp_note.empty() && sel - g_boxed_top < static_cast<int>(help.size())) help[static_cast<std::size_t>(sel - g_boxed_top)] = g_recomp_note;
             if (!g_notice_text.empty() && static_cast<Sint32>(g_notice_until - SDL_GetTicks()) > 0 && sel - g_boxed_top < static_cast<int>(help.size()))
                 help[static_cast<std::size_t>(sel - g_boxed_top)] = g_notice_text;   // what a change did, on the box's help line
@@ -5492,7 +5505,31 @@ bool menu_pointer_tab() {
     return g_menu.click_tab(x * pw / std::max(ww, 1), y * ph / std::max(wh, 1));
 }
 
+// v0.10.40: the pointer over the page drawn in the game's pause box (g_boxed): the page's line under it (0 to 6, -1 none). The page
+// keeps the box's own lines, 18 game pixels apart from y 234 (their middle at 243), in the 640 x 448 picture. Before, the pointer
+// went to the window panel's lines, which are not drawn then: a click in the box changed an unseen line, mostly the resolution.
+int box_line_at() {
+    int x = 0, y = 0, ww = 1, wh = 1, pw = 0, ph = 0;
+    SDL_GetMouseState(&x, &y);
+    SDL_GetWindowSize(g_window, &ww, &wh);
+    window_pixels(pw, ph);
+    const float px = static_cast<float>(x * pw / std::max(ww, 1)), py = static_cast<float>(y * ph / std::max(wh, 1));
+    const float aspect = ps2::g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+    const float vw = std::min(static_cast<float>(pw), ph * aspect), vh = vw / aspect;
+    const float gx = (px - (pw - vw) * 0.5f) * 640.0f / vw, gy = (py - (ph - vh) * 0.5f) * 448.0f / vh;
+    if (gx < 40.0f || gx > 600.0f) return -1;
+    const float k = (gy - 243.0f) / 18.0f;
+    const int r = static_cast<int>(std::lround(k));
+    return r >= 0 && r < 7 && std::fabs(k - r) < 0.5f ? r : -1;
+}
+
 bool menu_pointer_select() {
+    if (g_boxed) {
+        const int line = box_line_at();
+        if (line < 0) return false;
+        g_menu.select_line(g_boxed_top + line);
+        return true;
+    }
     int x = 0, y = 0, ww = 1, wh = 1, pw = 0, ph = 0;
     SDL_GetMouseState(&x, &y);
     SDL_GetWindowSize(g_window, &ww, &wh);
@@ -5505,12 +5542,7 @@ bool menu_event(const SDL_Event &e) {
     using quickmenu::Command;
     if (!g_menu.is_open()) {
         if (e.type == SDL_KEYDOWN && !e.key.repeat && is_menu_key(e.key.keysym.scancode)) {
-            // v0.10.37: while playing, the settings open in the game's own pause box (its SETTINGS page); Shift+F1 the window's menu
-            if (ps2::pause_pages_available() && hero_address() && ps2::ld32(0x48F488u) == 21u && !native_pause() && !dynhud::scene_playing_bars() &&
-                !(SDL_GetModState() & KMOD_SHIFT) && e.key.keysym.scancode == SDL_SCANCODE_F1) {
-                g_f1_to_box = ps2::frames_run() + 1;
-                return true;
-            }
+            // (v0.10.37 opened the game's pause box on F1 while playing; v0.10.40: F1 is the window's menu again, Esc the game's pause)
             open_menu((std::string("key ") + SDL_GetScancodeName(e.key.keysym.scancode)).c_str());
             return true;
         }
@@ -5625,7 +5657,15 @@ bool menu_event(const SDL_Event &e) {
         if ((e.motion.xrel || e.motion.yrel) && menu_pointer_select()) menu_paint();  // only a pointer that moved (not one that the window moved under)
         return true;
     case SDL_MOUSEBUTTONDOWN:
-        if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_tab()) menu_paint();
+        if (e.button.button == SDL_BUTTON_LEFT && g_boxed) {
+            // v0.10.40: a click on a line of the box's page: a value goes one step on, anything else is chosen; outside the lines nothing
+            if (menu_pointer_select()) {
+                if (g_menu.side() != Command::none) menu_command(g_menu.side(), 1);
+                else menu_command(g_menu.choose(), 1);
+                menu_paint();
+            }
+        }
+        else if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_tab()) menu_paint();
         else if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_select()) {
             // rawdanger-recomp: a click on a line's "<" side steps back, on its ">" side forward; elsewhere the line is chosen
             int x = 0, y = 0, ww = 1, wh = 1, pw = 0, ph = 0;
@@ -6374,9 +6414,46 @@ std::string emulation_waits_text(std::uint64_t frames) {
     return text;
 }
 
+// rawdanger-recomp v0.10.40: the AUTO resolution follows the graphics card. AUTO starts at the screen's own (its height / 448); when the
+// game runs slower than the TV's rate for 2 s while the drawing thread waits for the card (the card is the limit, not the processor),
+// one step lower; after 12 s at full rate with the card mostly idle, one step back up, never above the screen's. A step up that was slow
+// again within 15 s holds the lower one for 2 minutes (no going back and forth). The fixed resolutions (2x, 3x...) stay as chosen.
+// PS2_DYNAMIC_SCALE=0 keeps AUTO fixed.
+void dynamic_scale(double fps, double full, double wait_share) {
+    static const bool off = ps2::os::env("PS2_DYNAMIC_SCALE") == "0";
+    if (off) return;
+    static int slow = 0, fast = 0;
+    static Uint32 last_up = 0, hold_until = 0;
+    const int now_scale = static_cast<int>(ps2::internal_scale());
+    int top = 2;
+    SDL_DisplayMode mode;
+    if (SDL_GetDesktopDisplayMode(0, &mode) == 0 && mode.h > 0) top = std::clamp((mode.h + 447) / 448, 1, 6);
+    top = std::min(top, static_cast<int>(ps2::max_internal_scale()));
+    const Uint32 t = SDL_GetTicks();
+    if (fps < full * 0.92 && wait_share > 0.25) {
+        fast = 0;
+        if (++slow >= 2 && now_scale > 2) {
+            if (last_up && t - last_up < 15000) hold_until = t + 120000;
+            ps2::set_internal_scale(static_cast<unsigned>(now_scale - 1));
+            std::fprintf(stderr, "[video] auto resolution: %dx -> %dx (%.1f frames a second, the card the limit)\n", now_scale, now_scale - 1, fps);
+            slow = 0, last_up = 0;
+        }
+    } else if (fps > full * 0.985 && wait_share < 0.10) {
+        slow = 0;
+        if (++fast >= 12 && now_scale < top && static_cast<Sint32>(t - hold_until) >= 0) {
+            ps2::set_internal_scale(static_cast<unsigned>(now_scale + 1));
+            std::fprintf(stderr, "[video] auto resolution: %dx -> %dx (the card has room)\n", now_scale, now_scale + 1);
+            fast = 0, last_up = t;
+        }
+    } else slow = fast = 0;
+}
+
 // Once a second: is the classic renderer too slow for the chosen resolution? Then a line over the picture says so (slow motion looks like
 // a bug), once per resolution. PS2_SLOW_HINT=0 turns it off.
 void watch_slow(double seconds, double frames, double card_wait) {
+    if (g_gpu_present && !g_other_renderer && g_scale_now == keymap::kScaleAuto && seconds > 0.0 && !no_limit() && !g_menu.is_open() &&
+        !(SDL_GetWindowFlags(g_window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)))
+        dynamic_scale(frames / seconds, ps2::g_options.pal ? 50.0 : 60000.0 / 1001.0, card_wait / seconds);
     static const bool off = ps2::os::env("PS2_SLOW_HINT") == "0";
     if (off || !g_gpu_present) return;
     slowhint::Sample s;

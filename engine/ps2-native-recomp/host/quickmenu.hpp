@@ -193,6 +193,7 @@ public:
     Command side() const;                      // left and right: the entries that go through values (look, resolution), else none
     bool quit_armed() const { return quit_armed_; }   // Quit or Language waits for its second Enter
     bool select_at(int x, int y);
+    void select_line(int line) { if (line != selected_) quit_armed_ = false, defaults_armed_ = false; selected_ = line; }   // v0.10.40: a line of the pause box's page
     // rawdanger-recomp: a click at x on the highlighted line: -1 on its "<" side, 1 on its ">" side, 0 elsewhere or no arrows
     int click_step(int x) const;
     // --- the keys page (Change keys): the same panel, one line per button ---
