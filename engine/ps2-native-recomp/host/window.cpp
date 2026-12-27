@@ -5108,7 +5108,7 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.ambient_occlusion = (std::clamp(g_keys.ambient_occlusion, 0, 3) + (step < 0 ? 3 : 1)) % 4;
         ps2::set_ambient_occlusion(g_keys.ambient_occlusion);
         rewrite_keys_file([](const std::string &t) { return keymap::with_ambient_occlusion(t, g_keys.ambient_occlusion); }, "ambient occlusion");
-        set_notice(std::string("Ambient occlusion: ") + kLevels[g_keys.ambient_occlusion] + (g_keys.ambient_occlusion ? " (with the post processing filter on)" : ""));
+        set_notice(std::string("Ambient occlusion: ") + kLevels[g_keys.ambient_occlusion]);
         break;
     }
     case Command::bloom:

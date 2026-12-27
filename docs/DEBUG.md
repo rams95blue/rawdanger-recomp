@@ -179,6 +179,12 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.49: the PS2 filter on its own
+
+| Note | Done |
+|---|---|
+| "PS2 post processing option should be an isolated option, right now turning it off also disables other effects, for example the AO" | Reproduced (the filter switched off in play: the AO and the picture's effects stopped). The engine finds the 3D's end two ways: the filter's own walk over the depth, or, with the filter off, the first flat sprite after the 3D (gs.cpp note_flat_draw). Two things kept the second from ever firing: a count of 60 picture reads (`walk_seen`) that only went down when a sprite read the finished picture, which some places never do with the filter off (so switching it off in play, or a state made with it on, waited for good); and the count of depth draws, set back to nothing by every depth draw into a narrower picture (the shadow's 256 x 128, the floor's reflection) in the middle of the 3D, so it never reached its 100. Now the filter counts as on only while its walk was seen in the last 8 frames, and only full-width pictures count. Checked with the filter off in the office, the reception and the rain: the AO and the effects run, once a frame; with it on, as before. |
+
 ## v0.10.48: every character's shadow from its own body
 
 | Note | Done |

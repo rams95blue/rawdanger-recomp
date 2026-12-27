@@ -6271,7 +6271,7 @@ index 0d6c776..e0cfc90 100644
              ps2::Press press;
              if (ps2::parse_press(argv[++i], press)) ps2::g_options.presses.push_back(press);
 diff --git a/host/window.cpp b/host/window.cpp
-index 9aebbd7..91f2ca0 100644
+index 9aebbd7..011df80 100644
 --- a/host/window.cpp
 +++ b/host/window.cpp
 @@ -2,7 +2,14 @@
@@ -10539,7 +10539,7 @@ index 9aebbd7..91f2ca0 100644
 +        g_keys.ambient_occlusion = (std::clamp(g_keys.ambient_occlusion, 0, 3) + (step < 0 ? 3 : 1)) % 4;
 +        ps2::set_ambient_occlusion(g_keys.ambient_occlusion);
 +        rewrite_keys_file([](const std::string &t) { return keymap::with_ambient_occlusion(t, g_keys.ambient_occlusion); }, "ambient occlusion");
-+        set_notice(std::string("Ambient occlusion: ") + kLevels[g_keys.ambient_occlusion] + (g_keys.ambient_occlusion ? " (with the post processing filter on)" : ""));
++        set_notice(std::string("Ambient occlusion: ") + kLevels[g_keys.ambient_occlusion]);
 +        break;
 +    }
 +    case Command::bloom:
@@ -18536,7 +18536,7 @@ index a0b5945..4cea6bc 100644
          return 0;  // off by default: the helper costs memory (hundreds of MB) and is not measured on this platform
  #endif
 diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
-index a1d0902..724048a 100644
+index a1d0902..4da52bf 100644
 --- a/runtime/src/gs/gs.cpp
 +++ b/runtime/src/gs/gs.cpp
 @@ -1,5 +1,9 @@
@@ -18690,7 +18690,7 @@ index a1d0902..724048a 100644
      g_frame = frame;
      g_number = 0;
      raster::g_probe.on = false;
-@@ -1077,21 +1183,1614 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -1077,21 +1183,1625 @@ void transfer(const State &s, std::uint64_t dir) {
  
  }
  
@@ -19394,12 +19394,15 @@ index a1d0902..724048a 100644
 +// reads that picture into another buffer starts the post-processing (the glow, a copy): the 3D is finished, the HUD not drawn
 +// yet, so the AO goes there, once per frame. Only when no depth filter walk was seen for 60 such frames (in the maps with the
 +// filter the walk's own place is used, before the filter reads the depth).
-+struct NoFilter { int zdraws = 0; int walk_seen = 60; std::uint32_t zbp = 0, zpsm = 0x30, fbp = ~0u, fbw = 0; std::uint64_t xyoffset = 0; std::uint32_t copies[4] = {~0u, ~0u, ~0u, ~0u}; int ncopies = 0; };
++struct NoFilter { int zdraws = 0; int walk_seen = 60; std::uint64_t walk_frame = 0; std::uint32_t zbp = 0, zpsm = 0x30, fbp = ~0u, fbw = 0; std::uint64_t xyoffset = 0; std::uint32_t copies[4] = {~0u, ~0u, ~0u, ~0u}; int ncopies = 0; };
 +NoFilter g_nofilter;
 +void note_depth_draw(const Context &c, std::uint32_t fbp, std::uint32_t fbw) {   // a draw with the depth test into a 32-bit picture wider than a page
 +    NoFilter &n = g_nofilter;
 +    const std::uint64_t test = c.test;
 +    if (!((test >> 16) & 1u) || ((test >> 17) & 3u) == 1u) return;   // no depth test, or "always" (a clear)
++    // v0.10.48: only the full-width picture counts (the shadow's 256 x 128 and the floor's reflection, drawn with depth in the middle
++    // of the 3D, set the count back to nothing every time, so with the PS2 filter off the AO and the effects never found the 3D's end)
++    if (fbw < 10) return;
 +    if (fbp != n.fbp) n.fbp = fbp, n.zdraws = 0;
 +    n.fbw = fbw, n.xyoffset = c.xyoffset;
 +    ++n.zdraws;
@@ -19443,7 +19446,13 @@ index a1d0902..724048a 100644
 +        std::fprintf(stderr, "[flat] sprite %d after %d depth draws: test %llX tex0 %llX alpha %llX xyoff %llX copies %X %X\n", sprite ? 1 : 0, n.zdraws,
 +                     static_cast<unsigned long long>(c.test), static_cast<unsigned long long>(c.tex0), static_cast<unsigned long long>(c.alpha),
 +                     static_cast<unsigned long long>(c.xyoffset), n.copies[0], n.copies[1]);
-+    if (!sprite || fbp != n.fbp || n.zdraws < 100 || n.fbw < 10 || n.walk_seen > 0) return;
++    // v0.10.48 (a report: "PS2 post processing option should be an isolated option, turning it off also disables the AO"): the PS2
++    // filter counts as on only while its walk was seen in the last few frames. The count of reads before (walk_seen) only went down
++    // when a sprite read the finished picture, which some places never do with the filter off: switched off in play (or loaded from
++    // a state made with it on), the AO and the effects waited for good.
++    const bool walking = n.walk_frame != 0 && ps2::frame_count() < n.walk_frame + 8;
++    if (!walking) n.walk_seen = 0;
++    if (!sprite || fbp != n.fbp || n.zdraws < 100 || n.fbw < 10 || walking) return;
 +    const std::uint64_t test = c.test;
 +    if (((test >> 16) & 1u) && ((test >> 17) & 3u) != 1u) return;   // depth-tested: still the 3D
 +    // a copy of the 3D picture laid back (the water's distortion mid-3D, textured from the copy, no alpha test): still the 3D. The
@@ -19453,6 +19462,8 @@ index a1d0902..724048a 100644
 +        for (std::uint32_t b : n.copies)
 +            if (b != ~0u && tbp >= b && tbp < b + 0x800u) return;
 +    }
++    // (v0.10.48: in the office the end is the floor's reflection laid back with the alpha test, the depth still whole; by the time
++    // the 3D picture is laid into the shown buffer, the depth holds the reflection's pass and the AO finds nothing)
 +    static const bool log = std::getenv("PS2_POST_LOG") != nullptr;
 +    if (log) std::fprintf(stderr, "[post] flat sprite after %d depth draws: test %llX tex0 %llX alpha %llX\n", n.zdraws, static_cast<unsigned long long>(c.test),
 +                          static_cast<unsigned long long>(c.tex0), static_cast<unsigned long long>(c.alpha));
@@ -19507,7 +19518,7 @@ index a1d0902..724048a 100644
 +        w = Walk{};
 +        w.active = true, w.zbp = zbp, w.zpsm = 0x30u | ((static_cast<std::uint32_t>(c.zbuf >> 24)) & 0xFu), w.buf = fbp, w.pages = 1, w.copies = 1;
 +        w.colour = colour, w.page_src = tbp;
-+        g_nofilter.walk_seen = 60, g_nofilter.zdraws = 0;   // (the AO: when the walk ends, finish())
++        g_nofilter.walk_seen = 60, g_nofilter.zdraws = 0, g_nofilter.walk_frame = ps2::frame_count();   // (the AO: when the walk ends, finish())
 +        return true;
 +    }
 +    if (fbw != 1) {   // the walk is over
@@ -20305,7 +20316,7 @@ index a1d0902..724048a 100644
      switch (prim) {
      case 2:
          s.queue[0] = s.queue[1];
-@@ -1119,7 +2818,7 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -1119,7 +2829,7 @@ void transfer(const State &s, std::uint64_t dir) {
      v.x = x;
      v.y = y;
      v.z = z;
@@ -20314,7 +20325,7 @@ index a1d0902..724048a 100644
      v.r = static_cast<std::uint8_t>(s.rgbaq);
      v.g = static_cast<std::uint8_t>(s.rgbaq >> 8);
      v.b = static_cast<std::uint8_t>(s.rgbaq >> 16);
-@@ -1130,6 +2829,7 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -1130,6 +2840,7 @@ void transfer(const State &s, std::uint64_t dir) {
      std::memcpy(&v.t, &tbits, 4);
      v.u = static_cast<std::uint32_t>(s.uv) & 0x3FFFu;
      v.v = static_cast<std::uint32_t>(s.uv >> 16) & 0x3FFFu;
@@ -20322,7 +20333,7 @@ index a1d0902..724048a 100644
      kick(draw);
  }
  
-@@ -1221,9 +2921,12 @@ void write(std::uint32_t reg, std::uint64_t value) {
+@@ -1221,9 +2932,12 @@ void write(std::uint32_t reg, std::uint64_t value) {
                           static_cast<unsigned long long>(s.bitbltbuf), static_cast<unsigned long long>(s.trxpos), static_cast<unsigned long long>(s.trxreg));
          }
          trace::transfer(s, value);
@@ -20335,7 +20346,7 @@ index a1d0902..724048a 100644
  #ifdef PS2_GPU
          if (gpu_on()) {
              if ((value & 3u) == 0) gpu::image_begin(s);
-@@ -1241,6 +2944,36 @@ void write(std::uint32_t reg, std::uint64_t value) {
+@@ -1241,6 +2955,36 @@ void write(std::uint32_t reg, std::uint64_t value) {
      case 0x60: case 0x61: case 0x62:
          if (!queue::active() && !g_path1_drawing) signal(reg, value);
          break;
@@ -20372,7 +20383,7 @@ index a1d0902..724048a 100644
      default:
          break;
      }
-@@ -1403,7 +3136,7 @@ template <bool Xyzf>
+@@ -1403,7 +3147,7 @@ template <bool Xyzf>
              v.x = q2.w[0] & 0xFFFFu;
              v.y = q2.w[1] & 0xFFFFu;
              v.z = Xyzf ? ((q2.w[2] >> 4) & 0xFFFFFFu) : q2.w[2];
@@ -20381,7 +20392,7 @@ index a1d0902..724048a 100644
              std::memcpy(&v.r, &last_rgba, 4);
              const std::uint32_t sbits = static_cast<std::uint32_t>(last_st), tbits = static_cast<std::uint32_t>(last_st >> 32);
              std::memcpy(&v.q, &last_qbits, 4);
-@@ -1459,7 +3192,7 @@ template <bool Xyzf>
+@@ -1459,7 +3203,7 @@ template <bool Xyzf>
          v.x = q2.w[0] & 0xFFFFu;
          v.y = q2.w[1] & 0xFFFFu;
          v.z = Xyzf ? ((q2.w[2] >> 4) & 0xFFFFFFu) : q2.w[2];
@@ -20390,7 +20401,7 @@ index a1d0902..724048a 100644
          std::memcpy(&v.r, &rgba, 4);
          const std::uint32_t sbits = static_cast<std::uint32_t>(st), tbits = static_cast<std::uint32_t>(st >> 32);
          std::memcpy(&v.q, &qbits, 4);
-@@ -2219,6 +3952,7 @@ void vblank(bool start) {
+@@ -2219,6 +3963,7 @@ void vblank(bool start) {
          }
          if (queue::active()) queue::post(queue::kVblank, static_cast<std::uint32_t>(frame_count()), 0, nullptr, 0);
          else {
@@ -20398,7 +20409,7 @@ index a1d0902..724048a 100644
              trace::frame_start(frame_count());
  #ifdef PS2_GPU
              if (gpu_on()) gpu::flush();
-@@ -2371,6 +4105,23 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
+@@ -2371,6 +4116,23 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
  
  bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return copy_frame(display_regs(), rgba, width, height); }
  
@@ -20422,7 +20433,7 @@ index a1d0902..724048a 100644
  bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
      if (backend_on()) return display(r, rgba, width, height);  // its fields are put together already
      static std::vector<std::uint32_t> previous;
-@@ -2451,7 +4202,34 @@ void post_present() {
+@@ -2451,7 +4213,34 @@ void post_present() {
      ++g_posted_presents;
      queue::stats_vblank(static_cast<std::uint32_t>(frame_count()), g_posted_presents - g_presented.load(), kernel::pace_pictures(),
                          kernel::pace_refreshes(), kernel::pace_copies());   // PS2_WAIT_STATS only
@@ -20457,7 +20468,7 @@ index a1d0902..724048a 100644
  }
  
  static void serve_renderer(bool other);
-@@ -2489,6 +4267,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2489,6 +4278,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
          case queue::kReset: render_reset(); break;
          case queue::kSoftReset: soft_reset(); break;
          case queue::kVblank:
@@ -20465,7 +20476,7 @@ index a1d0902..724048a 100644
              trace::frame_start(h.arg0);
              if (!backend_on()) frame_stats(nullptr);  // PS2_GS_STATS only
  #ifdef PS2_GPU
-@@ -2512,6 +4291,15 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2512,6 +4302,15 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
              break;
          }
          case queue::kState: serve_state(payload); break;
@@ -20481,7 +20492,7 @@ index a1d0902..724048a 100644
          case queue::kRenderer: serve_renderer(h.arg0 != 0); break;
          case queue::kIdle:
              flush_and_wait();
-@@ -2591,6 +4379,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2591,6 +4390,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
              return Rendered::presented;
          }
      }
@@ -20489,7 +20500,7 @@ index a1d0902..724048a 100644
      return Rendered::idle;
  }
  
-@@ -2613,9 +4402,7 @@ void close_backend() {
+@@ -2613,9 +4413,7 @@ void close_backend() {
  
  void dump_region(const char *spec) {
      fetch_memory();
@@ -20500,7 +20511,7 @@ index a1d0902..724048a 100644
      unsigned bp = 0, bw = 0, psm = 0, w = 0, h = 0;
      char path[256] = {};
      if (std::sscanf(spec, "%x,%u,%u,%u,%u,%255s", &bp, &bw, &psm, &w, &h, path) != 6) return;
-@@ -2634,9 +4421,7 @@ void dump_region(const char *spec) {
+@@ -2634,9 +4432,7 @@ void dump_region(const char *spec) {
  // PS2_DUMP_VRAM_RAW=<path>: the 4 MB of graphics memory as the program ends, and its hash on the log.
  void dump_raw(const char *path) {
      fetch_memory();
@@ -20511,7 +20522,7 @@ index a1d0902..724048a 100644
      std::uint64_t h = 1469598103934665603ull;
      for (std::uint32_t i = 0; i < kMemorySize; ++i) h = (h ^ g_memory[i]) * 1099511628211ull;
      std::fprintf(stderr, "[gs] graphics memory hash %016llx\n", static_cast<unsigned long long>(h));
-@@ -3003,3 +4788,122 @@ void state(ps2::state::Stream &s) {
+@@ -3003,3 +4799,122 @@ void state(ps2::state::Stream &s) {
  }
  
  }

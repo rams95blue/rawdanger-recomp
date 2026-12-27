@@ -1883,12 +1883,15 @@ void run_post(std::uint32_t zbp, std::uint32_t zpsm) {
 // reads that picture into another buffer starts the post-processing (the glow, a copy): the 3D is finished, the HUD not drawn
 // yet, so the AO goes there, once per frame. Only when no depth filter walk was seen for 60 such frames (in the maps with the
 // filter the walk's own place is used, before the filter reads the depth).
-struct NoFilter { int zdraws = 0; int walk_seen = 60; std::uint32_t zbp = 0, zpsm = 0x30, fbp = ~0u, fbw = 0; std::uint64_t xyoffset = 0; std::uint32_t copies[4] = {~0u, ~0u, ~0u, ~0u}; int ncopies = 0; };
+struct NoFilter { int zdraws = 0; int walk_seen = 60; std::uint64_t walk_frame = 0; std::uint32_t zbp = 0, zpsm = 0x30, fbp = ~0u, fbw = 0; std::uint64_t xyoffset = 0; std::uint32_t copies[4] = {~0u, ~0u, ~0u, ~0u}; int ncopies = 0; };
 NoFilter g_nofilter;
 void note_depth_draw(const Context &c, std::uint32_t fbp, std::uint32_t fbw) {   // a draw with the depth test into a 32-bit picture wider than a page
     NoFilter &n = g_nofilter;
     const std::uint64_t test = c.test;
     if (!((test >> 16) & 1u) || ((test >> 17) & 3u) == 1u) return;   // no depth test, or "always" (a clear)
+    // v0.10.48: only the full-width picture counts (the shadow's 256 x 128 and the floor's reflection, drawn with depth in the middle
+    // of the 3D, set the count back to nothing every time, so with the PS2 filter off the AO and the effects never found the 3D's end)
+    if (fbw < 10) return;
     if (fbp != n.fbp) n.fbp = fbp, n.zdraws = 0;
     n.fbw = fbw, n.xyoffset = c.xyoffset;
     ++n.zdraws;
@@ -1932,7 +1935,13 @@ void note_flat_draw(const Context &c, std::uint32_t fbp, bool sprite, bool textu
         std::fprintf(stderr, "[flat] sprite %d after %d depth draws: test %llX tex0 %llX alpha %llX xyoff %llX copies %X %X\n", sprite ? 1 : 0, n.zdraws,
                      static_cast<unsigned long long>(c.test), static_cast<unsigned long long>(c.tex0), static_cast<unsigned long long>(c.alpha),
                      static_cast<unsigned long long>(c.xyoffset), n.copies[0], n.copies[1]);
-    if (!sprite || fbp != n.fbp || n.zdraws < 100 || n.fbw < 10 || n.walk_seen > 0) return;
+    // v0.10.48 (a report: "PS2 post processing option should be an isolated option, turning it off also disables the AO"): the PS2
+    // filter counts as on only while its walk was seen in the last few frames. The count of reads before (walk_seen) only went down
+    // when a sprite read the finished picture, which some places never do with the filter off: switched off in play (or loaded from
+    // a state made with it on), the AO and the effects waited for good.
+    const bool walking = n.walk_frame != 0 && ps2::frame_count() < n.walk_frame + 8;
+    if (!walking) n.walk_seen = 0;
+    if (!sprite || fbp != n.fbp || n.zdraws < 100 || n.fbw < 10 || walking) return;
     const std::uint64_t test = c.test;
     if (((test >> 16) & 1u) && ((test >> 17) & 3u) != 1u) return;   // depth-tested: still the 3D
     // a copy of the 3D picture laid back (the water's distortion mid-3D, textured from the copy, no alpha test): still the 3D. The
@@ -1942,6 +1951,8 @@ void note_flat_draw(const Context &c, std::uint32_t fbp, bool sprite, bool textu
         for (std::uint32_t b : n.copies)
             if (b != ~0u && tbp >= b && tbp < b + 0x800u) return;
     }
+    // (v0.10.48: in the office the end is the floor's reflection laid back with the alpha test, the depth still whole; by the time
+    // the 3D picture is laid into the shown buffer, the depth holds the reflection's pass and the AO finds nothing)
     static const bool log = std::getenv("PS2_POST_LOG") != nullptr;
     if (log) std::fprintf(stderr, "[post] flat sprite after %d depth draws: test %llX tex0 %llX alpha %llX\n", n.zdraws, static_cast<unsigned long long>(c.test),
                           static_cast<unsigned long long>(c.tex0), static_cast<unsigned long long>(c.alpha));
@@ -1996,7 +2007,7 @@ bool step(const State &s, std::uint64_t attr) {
         w = Walk{};
         w.active = true, w.zbp = zbp, w.zpsm = 0x30u | ((static_cast<std::uint32_t>(c.zbuf >> 24)) & 0xFu), w.buf = fbp, w.pages = 1, w.copies = 1;
         w.colour = colour, w.page_src = tbp;
-        g_nofilter.walk_seen = 60, g_nofilter.zdraws = 0;   // (the AO: when the walk ends, finish())
+        g_nofilter.walk_seen = 60, g_nofilter.zdraws = 0, g_nofilter.walk_frame = ps2::frame_count();   // (the AO: when the walk ends, finish())
         return true;
     }
     if (fbw != 1) {   // the walk is over
