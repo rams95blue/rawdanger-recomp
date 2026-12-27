@@ -179,6 +179,19 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.56: the recordings of 2026-12-27
+
+| Recording | Cause | Fix |
+|---|---|---|
+| f020358 "shadow is ugly and duped, with missing parts", f026729 "one shadow is finer but the other is mangled" | the slant sheared the world-to-screen matrix (data 52-55), which the skinned bodies use; a character's rigid pieces (the head, the hair) are drawn with their own object-to-screen matrix at data 48-51 (= inverse(data 44-47, world to object) x the world's), so they kept a shadow from straight above: a second blob at the feet, and a slanted body without its head | for a rigid piece 48-51 is rebuilt as inverse(44-47) x the sheared matrix (checked against the game's own: its 48-51 equals inverse(44-47) x 52-55) |
+| f039261 "these pixelated shadows need to go" | the shadow picture is 256 x 128 round the casters near the hero (in the party about 4.4 by 3.7 m, 1.7 cm a texel); at 2x and 3x it is drawn at that scale and the floor already reads it with bilinear filtering (TEX1 0x260 / 0x60, checked) | the head and hair fix removes the ragged second shapes; the picture's own size stays (docs/RE_TARGETS.md: no free graphics memory for a bigger one yet) |
+| f035515 "AO and contact shadow are noisy" | the AO was worked out once per game pixel and laid flat on all its samples (9 at 3x), its sparse samples showing as dots along edges and in corners; the contact shadows were on or off at a hard 3 cm, one column of pixels each | the AO in two runs: per game pixel into the scratch area, then laid on each sample through a 3 x 3 blur weighted by the sample's own place in the pixel and by depth (edges stay sharp); the contact shadows eased in (2 to 6 cm) and averaged over three columns |
+| f031664 "misplaced red barricades on the minimap for later state of the map" | the marks of kind 3 (the barricades and blocked ways, icons 3, 4 and 5) were always drawn; ATL_01_01_01 has fifteen, one per story moment, and only one's flag was set | kind 3 waits for its flag like kinds 4 to 6. RE on the way: 0x220E58 draws only the marks of kinds 4, 5 and 6 (every other kind is skipped there) |
+
+| Variable | What it does |
+|---|---|
+| `PS2_SLANT_DUMP=1` | the data quadwords 40 to 59 of a rigid and a skinned batch of the shadow pass |
+
 ## v0.10.55: the first three RE targets
 
 docs/RE_TARGETS.md, "Findings so far": the v0.10.50 breakage was a model drawn before its bones were rebuilt for a new model (the

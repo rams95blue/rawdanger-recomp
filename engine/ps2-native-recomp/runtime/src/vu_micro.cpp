@@ -957,6 +957,11 @@ void prepare(Unit &u, std::uint32_t first) {
             for (int c = 0; c < 4; ++c) M[r][c] = floats(52 + r)[c], fin = fin && std::isfinite(M[r][c]);
         const float *pl = floats(1);
         const float wpl = pl[0] * M[0][3] + pl[1] * M[1][3] + pl[2] * M[2][3] + M[3][3];
+        if (static int shown = 0; std::getenv("PS2_SLANT_DUMP") && fin && wpl > 100.0f && shown < 4 && ((vu1_running_piece() & 1u) ? shown % 2 == 0 : shown % 2 == 1)) {
+            ++shown;
+            std::fprintf(stderr, "[slant dump] %s batch, count %d, place %g %g %g %g\n", (vu1_running_piece() & 1u) ? "rigid" : "skinned", ints(3)[0], pl[0], pl[1], pl[2], pl[3]);
+            for (std::uint32_t q = 40; q < 60; ++q) { const float *f = floats(q); std::fprintf(stderr, "  %2u: %12.6g %12.6g %12.6g %12.6g\n", q, f[0], f[1], f[2], f[3]); }
+        }
         if (fin && pl[3] == 1.0f && wpl > 100.0f) {
             static float orig[4][4], wrote[4][4];
             static bool have = false;
@@ -974,9 +979,36 @@ void prepare(Unit &u, std::uint32_t first) {
                 S[2][c] = orig[2][c];
                 S[3][c] = orig[3][c] + kx * py * orig[0][c] + kz * py * orig[2][c];
             }
-            float *dst = const_cast<float *>(floats(52));
             for (int r = 0; r < 4; ++r) std::memcpy(const_cast<float *>(floats(52 + r)), S[r], 16);
-            (void)dst;
+            // v0.10.56 (recordings: "shadow duped, with missing parts", "one shadow finer, the other mangled"): a rigid piece (the
+            // head, the hair: vu1_running_piece) is drawn with its own matrix, object to screen at data 48-51, which is
+            // inverse(data 44-47, world to object) times the world's at 52-55. Only 52-55 was sheared, so the heads and the hair
+            // kept a shadow from straight above: a second blob at the feet, and the slanted body without its head. Now 48-51 is
+            // inverse(44-47) times the sheared matrix.
+            if (ps2::vu1_running_piece() & 1u) {
+                double D[4][4], I[4][4];
+                for (int r = 0; r < 4; ++r)
+                    for (int c = 0; c < 4; ++c) D[r][c] = floats(44 + r)[c], I[r][c] = r == c ? 1.0 : 0.0;
+                bool ok = true;
+                for (int c = 0; c < 4 && ok; ++c) {   // Gauss-Jordan with partial pivoting
+                    int best = c;
+                    for (int r = c + 1; r < 4; ++r) if (std::fabs(D[r][c]) > std::fabs(D[best][c])) best = r;
+                    if (std::fabs(D[best][c]) < 1e-9) { ok = false; break; }
+                    for (int k = 0; k < 4; ++k) std::swap(D[c][k], D[best][k]), std::swap(I[c][k], I[best][k]);
+                    const double inv = 1.0 / D[c][c];
+                    for (int k = 0; k < 4; ++k) D[c][k] *= inv, I[c][k] *= inv;
+                    for (int r = 0; r < 4; ++r)
+                        if (r != c && D[r][c] != 0.0) { const double f = D[r][c]; for (int k = 0; k < 4; ++k) D[r][k] -= f * D[c][k], I[r][k] -= f * I[c][k]; }
+                }
+                if (ok) {
+                    float M[4][4];
+                    for (int r = 0; r < 4; ++r)
+                        for (int c = 0; c < 4; ++c) M[r][c] = static_cast<float>(I[r][0] * S[0][c] + I[r][1] * S[1][c] + I[r][2] * S[2][c] + I[r][3] * S[3][c]);
+                    bool fine = true;
+                    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) fine = fine && std::isfinite(M[r][c]);
+                    if (fine) for (int r = 0; r < 4; ++r) std::memcpy(const_cast<float *>(floats(48 + r)), M[r], 16);
+                }
+            }
             std::memcpy(wrote, S, sizeof wrote);
             have = true;
             g_slanted.fetch_add(1, std::memory_order_relaxed);

@@ -1318,7 +1318,10 @@ void build(Page &p, std::uint32_t rec, std::uint64_t hash) {
         if (kind == 0 && s < nspr)
             for (std::uint32_t o = 0; o < nspr && !stamp; ++o)
                 stamp = o != s && ps2::ld32(sprites + 0x2C * o + 4) == ps2::ld32(sprites + 0x2C * s + 4) && ps2::ld32(sprites + 0x2C * o + 8) == ps2::ld32(sprites + 0x2C * s + 8);
-        const bool gated = kind == 4 || kind == 5 || kind == 6 || stamp;
+        // v0.10.56 (a recording: "misplaced red barricades on the minimap for later state of the map"): kind 3, the barricades and
+        // blocked ways (the icons 3, 4 and 5), waits for its flag too: ATL_01_01_01 has fifteen of them, one per story moment, and in
+        // the recording only one's flag was set; all fifteen were drawn
+        const bool gated = kind == 3 || kind == 4 || kind == 5 || kind == 6 || stamp;
         if (s < nspr && (g_all || !gated || flag(static_cast<std::int32_t>(ps2::ld32(a + 8))))) shown[s] = 1;
     }
     if (log)

@@ -2172,11 +2172,47 @@ fn game_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
     var ao = 1.0;
     // v0.10.32: none on a screen effect's depth (the AO's screen-effect marks)
     let screen_fx = ao_screen_at(locate(prm(5u), prm(4u), prm(1u), x, y));
-    if (first >= 64.0 && prm(6u) > 0u && view != 2u && !screen_fx) {
-        ao = ao_factor(x, y, w, h, 0u, first);
+    // v0.10.56 (a recording: "AO is noisy"): two runs. Run 0 works the AO out once per game pixel into the scratch area (word i);
+    // run 1 lays it on each sample through a 3 x 3 blur that weighs each neighbour by how near it is to the sample (the samples sit
+    // at their own places inside the game pixel, so 3x and 4x get a smooth gradient, not a block per game pixel) and by how alike
+    // its depth is (an edge stays sharp: nothing bleeds from a person onto the wall behind). Before, one value per game pixel, laid
+    // flat on its 9 or 16 samples, showed the sparse samples as dots along edges and in corners.
+    if (prm(61u) == 0u) {
+        if (first >= 64.0 && prm(6u) > 0u && view != 2u && !screen_fx) {
+            ao = ao_factor(x, y, w, h, 0u, first);
+        }
+        scratch[i] = bitcast<u32>(ao);
+        return;
     }
+    var nz: array<f32, 9>;
+    var na: array<f32, 9>;
+    for (var t = 0u; t < 9u; t = t + 1u) {
+        let nx = clamp(i32(x) + i32(t % 3u) - 1, 0, i32(w) - 1);
+        let ny = clamp(i32(y) + i32(t / 3u) - 1, 0, i32(h) - 1);
+        nz[t] = f32(read_sample(prm(5u), prm(4u), prm(1u), u32(nx), u32(ny), 0u));
+        na[t] = bitcast<f32>(scratch[u32(ny) * w + u32(nx)]);
+    }
+    ao = na[4];
     for (var k = 0u; k < n; k = k + 1u) {
         let z0 = f32(read_sample(prm(5u), prm(4u), prm(1u), x, y, k));
+        if (z0 >= 64.0 && n >= 1u) {
+            let fx = (f32(k % SCALE) + 0.5) / f32(SCALE) - 0.5;
+            let fy = (f32(k / SCALE) + 0.5) / f32(SCALE) - 0.5;
+            var sum = 0.0;
+            var wsum = 0.0;
+            for (var t = 0u; t < 9u; t = t + 1u) {
+                if (nz[t] < 64.0) {
+                    continue;
+                }
+                let dx = f32(t % 3u) - 1.0 - fx;
+                let dy = f32(t / 3u) - 1.0 - fy;
+                let wd = exp(-(dx * dx + dy * dy) * 1.5);
+                let wz = 1.0 - smoothstep(0.01, 0.05, abs(nz[t] - z0) / z0);
+                sum = sum + na[t] * wd * wz;
+                wsum = wsum + wd * wz;
+            }
+            ao = select(na[4], sum / wsum, wsum > 1e-4);
+        }
         if (view == 2u) {
             // the distance in metres (131072 / z, docs/GRAPHICS.md) as grey: 1 m white, 60 m and the sky black
             let metres = select(1000.0, 131072.0 / max(z0, 1.0), z0 >= 64.0);
@@ -2471,14 +2507,18 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
         let d0 = post_metres(z0);
         if (d0 < 14.0) {
             let reach = clamp(160.0 / d0, 3.0, 16.0);
+            // v0.10.56 (a recording: "contact shadow is noisy"): soft, not on or off: the nearness eased in (2 to 6 cm, it was a
+            // hard 3 cm) and three neighbouring columns averaged, so a pixel and the next no longer flip between shaded and not
             var hit = 0.0;
-            for (var s = 1; s <= 8; s = s + 1) {
-                let t = f32(s) / 8.0;
-                let dz = d0 - post_metres(post_z(xi, yi - i32(round(reach * t)), w, h));
-                if (dz > 0.03 && dz < 0.4) {
+            for (var c = -1; c <= 1; c = c + 1) {
+                var col_hit = 0.0;
+                for (var s = 1; s <= 8; s = s + 1) {
+                    let t = f32(s) / 8.0;
+                    let dz = d0 - post_metres(post_z(xi + c, yi - i32(round(reach * t)), w, h));
                     // fades with the distance to what stands over it (no hard edge where the ray stops reaching)
-                    hit = max(hit, (1.0 - t) * (1.0 - t) * (1.0 - smoothstep(0.2, 0.4, dz)));
+                    col_hit = max(col_hit, (1.0 - t) * (1.0 - t) * smoothstep(0.02, 0.06, dz) * (1.0 - smoothstep(0.2, 0.4, dz)));
                 }
+                hit = hit + col_hit * select(0.25, 0.5, c == 0);
             }
             shade = 1.0 - hit * f32(prm(10u)) / 256.0 * 0.5 * (1.0 - smoothstep(8.0, 14.0, d0));
         }

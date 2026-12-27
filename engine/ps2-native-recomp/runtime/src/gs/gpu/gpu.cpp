@@ -8614,10 +8614,15 @@ void game_ao(const std::uint32_t *p) {
     mark_rendered(frame);
     if (g_dec_on) stamp_pages(frame, true);
     // words 8 on: the wet look's capsules (gs.cpp rdfilter), up to the record's 64
-    std::array<std::uint32_t, kParamStride / 4> record{};
-    for (std::size_t i = 0; i < record.size(); ++i) record[i] = p[i];
-    g_param_records.push_back(record);
-    dispatch_linear(kGameAo, static_cast<std::uint32_t>(w * h), static_cast<std::uint32_t>(g_param_records.size() - 1));   // v0.10.3: one run a game pixel (each does its samples)
+    // v0.10.56: two runs (gs.wgsl game_ao, word 61): the AO per game pixel into the scratch area, then laid on the samples blurred
+    if (static_cast<std::uint64_t>(w) * h > g_copy_words) return;
+    for (std::uint32_t phase = 0; phase < 2; ++phase) {
+        std::array<std::uint32_t, kParamStride / 4> record{};
+        for (std::size_t i = 0; i < record.size(); ++i) record[i] = p[i];
+        record[61] = phase;
+        g_param_records.push_back(record);
+        dispatch_linear(kGameAo, static_cast<std::uint32_t>(w * h), static_cast<std::uint32_t>(g_param_records.size() - 1));   // v0.10.3: one run a game pixel (each does its samples)
+    }
 }
 
 // rawdanger-recomp (v0.10.36): the picture's effects after the 3D (gs.wgsl game_post): the colours and the depth copied into the

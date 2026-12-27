@@ -3420,6 +3420,12 @@ void shadow_fit_call(Cpu &c) {
             const float m = ::shadow_slant_reach() / 1000.0f;   // metres at the casters' distance from the eye, as tangents
             const auto add = [&](std::uint32_t at, float d) { const float v = word_float(ld32(rb + at)); if (std::isfinite(v)) st32(rb + at, float_word(v + d)); };
             add(0x270u, -m), add(0x274u, -m), add(0x280u, m), add(0x284u, m);
+            // (a test: PS2_SHADOW_WINDOW=metres, the picture held to that far round the hero, whom the eye is straight over)
+            static const float win = [] { const char *v = std::getenv("PS2_SHADOW_WINDOW"); return v && *v ? std::strtof(v, nullptr) / 1000.0f : 0.0f; }();
+            if (win > 0.0f) {
+                const auto clampw = [&](std::uint32_t at, bool lo) { float v = word_float(ld32(rb + at)); if (std::isfinite(v)) st32(rb + at, float_word(lo ? std::max(v, -win) : std::min(v, win))); };
+                clampw(0x270u, true), clampw(0x274u, true), clampw(0x280u, false), clampw(0x284u, false);
+            }
         }
     }
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
