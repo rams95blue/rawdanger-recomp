@@ -179,6 +179,12 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.47: the game's shadows mapped
+
+| Note | Done |
+|---|---|
+| "study making the shadow crispier and equal to the player model", "shadows should be at the same position of the original but with high quality and 1:1 model likeness" | The shadow is now known end to end (docs/GRAPHICS.md, "How the game draws its shadows"): a 256 x 128 picture of every nearby character seen from a light 1000 units straight over the hero, fitted round all of them, projected onto the floor pieces under them. That is why it is a blob: it is the shoulders and head seen from above, about 33 texels across with the partner near. Two ways to sharpen it were tried and do not work yet (a 512 x 256 picture: the floor still reads the old copy; a slanted light: the floor pieces drawn again are only those under the bodies). Not changed in this build. |
+
 ## v0.10.46: culling checked to the end
 
 | Note | Done |
@@ -190,6 +196,8 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 | Settings > Debug > Culling: nothing in front (`PS2_CULL=3`) | a test: the called tests keep any box with a corner in front of the camera and short of the far plane (by the same matrix); the inline tests stay as in edges kept. If a missing piece comes back with it, culling took it. |
 | `PS2_CULL_MATRIX=1` | the matrix each kind of called test is given, every 120 frames |
 | `PS2_CULL_LOG3=1` | with nothing in front: the clip coordinates of the first 40 corners of boxes the game left out |
+| `PS2_RT_LOG=1` | each 120th frame, every picture drawn into (frame page, width, format), with the primitive and the texture drawn from: what the game renders off screen (the shadow's 256 x 128 at page 0x1A6) |
+| `PS2_SHADOW_TILT=dx,dz` | a test: the shadow light's eye moved sideways (units of its height 1000) at the first caster's bone (docs/GRAPHICS.md, "How the game draws its shadows") |
 
 ## v0.10.45: the flashing subtitles found, listening and the partner, the low-poly people's heads
 

@@ -18533,7 +18533,7 @@ index a0b5945..4cea6bc 100644
          return 0;  // off by default: the helper costs memory (hundreds of MB) and is not measured on this platform
  #endif
 diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
-index a1d0902..e052129 100644
+index a1d0902..a953768 100644
 --- a/runtime/src/gs/gs.cpp
 +++ b/runtime/src/gs/gs.cpp
 @@ -1,5 +1,9 @@
@@ -18546,7 +18546,7 @@ index a1d0902..e052129 100644
  #include "backend.hpp"
  #include "gif.hpp"
  #include "queue.hpp"
-@@ -21,9 +25,11 @@
+@@ -21,9 +25,12 @@
  #include <algorithm>
  #include <atomic>
  #include <chrono>
@@ -18555,10 +18555,11 @@ index a1d0902..e052129 100644
  #include <string>
  #include <functional>
 +#include <map>
++#include <array>
  #include <mutex>
  #include <cstdio>
  #include <cstdlib>
-@@ -31,10 +37,28 @@
+@@ -31,10 +38,28 @@
  #include <filesystem>
  #include <vector>
  
@@ -18587,7 +18588,7 @@ index a1d0902..e052129 100644
  namespace trace {  // defined further down (PS2_TRACE_DRAWS)
  extern std::uint64_t g_frame, g_number;
  extern int g_path;
-@@ -401,10 +425,78 @@ void transfer_pixel(std::uint32_t value) {
+@@ -401,10 +426,78 @@ void transfer_pixel(std::uint32_t value) {
  std::uint8_t g_carry[4];
  std::size_t g_carried = 0;
  
@@ -18666,7 +18667,7 @@ index a1d0902..e052129 100644
      if (!cpu_raster()) return;
      if (!g_transfer.active || (g_state.trxdir & 3u) != 0) return;
      const std::uint32_t psm = static_cast<std::uint32_t>(g_state.bitbltbuf >> 56) & 0x3Fu;
-@@ -945,6 +1037,19 @@ void offset_set(int ctx, std::uint64_t value) {
+@@ -945,6 +1038,19 @@ void offset_set(int ctx, std::uint64_t value) {
  
  void frame_start(std::uint64_t frame) {
      if (spec() && !snapshot::speculating()) flush();
@@ -18686,7 +18687,7 @@ index a1d0902..e052129 100644
      g_frame = frame;
      g_number = 0;
      raster::g_probe.on = false;
-@@ -1077,21 +1182,1587 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -1077,21 +1183,1614 @@ void transfer(const State &s, std::uint64_t dir) {
  
  }
  
@@ -20201,6 +20202,33 @@ index a1d0902..e052129 100644
 +                         static_cast<unsigned long long>(attr), static_cast<unsigned long long>(c.tex0 & 0x3FFFu), static_cast<unsigned>((c.tex0 >> 20) & 0x3Fu), 1u << ((c.tex0 >> 26) & 0xFu), 1u << ((c.tex0 >> 30) & 0xFu),
 +                         static_cast<unsigned long long>(c.alpha & 0xFFu), static_cast<unsigned long long>(c.test), static_cast<unsigned long long>(c.frame & 0x1FFu), x0, x1, y0, y1, s.queue[0].a, s.queue[1].a, needed > 2 ? s.queue[2].a : 0u);
 +    }
++    // (PS2_RT_LOG=1: each 120th frame (=N: each Nth), the pictures drawn into, with the textures drawn from: what the game renders off screen)
++    if (static const std::uint64_t rt_log = std::getenv("PS2_RT_LOG") ? std::max(1L, std::atol(std::getenv("PS2_RT_LOG")) > 1 ? std::atol(std::getenv("PS2_RT_LOG")) : 120L) : 0;
++        rt_log && draw && needed >= 1) [[unlikely]] {
++        static std::map<std::uint64_t, std::array<std::uint32_t, 4>> census;   // key: fbp, fbw, psm, tbp; value: draws, prims, box
++        static std::uint64_t census_frame = 0;
++        const std::uint64_t f = ps2::frame_count();
++        if (f % rt_log == 0) {
++            if (census_frame != f && !census.empty()) census.clear();
++            census_frame = f;
++            const std::uint64_t attr = (s.prmodecont & 1u) ? s.prim : ((s.prim & 7u) | (s.prmode & ~7ull));
++            const Context &c = s.ctx[(attr >> 9) & 1u];
++            const std::uint64_t key = ((c.frame & 0x1FFu) << 40) | (((c.frame >> 16) & 0x3Fu) << 32) | (((c.frame >> 24) & 0x3Fu) << 24) |
++                                      ((attr & 0x10u) ? (c.tex0 & 0x3FFFu) : 0x3FFFu) | ((attr & 7u) << 16);
++            auto &v = census[key];
++            ++v[0], v[1] += static_cast<std::uint32_t>(needed);
++            const std::uint32_t sc = static_cast<std::uint32_t>(((c.scissor >> 16) & 0x7FFu) | (((c.scissor >> 48) & 0x7FFu) << 16));
++            v[2] = sc;
++            v[3] = static_cast<std::uint32_t>(c.tex0 >> 26 & 0xFFu);
++        } else if (census_frame && f == census_frame + 1) {
++            for (const auto &[k, v] : census)
++                std::fprintf(stderr, "[rt] f%llu fbp %03llX fbw %llu psm %02llX prim %llu tbp %04llX tex %ux%u: %u draws, scissor to %u,%u\n",
++                             static_cast<unsigned long long>(census_frame), k >> 40, (k >> 32) & 0x3F, (k >> 24) & 0x3F, (k >> 16) & 7, k & 0x3FFF,
++                             1u << (v[3] & 0xF), 1u << ((v[3] >> 4) & 0xF), v[0], v[2] & 0xFFFF, v[2] >> 16);
++            census.clear();
++            census_frame = 0;
++        }
++    }
 +    // (PS2_SKIP_TBP=hex[,hex...]: draws textured from those blocks left out, to find what a texture is; docs/DEBUG.md)
 +    if (static const std::vector<long> skip = [] {
 +            std::vector<long> v;
@@ -20274,7 +20302,7 @@ index a1d0902..e052129 100644
      switch (prim) {
      case 2:
          s.queue[0] = s.queue[1];
-@@ -1119,7 +2790,7 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -1119,7 +2818,7 @@ void transfer(const State &s, std::uint64_t dir) {
      v.x = x;
      v.y = y;
      v.z = z;
@@ -20283,7 +20311,7 @@ index a1d0902..e052129 100644
      v.r = static_cast<std::uint8_t>(s.rgbaq);
      v.g = static_cast<std::uint8_t>(s.rgbaq >> 8);
      v.b = static_cast<std::uint8_t>(s.rgbaq >> 16);
-@@ -1130,6 +2801,7 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -1130,6 +2829,7 @@ void transfer(const State &s, std::uint64_t dir) {
      std::memcpy(&v.t, &tbits, 4);
      v.u = static_cast<std::uint32_t>(s.uv) & 0x3FFFu;
      v.v = static_cast<std::uint32_t>(s.uv >> 16) & 0x3FFFu;
@@ -20291,7 +20319,7 @@ index a1d0902..e052129 100644
      kick(draw);
  }
  
-@@ -1221,9 +2893,12 @@ void write(std::uint32_t reg, std::uint64_t value) {
+@@ -1221,9 +2921,12 @@ void write(std::uint32_t reg, std::uint64_t value) {
                           static_cast<unsigned long long>(s.bitbltbuf), static_cast<unsigned long long>(s.trxpos), static_cast<unsigned long long>(s.trxreg));
          }
          trace::transfer(s, value);
@@ -20304,7 +20332,7 @@ index a1d0902..e052129 100644
  #ifdef PS2_GPU
          if (gpu_on()) {
              if ((value & 3u) == 0) gpu::image_begin(s);
-@@ -1403,7 +3078,7 @@ template <bool Xyzf>
+@@ -1403,7 +3106,7 @@ template <bool Xyzf>
              v.x = q2.w[0] & 0xFFFFu;
              v.y = q2.w[1] & 0xFFFFu;
              v.z = Xyzf ? ((q2.w[2] >> 4) & 0xFFFFFFu) : q2.w[2];
@@ -20313,7 +20341,7 @@ index a1d0902..e052129 100644
              std::memcpy(&v.r, &last_rgba, 4);
              const std::uint32_t sbits = static_cast<std::uint32_t>(last_st), tbits = static_cast<std::uint32_t>(last_st >> 32);
              std::memcpy(&v.q, &last_qbits, 4);
-@@ -1459,7 +3134,7 @@ template <bool Xyzf>
+@@ -1459,7 +3162,7 @@ template <bool Xyzf>
          v.x = q2.w[0] & 0xFFFFu;
          v.y = q2.w[1] & 0xFFFFu;
          v.z = Xyzf ? ((q2.w[2] >> 4) & 0xFFFFFFu) : q2.w[2];
@@ -20322,7 +20350,7 @@ index a1d0902..e052129 100644
          std::memcpy(&v.r, &rgba, 4);
          const std::uint32_t sbits = static_cast<std::uint32_t>(st), tbits = static_cast<std::uint32_t>(st >> 32);
          std::memcpy(&v.q, &qbits, 4);
-@@ -2219,6 +3894,7 @@ void vblank(bool start) {
+@@ -2219,6 +3922,7 @@ void vblank(bool start) {
          }
          if (queue::active()) queue::post(queue::kVblank, static_cast<std::uint32_t>(frame_count()), 0, nullptr, 0);
          else {
@@ -20330,7 +20358,7 @@ index a1d0902..e052129 100644
              trace::frame_start(frame_count());
  #ifdef PS2_GPU
              if (gpu_on()) gpu::flush();
-@@ -2371,6 +4047,23 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
+@@ -2371,6 +4075,23 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
  
  bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return copy_frame(display_regs(), rgba, width, height); }
  
@@ -20354,7 +20382,7 @@ index a1d0902..e052129 100644
  bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
      if (backend_on()) return display(r, rgba, width, height);  // its fields are put together already
      static std::vector<std::uint32_t> previous;
-@@ -2451,7 +4144,34 @@ void post_present() {
+@@ -2451,7 +4172,34 @@ void post_present() {
      ++g_posted_presents;
      queue::stats_vblank(static_cast<std::uint32_t>(frame_count()), g_posted_presents - g_presented.load(), kernel::pace_pictures(),
                          kernel::pace_refreshes(), kernel::pace_copies());   // PS2_WAIT_STATS only
@@ -20389,7 +20417,7 @@ index a1d0902..e052129 100644
  }
  
  static void serve_renderer(bool other);
-@@ -2489,6 +4209,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2489,6 +4237,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
          case queue::kReset: render_reset(); break;
          case queue::kSoftReset: soft_reset(); break;
          case queue::kVblank:
@@ -20397,7 +20425,7 @@ index a1d0902..e052129 100644
              trace::frame_start(h.arg0);
              if (!backend_on()) frame_stats(nullptr);  // PS2_GS_STATS only
  #ifdef PS2_GPU
-@@ -2512,6 +4233,15 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2512,6 +4261,15 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
              break;
          }
          case queue::kState: serve_state(payload); break;
@@ -20413,7 +20441,7 @@ index a1d0902..e052129 100644
          case queue::kRenderer: serve_renderer(h.arg0 != 0); break;
          case queue::kIdle:
              flush_and_wait();
-@@ -2591,6 +4321,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2591,6 +4349,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
              return Rendered::presented;
          }
      }
@@ -20421,7 +20449,7 @@ index a1d0902..e052129 100644
      return Rendered::idle;
  }
  
-@@ -2613,9 +4344,7 @@ void close_backend() {
+@@ -2613,9 +4372,7 @@ void close_backend() {
  
  void dump_region(const char *spec) {
      fetch_memory();
@@ -20432,7 +20460,7 @@ index a1d0902..e052129 100644
      unsigned bp = 0, bw = 0, psm = 0, w = 0, h = 0;
      char path[256] = {};
      if (std::sscanf(spec, "%x,%u,%u,%u,%u,%255s", &bp, &bw, &psm, &w, &h, path) != 6) return;
-@@ -2634,9 +4363,7 @@ void dump_region(const char *spec) {
+@@ -2634,9 +4391,7 @@ void dump_region(const char *spec) {
  // PS2_DUMP_VRAM_RAW=<path>: the 4 MB of graphics memory as the program ends, and its hash on the log.
  void dump_raw(const char *path) {
      fetch_memory();
@@ -20443,7 +20471,7 @@ index a1d0902..e052129 100644
      std::uint64_t h = 1469598103934665603ull;
      for (std::uint32_t i = 0; i < kMemorySize; ++i) h = (h ^ g_memory[i]) * 1099511628211ull;
      std::fprintf(stderr, "[gs] graphics memory hash %016llx\n", static_cast<unsigned long long>(h));
-@@ -3003,3 +4730,122 @@ void state(ps2::state::Stream &s) {
+@@ -3003,3 +4758,122 @@ void state(ps2::state::Stream &s) {
  }
  
  }
@@ -21694,7 +21722,7 @@ index 9bf68c6..b10b2e5 100644
      std::lock_guard<std::mutex> hold(quick::g_notice_lock);
      if (!quick::g_notice_fresh) return false;
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index c79a457..3e76798 100644
+index c79a457..e2d633c 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -37,6 +37,7 @@
@@ -22229,7 +22257,7 @@ index c79a457..3e76798 100644
              case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
              case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
              case gs::queue::kPath3Idle: gif::vif1_idle(); break;
-@@ -1884,8 +2277,4128 @@ void set_pad_connected(int pad, bool connected) {
+@@ -1884,8 +2277,4155 @@ void set_pad_connected(int pad, bool connected) {
      if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
      g_pad_in[pad].connected = connected;
  }
@@ -23069,6 +23097,31 @@ index c79a457..3e76798 100644
 +namespace {
 +
 +void cull_switch_word();   // (v0.10.41, below)
++void shadow_light_tilt();   // (v0.10.46, below)
++void shadow_eye_tilt();
++// v0.10.46 (test): the shadow light's place. Raw Danger's hero shadow is a picture of the characters seen from a light 1000 units
++// straight over the hero (the light record at *(gp - 0x468C) + 0: the hero's x and z, y -1000, made by 0x1DEA50 each frame), 256 x 128
++// at 0x34C0, projected onto the floor pieces under them; straight over, the picture is the body seen from above: a blob round the feet.
++// The shadow pass (0x32AF10) takes the light's eye into its render block (scratchpad 0x70000EE0 + 0x1B0, 0x32B3E0) before it builds
++// its casters' bones, and aims and fits its view after them, so the eye moved at the first bone moves the whole shadow consistently.
++// PS2_SHADOW_TILT="dx,dz" moves it that far sideways (in units of the light's height).
++void shadow_light_tilt() {}
++void shadow_eye_tilt() {
++    static float dx = 0.0f, dz = 0.0f;
++    static bool parsed = false;
++    if (!parsed) {
++        parsed = true;
++        if (const char *v = std::getenv("PS2_SHADOW_TILT")) std::sscanf(v, "%f,%f", &dx, &dz);
++    }
++    if (dx == 0.0f && dz == 0.0f) return;
++    const std::uint32_t rec = ld32(0x493E70u - 0x468Cu), rb = ld32(0x493E70u - 0x3B44u);
++    if (rec < 0x100000u || rec >= 0x2000000u || (rb & 0xF0000000u) != 0x70000000u) return;
++    const std::uint32_t ex = ld32(rb + 0x1B0u), ez = ld32(rb + 0x1B8u);
++    if (ex != ld32(rec) || ez != ld32(rec + 8u)) return;   // (moved already this frame, or not the light's eye)
++    const float h = -word_float(ld32(rec + 4u)) + word_float(ld32(rb + 0x1B4u)) * 0.0f;
++    if (!(h > 100.0f)) return;
++    st32(rb + 0x1B0u, float_word(word_float(ex) + dx * h)), st32(rb + 0x1B8u, float_word(word_float(ez) + dz * h));
++}
 +void camera_frame_call(Cpu &c) {
 +    if (g_camera_frame.matrix && frame_generation()) {   // v0.10.5: frame generation: the matrix the pictures before this step used
 +        // the matrix, the hero's limbs (how many, then each: its number, both ends, its radius), then every character's bones
@@ -23101,6 +23154,7 @@ index c79a457..3e76798 100644
 +    if (guest_unwound(c)) return;
 +    c.r[31].sd[0] = static_cast<std::int32_t>(back);
 +    first_body_eye();   // v0.10.32
++    shadow_light_tilt();   // v0.10.46
 +    fly_camera();       // v0.10.33
 +    {   // v0.10.28: the engine's messages in the game's window (the camera step's result, v0, kept)
 +        const Reg128 v0 = c.r[2], v1 = c.r[3];
@@ -25970,6 +26024,7 @@ index c79a457..3e76798 100644
 +        c.r[2].sd[0] = 0;
 +        return;
 +    }
++    shadow_eye_tilt();   // v0.10.46: the shadow light's eye, moved before the shadow's casters are built (below)
 +    // tests: PS2_BODY_COLD_TEST=1 puts every character's bones at one place before the first build after a state load, as a scene
 +    // that has just loaded has them (the v0.10.22 layers went off for good after one)
 +    if (static bool cold = std::getenv("PS2_BODY_COLD_TEST") != nullptr; cold && g_head.table) {
@@ -26358,7 +26413,7 @@ index c79a457..3e76798 100644
  std::uint16_t pad_rumble(int pad) {
      if (g_options.netplay_frame && g_options.netplay_player == 2 && pad == 0) return iop::sio2::rumble(1);
      return iop::sio2::rumble(pad);
-@@ -2013,6 +6526,7 @@ void enter_thread(Thread thread) {
+@@ -2013,6 +6553,7 @@ void enter_thread(Thread thread) {
  #elif defined(__APPLE__)
      pthread_setname_np(info.system);  // macOS names only the calling thread
  #endif

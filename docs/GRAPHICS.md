@@ -416,3 +416,26 @@ measured:
 So on this build culling leaves out nothing that would be on the screen. The choice "nothing in front" stays in Settings > Debug >
 Culling as the test for a missing piece: if it comes back with it, culling took it; if not, something else did (the game fades a
 model that comes too close to the camera, the 2D people far away are flat cards).
+
+## How the game draws its shadows (v0.10.46, reverse engineered)
+
+The dark shape under the hero and the people near him is not a sprite: it is a picture of the characters drawn each frame from a
+light above them and projected onto the floor. Found with `PS2_RT_LOG=1` (every picture drawn into, each 120th frame) and
+`PS2_DUMP_VRAM` (the picture itself).
+
+| Step | Where | What |
+|---|---|---|
+| The light | 0x1DEA50, the light record at *(gp - 0x468C) | Kind +0x2C: 3 in play, the place of object +0x30 (the hero) with y less 1000 (gp - 0x74B0): a light 1000 units straight over the hero. The record's +0x10 (-500, -1000, -1000 in the office) is a second light for other kinds. |
+| The eye | 0x1DF540 to 0x32B3E0 | Copied into the shadow block (*(gp - 0x3AAC) + 0x10) and the shadow's render block (scratchpad 0x70000EE0 + 0x1B0). |
+| The casters | 0x32AF10, the loop from 0x32AFE8 | Every character on the shadow list (shadow block +0x48 count, +0x58 pointers; flag 1 of the model's +0x14C) has its bones built (0x323E40) and its bounds, seen from the light, added (0x317200: +0x270 to +0x288, in tangents of the view, and the depth at +0x240 / +0x244). |
+| The view | 0x317CE0, 0x317990, 0x317860, 0x3174E0 | Aimed along the mean direction from the eye to the casters (straight down), fitted to their bounds (kind +0x214 = 1: +0x230 / +0x234 half the bounds, +0x3D4 / +0x3D8 their middle), a 0.98 margin; the projection at the render block +0x310, with the view +0x390. The same, times the scene's view, goes to the scene's block + 0x540 for the floor (and the kind-4 culling test). |
+| The picture | 0x32ABD0 | 256 x 128, 32-bit, at 0x34C0 (frame page 0x1A6): the casters drawn flat, untextured (in the office corridor 275 strips for the hero and the partner). Its size is the shadow block's +0x40 / +0x44 (256, 128). Then one sprite copies it to 0x38C0 (page 0x1C6, 256 x 128). |
+| The floor | the main picture, prim 5 (fans) | The floor pieces under the casters drawn again textured from 0x34C0 (declared 512 x 256) and from 0x38C0 (256 x 128); leaving out either leaves out the shadow. |
+
+What that means for its look: the picture is the bodies seen from straight above, fitted round every caster together, so with the
+partner near, the hero is about 33 texels across (the corridor: 3.9 m by 2.3 m in 256 x 128). The shape is his shoulders and head
+seen from above, a blob round his feet, with hard edges one texel of that picture wide. Tests that did not work yet: the shadow
+block's size set to 512 x 256 (the game draws its picture at 512 x 256 and copies it to page 0x026, but the floor still reads
+0x38C0 at 256 x 128: the shadow moves off its place); the light's eye moved sideways at the first caster's bone
+(`PS2_SHADOW_TILT=dx,dz`: the shadow fades out, the floor pieces drawn again are only those under the casters). A sharper shadow in
+the model's shape needs the floor's reading changed with the size, or the picture drawn at a finer scale by the engine.

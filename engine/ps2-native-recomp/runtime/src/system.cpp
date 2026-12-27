@@ -3113,6 +3113,31 @@ unsigned long long game_messages_shown() { return gmsg::g_total.load(std::memory
 namespace {
 
 void cull_switch_word();   // (v0.10.41, below)
+void shadow_light_tilt();   // (v0.10.46, below)
+void shadow_eye_tilt();
+// v0.10.46 (test): the shadow light's place. Raw Danger's hero shadow is a picture of the characters seen from a light 1000 units
+// straight over the hero (the light record at *(gp - 0x468C) + 0: the hero's x and z, y -1000, made by 0x1DEA50 each frame), 256 x 128
+// at 0x34C0, projected onto the floor pieces under them; straight over, the picture is the body seen from above: a blob round the feet.
+// The shadow pass (0x32AF10) takes the light's eye into its render block (scratchpad 0x70000EE0 + 0x1B0, 0x32B3E0) before it builds
+// its casters' bones, and aims and fits its view after them, so the eye moved at the first bone moves the whole shadow consistently.
+// PS2_SHADOW_TILT="dx,dz" moves it that far sideways (in units of the light's height).
+void shadow_light_tilt() {}
+void shadow_eye_tilt() {
+    static float dx = 0.0f, dz = 0.0f;
+    static bool parsed = false;
+    if (!parsed) {
+        parsed = true;
+        if (const char *v = std::getenv("PS2_SHADOW_TILT")) std::sscanf(v, "%f,%f", &dx, &dz);
+    }
+    if (dx == 0.0f && dz == 0.0f) return;
+    const std::uint32_t rec = ld32(0x493E70u - 0x468Cu), rb = ld32(0x493E70u - 0x3B44u);
+    if (rec < 0x100000u || rec >= 0x2000000u || (rb & 0xF0000000u) != 0x70000000u) return;
+    const std::uint32_t ex = ld32(rb + 0x1B0u), ez = ld32(rb + 0x1B8u);
+    if (ex != ld32(rec) || ez != ld32(rec + 8u)) return;   // (moved already this frame, or not the light's eye)
+    const float h = -word_float(ld32(rec + 4u)) + word_float(ld32(rb + 0x1B4u)) * 0.0f;
+    if (!(h > 100.0f)) return;
+    st32(rb + 0x1B0u, float_word(word_float(ex) + dx * h)), st32(rb + 0x1B8u, float_word(word_float(ez) + dz * h));
+}
 void camera_frame_call(Cpu &c) {
     if (g_camera_frame.matrix && frame_generation()) {   // v0.10.5: frame generation: the matrix the pictures before this step used
         // the matrix, the hero's limbs (how many, then each: its number, both ends, its radius), then every character's bones
@@ -3145,6 +3170,7 @@ void camera_frame_call(Cpu &c) {
     if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     first_body_eye();   // v0.10.32
+    shadow_light_tilt();   // v0.10.46
     fly_camera();       // v0.10.33
     {   // v0.10.28: the engine's messages in the game's window (the camera step's result, v0, kept)
         const Reg128 v0 = c.r[2], v1 = c.r[3];
@@ -6014,6 +6040,7 @@ void head_follow_call(Cpu &c) {
         c.r[2].sd[0] = 0;
         return;
     }
+    shadow_eye_tilt();   // v0.10.46: the shadow light's eye, moved before the shadow's casters are built (below)
     // tests: PS2_BODY_COLD_TEST=1 puts every character's bones at one place before the first build after a state load, as a scene
     // that has just loaded has them (the v0.10.22 layers went off for good after one)
     if (static bool cold = std::getenv("PS2_BODY_COLD_TEST") != nullptr; cold && g_head.table) {

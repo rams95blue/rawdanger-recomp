@@ -30,6 +30,7 @@
 #include <string>
 #include <functional>
 #include <map>
+#include <array>
 #include <mutex>
 #include <cstdio>
 #include <cstdlib>
@@ -2692,6 +2693,33 @@ bool reshape(State &s, int strength_setting) {
             std::fprintf(stderr, "[probe] f%llu prim %u attr %llX tbp %llX psm %02X %ux%u alpha %02llX test %llX frame %llX box %.0f..%.0f %.0f..%.0f a %u %u %u\n", static_cast<unsigned long long>(ps2::frame_count()), prim,
                          static_cast<unsigned long long>(attr), static_cast<unsigned long long>(c.tex0 & 0x3FFFu), static_cast<unsigned>((c.tex0 >> 20) & 0x3Fu), 1u << ((c.tex0 >> 26) & 0xFu), 1u << ((c.tex0 >> 30) & 0xFu),
                          static_cast<unsigned long long>(c.alpha & 0xFFu), static_cast<unsigned long long>(c.test), static_cast<unsigned long long>(c.frame & 0x1FFu), x0, x1, y0, y1, s.queue[0].a, s.queue[1].a, needed > 2 ? s.queue[2].a : 0u);
+    }
+    // (PS2_RT_LOG=1: each 120th frame (=N: each Nth), the pictures drawn into, with the textures drawn from: what the game renders off screen)
+    if (static const std::uint64_t rt_log = std::getenv("PS2_RT_LOG") ? std::max(1L, std::atol(std::getenv("PS2_RT_LOG")) > 1 ? std::atol(std::getenv("PS2_RT_LOG")) : 120L) : 0;
+        rt_log && draw && needed >= 1) [[unlikely]] {
+        static std::map<std::uint64_t, std::array<std::uint32_t, 4>> census;   // key: fbp, fbw, psm, tbp; value: draws, prims, box
+        static std::uint64_t census_frame = 0;
+        const std::uint64_t f = ps2::frame_count();
+        if (f % rt_log == 0) {
+            if (census_frame != f && !census.empty()) census.clear();
+            census_frame = f;
+            const std::uint64_t attr = (s.prmodecont & 1u) ? s.prim : ((s.prim & 7u) | (s.prmode & ~7ull));
+            const Context &c = s.ctx[(attr >> 9) & 1u];
+            const std::uint64_t key = ((c.frame & 0x1FFu) << 40) | (((c.frame >> 16) & 0x3Fu) << 32) | (((c.frame >> 24) & 0x3Fu) << 24) |
+                                      ((attr & 0x10u) ? (c.tex0 & 0x3FFFu) : 0x3FFFu) | ((attr & 7u) << 16);
+            auto &v = census[key];
+            ++v[0], v[1] += static_cast<std::uint32_t>(needed);
+            const std::uint32_t sc = static_cast<std::uint32_t>(((c.scissor >> 16) & 0x7FFu) | (((c.scissor >> 48) & 0x7FFu) << 16));
+            v[2] = sc;
+            v[3] = static_cast<std::uint32_t>(c.tex0 >> 26 & 0xFFu);
+        } else if (census_frame && f == census_frame + 1) {
+            for (const auto &[k, v] : census)
+                std::fprintf(stderr, "[rt] f%llu fbp %03llX fbw %llu psm %02llX prim %llu tbp %04llX tex %ux%u: %u draws, scissor to %u,%u\n",
+                             static_cast<unsigned long long>(census_frame), k >> 40, (k >> 32) & 0x3F, (k >> 24) & 0x3F, (k >> 16) & 7, k & 0x3FFF,
+                             1u << (v[3] & 0xF), 1u << ((v[3] >> 4) & 0xF), v[0], v[2] & 0xFFFF, v[2] >> 16);
+            census.clear();
+            census_frame = 0;
+        }
     }
     // (PS2_SKIP_TBP=hex[,hex...]: draws textured from those blocks left out, to find what a texture is; docs/DEBUG.md)
     if (static const std::vector<long> skip = [] {
