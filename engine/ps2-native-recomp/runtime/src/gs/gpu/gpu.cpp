@@ -11,6 +11,7 @@
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 
+#include <set>
 #include <webgpu/webgpu.h>
 #ifndef __EMSCRIPTEN__
 #include <webgpu/wgpu.h>
@@ -1821,6 +1822,13 @@ void parse_prompt_env() {
         at = end + 1;
     }
     g_prompt_cells_set = n == 4;
+    // (tests: PS2_PROMPT_LABELS="X,C,V,Z", the keys' names without the window, which sends them otherwise)
+    const std::string test = os::env("PS2_PROMPT_LABELS");
+    for (int k = 0, at2 = 0; k < 4 && !test.empty() && at2 <= static_cast<int>(test.size()); ++k) {
+        const std::size_t e2 = std::min(test.find(',', at2), test.size());
+        g_prompt_labels[k] = test.substr(at2, e2 - at2);
+        at2 = static_cast<int>(e2) + 1;
+    }
 }
 
 // The caps look like the game's own symbols: the square button's thin pale outline, rounded, and the key's name in the game's own
@@ -2932,8 +2940,18 @@ const std::vector<std::uint8_t> *read_state_texels(const std::uint32_t *w, std::
 
 std::uint64_t recover_state_vram_tex_key(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
     const std::vector<std::uint8_t> *texels = read_state_texels(w, base_w, base_h);
-    if (!texels) return 1ull;
+    if (!texels) { if (std::getenv("PS2_PROMPT_DIAG") && base_w == 512) std::fprintf(stderr, "[prompt-diag] recover: no texels\n"); return 1ull; }
     const std::uint64_t key = content_key(texels->data(), texels->size());
+    if (std::getenv("PS2_PROMPT_DIAG") && base_w == 512) { static int n = 0; if (n++ < 12) std::fprintf(stderr, "[prompt-diag] recover %ux%u psm %u bytes %zu key %016llx\n", base_w, base_h, w[14], texels->size(), (unsigned long long)key); }
+    // rawdanger-recomp v0.10.51: the key prompts' font is named by the picture the game sends (384 x 384, 4 bits) inside its 512 x 512
+    // page; after a state load only the page is in memory, so the page's name never matched and the key caps were gone until the font
+    // was sent again: its 384 x 384 corner is tried too
+    if (g_prompt_key && key != g_prompt_key && g_tex_index.find(key) == g_tex_index.end() && base_w == 512 && base_h == 512 &&
+        (w[14] == PSMT4 || w[14] == PSMT4HL || w[14] == PSMT4HH) && texels->size() == 512u * 512u / 2u) {
+        std::vector<std::uint8_t> corner(384u * 384u / 2u);
+        for (std::uint32_t y = 0; y < 384; ++y) std::memcpy(&corner[y * 192u], texels->data() + y * 256u, 192u);
+        if (content_key(corner.data(), corner.size()) == g_prompt_key) return g_prompt_key;
+    }
     return key ? key : 1ull;
 }
 
@@ -3156,8 +3174,23 @@ void flush_pending_vram_copies_overlapping(std::uint64_t lo, std::uint64_t hi) {
     }
 }
 
+std::uint64_t recover_state_vram_tex_key(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h);
 std::uint64_t lookup_drawn_tex_key(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
     const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
+    // rawdanger-recomp v0.10.51: the key prompts' font after a state load (its page was not sent since: no name by its upload); asked
+    // once per page and kept (g_dbp_tex_key), see recover_state_vram_tex_key
+    if (g_prompt_key && base_w == 512 && base_h == 512 && (w[14] == PSMT4 || w[14] == PSMT4HL || w[14] == PSMT4HH) && !g_state_vram_1x.empty()) {
+        const std::uint32_t dbp0 = w[12] & 0x3FFFu;
+        static std::uint32_t asked_epoch[0x4000] = {};
+        if (g_dbp_tex_key[dbp0] == g_prompt_key) return g_prompt_key;
+        if (!g_dbp_tex_key[dbp0] && asked_epoch[dbp0] != g_picture_epoch + 1u) {
+            asked_epoch[dbp0] = g_picture_epoch + 1u;
+            if (recover_state_vram_tex_key(w, base_w, base_h) == g_prompt_key) {
+                g_dbp_tex_key[dbp0] = g_prompt_key;
+                return g_prompt_key;
+            }
+        }
+    }
     std::uint64_t ident = 0;
     if (g_dec_on && tw <= 10 && th <= 10) {
         if (!texture_id(w, ident)) return 1ull;
@@ -3858,6 +3891,7 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
 std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h, const PaddedName &padded) {
     if (!g_tex_overrides_enabled) return 0xFFFFFFFFu;
     const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
+    if (std::getenv("PS2_PROMPT_DIAG") && base_w == 512 && base_h == 512) { static int n = 0; if (n++ < 6) std::fprintf(stderr, "[prompt-diag] resolve 512: tw %u th %u in-index %d padded %016llx dec_on %d rendered %d\n", tw, th, tw <= 10 && th <= 10 ? (int)g_tex_size_in_index[tw][th] : -1, (unsigned long long)padded.key, g_dec_on ? 1 : 0, (int)rendered(pages(w[12], w[13], w[14], 0, 0, 511, 511))); }
     if (tw > 10 || th > 10 || !g_tex_size_in_index[tw][th]) return 0xFFFFFFFFu;
     // A page that was drawn once stays "rendered" until an upload covers all of it. Whether the blocks of this texture were sent since is known better by
     // their numbers: padded_tex_name and lookup_drawn_tex_key give no name when they were not.
@@ -3915,7 +3949,21 @@ std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t b
         }
     }
     const std::uint64_t key = region_key && found_by == region_key ? region_key : found_by;   // rawdanger-recomp: the key prompts' key
+    if (static const char *late = std::getenv("PS2_PROMPT_LABELS_AT"); late) {   // (a test: "FRAME" names the keys only then, as the window may)
+        static bool done = false;
+        if (!done && g_frame_no >= std::strtoull(late, nullptr, 10)) {
+            done = true;
+            const std::string l[4] = {"Spc", "Esc", "E", "Q"};
+            {
+                std::lock_guard<std::mutex> lock(g_prompt_mutex);
+                for (int k = 0; k < 4; ++k) g_prompt_labels[k] = l[k];
+            }
+            ++g_prompt_gen;
+            std::fprintf(stderr, "[prompt-diag] keys named at frame %llu\n", (unsigned long long)g_frame_no);
+        }
+    }
     const bool prompts = (key == g_prompt_key || region_key == g_prompt_key) && g_prompt_cells_set;
+    if (std::getenv("PS2_PROMPT_DIAG")) { static std::set<std::uint64_t> seen; if (seen.insert(key).second) std::fprintf(stderr, "[prompt-diag] override %016llx (region %016llx) %ux%u prompts %d file %s\n", (unsigned long long)key, (unsigned long long)region_key, base_w, base_h, prompts ? 1 : 0, e.active_path.c_str()); }
     auto ring_list = g_prompt_pictures.find(key);
     if (ring_list == g_prompt_pictures.end()) ring_list = g_prompt_pictures.find(region_key);
     const bool rings = ring_list != g_prompt_pictures.end();
@@ -3947,6 +3995,11 @@ std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t b
     if (prompts && (png_w == base_w || png_w == base_w * 2) && png_h * base_w == base_h * png_w) {
         e.prompt_gen = g_prompt_gen.load();
         draw_prompt_caps(words, png_w, png_h, static_cast<int>(png_w / base_w));
+        if (std::getenv("PS2_PROMPT_DIAG")) {
+            std::lock_guard<std::mutex> lock(g_prompt_mutex);
+            std::fprintf(stderr, "[prompt-diag] caps drawn %ux%u labels [%s|%s|%s|%s]\n", png_w, png_h, g_prompt_labels[0].c_str(), g_prompt_labels[1].c_str(), g_prompt_labels[2].c_str(), g_prompt_labels[3].c_str());
+            if (FILE *f = std::fopen("prompt_font.raw", "wb")) { std::fwrite(words.data(), 4, words.size(), f); std::fclose(f); }
+        }
     }
     if (rings && (png_w == base_w || png_w == base_w * 2) && png_h * base_w == base_h * png_w) {
         e.prompt_gen = g_prompt_gen.load();

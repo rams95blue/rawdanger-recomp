@@ -179,6 +179,26 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.51: the keys in the game's texts again, finer field of view
+
+*"Keyboards keys are not showing in text messages and UI's, in older builds it worked"*. The key caps are made into the game's font
+picture and the menus' button pictures (tools/rd_prompts.py, docs/ROADMAP.md "PC keys in the game's texts"). Two ways they were lost:
+
+| Cause | Fix |
+|---|---|
+| After a loaded state or quick save, the font was never matched: the engine names a picture by what the game sends, and a state holds only the 512 x 512 page the 384 x 384 font sits in, so the page's name was tried and the font's never | the page's 384 x 384 corner is named too and matched against the font (once per page and loaded state); the menus' pictures matched as before. Checked: the map's help line after a state load shows Spc OK, Q CANCEL/EXIT, E POINT SELECT, Esc MAP SELECT |
+| A button with no key of its own gave an empty name, which clears the symbol's box and draws nothing in it | the default key's name is used then; the log says once what the texts show (`[keys] the game's texts show the keys ...`, or why the symbols: key prompts off, a controller in use) |
+| A controller's trigger resting pressed (or reported at its far end by some drivers) counted as "a controller in use" and took the keys away | only the sticks and the buttons count |
+
+| Variable | What it does |
+|---|---|
+| `PS2_PROMPT_DIAG=1` | logs each picture override found (its name, whether it is the key prompts' font), the caps drawn with their key names, and the font's names tried after a state load |
+| `PS2_PROMPT_LABELS="Spc,Esc,E,Q"` | the four key names without the window (headless tests) |
+| `PS2_PROMPT_LABELS_AT=FRAME` | names the keys only at that frame (a test of the font made again when the keys change) |
+
+**Field of view**: Settings > Camera and the first-person row step by one degree from 30 to 130 (the game's own past either end);
+held (steps closer than a fifth of a second, after the fourth) they go by five.
+
 ## v0.10.50: the first level's black screen (report f3925)
 
 The report: heavy slowdown in the first level, a black screen, sound cut, exploding vertices. Its log showed the warp (Map select) to

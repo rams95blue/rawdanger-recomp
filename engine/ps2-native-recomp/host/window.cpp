@@ -4201,12 +4201,24 @@ void set_window_icon() {
 
 bool g_using_pad = false;   // rawdanger-recomp: the last button pressed was a controller's (the game's texts show its symbols then)
 void send_key_prompts() {
+    // v0.10.51: a button with no key of its own in keys.ini takes the default key's name (an empty name left the symbol's box empty:
+    // no key and no symbol), and the log says what the texts show
     std::string labels[4];
     if (g_keys.key_prompts && !g_using_pad) {
         const int actions[4] = {keymap::Cross, keymap::Circle, keymap::Square, keymap::Triangle};
-        for (int i = 0; i < 4; ++i)
-            if (!g_keys.inputs[actions[i]].empty()) labels[i] = keymap::short_input_name(g_keys.inputs[actions[i]].front());
+        static const keymap::Config defaults = keymap::defaults();
+        for (int i = 0; i < 4; ++i) {
+            for (int input : g_keys.inputs[actions[i]])
+                if (labels[i].empty()) labels[i] = keymap::short_input_name(input);
+            for (int input : defaults.inputs[actions[i]])
+                if (labels[i].empty()) labels[i] = keymap::short_input_name(input);
+        }
     }
+    static std::string told;
+    const std::string now = !g_keys.key_prompts ? std::string("the PlayStation symbols (Settings > Controls > key prompts is off)")
+                          : g_using_pad          ? std::string("the PlayStation symbols (a controller is in use)")
+                                                 : "the keys " + labels[0] + ", " + labels[1] + ", " + labels[2] + ", " + labels[3] + " (Cross, Circle, Square, Triangle)";
+    if (now != told) told = now, std::fprintf(stderr, "[keys] the game's texts show %s\n", now.c_str());
     ps2::set_button_prompts(labels);
 }
 
@@ -4812,6 +4824,21 @@ void toggle_keys_on_screen() {
     menu_paint();
 }
 
+// v0.10.51: the fields of view by one degree (the game's own, then 30 to 130), round at the ends; held down (steps closer than a
+// fifth of a second, after the fourth) they go by five, on the fives. which: 0 the follow camera, 1 first person (their own runs)
+int next_field_of_view(int now, int step, int which) {
+    static std::chrono::steady_clock::time_point last[2];
+    static int run[2] = {0, 0};
+    const auto t = std::chrono::steady_clock::now();
+    run[which] = t - last[which] < std::chrono::milliseconds(200) ? run[which] + 1 : 0;
+    last[which] = t;
+    const int by = run[which] >= 4 ? 5 : 1;
+    if (now <= 0) return step < 0 ? 130 : 30;
+    int next = by == 5 ? (step < 0 ? (now - 1) / 5 * 5 : (now / 5 + 1) * 5) : now + (step < 0 ? -1 : 1);
+    if (next < 30 || next > 130) return 0;
+    return next;
+}
+
 void menu_command(quickmenu::Command c, int step) {
     using quickmenu::Command;
     switch (c) {
@@ -5038,12 +5065,8 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(v == 0 ? std::string("Master volume: muted") : "Master volume: " + std::to_string(v) + "%");
         break;
     }
-    case Command::first_person_fov: {   // v0.10.32: the same steps as the follow camera's
-        int at = 0;
-        for (int k = 0; k < keymap::kFieldsOfViewCount; ++k)
-            if (keymap::kFieldsOfView[k] == g_keys.first_person_fov) at = k;
-        at = (at + (step < 0 ? keymap::kFieldsOfViewCount - 1 : 1)) % keymap::kFieldsOfViewCount;
-        g_keys.first_person_fov = keymap::kFieldsOfView[at];
+    case Command::first_person_fov: {   // v0.10.32: the same steps as the follow camera's (v0.10.51: one degree, fives when held)
+        g_keys.first_person_fov = next_field_of_view(g_keys.first_person_fov, step, 1);
         rewrite_keys_file([](const std::string &t) { return keymap::with_first_person_fov(t, g_keys.first_person_fov); }, "first-person field of view");
         const int game = keymap::game_field_of_view(ps2::g_options.widescreen);
         set_notice(g_keys.first_person_fov <= 0 ? "First-person view: " + std::to_string(game) + " degrees across (as on the PS2)"
@@ -5091,12 +5114,9 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(g_keys.first_person_body ? "Body in first person: on" : "Body in first person: off (as on the PS2)");
         break;
     case Command::field_of_view: {
-        // v0.10.4: degrees across (the game's own first, then 45 to 110 in fives), round at the ends
-        int at = 0;
-        for (int k = 0; k < keymap::kFieldsOfViewCount; ++k)
-            if (keymap::kFieldsOfView[k] == g_keys.field_of_view) at = k;
-        at = (at + (step < 0 ? keymap::kFieldsOfViewCount - 1 : 1)) % keymap::kFieldsOfViewCount;
-        g_keys.field_of_view = keymap::kFieldsOfView[at];
+        // v0.10.4: degrees across (the game's own first, then 45 to 110 in fives), round at the ends; v0.10.51: 30 to 130 by one degree,
+        // by five while the key is held (a step within a fifth of a second of the last, after the fourth), round at the ends
+        g_keys.field_of_view = next_field_of_view(g_keys.field_of_view, step, 0);
         rewrite_keys_file([](const std::string &t) { return keymap::with_field_of_view(t, g_keys.field_of_view); }, "field of view");
         const int game = keymap::game_field_of_view(ps2::g_options.widescreen);
         set_notice(g_keys.field_of_view <= 0 ? "Field of view: " + std::to_string(game) + " degrees across (as on the PS2)"
@@ -6058,7 +6078,8 @@ void poll() {
             int pad_now = -1;
             if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN) pad_now = 0;
             if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT && !g_menu.is_open() && native_pause()) g_pause_click = true;   // v0.10.33
-            if (e.type == SDL_CONTROLLERBUTTONDOWN || (e.type == SDL_CONTROLLERAXISMOTION && std::abs(static_cast<int>(e.caxis.value)) > 20000)) pad_now = 1;
+            // (v0.10.51: the sticks only: a trigger resting pressed, or one some drivers report at its far end, took the keys away)
+            if (e.type == SDL_CONTROLLERBUTTONDOWN || (e.type == SDL_CONTROLLERAXISMOTION && e.caxis.axis <= SDL_CONTROLLER_AXIS_RIGHTY && std::abs(static_cast<int>(e.caxis.value)) > 20000)) pad_now = 1;
             if (pad_now >= 0 && (pad_now == 1) != g_using_pad) {
                 g_using_pad = pad_now == 1;
                 std::fprintf(stderr, "[keys] %s in use: the game's texts show %s\n", g_using_pad ? "a controller" : "the keyboard and mouse",
