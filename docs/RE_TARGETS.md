@@ -5,6 +5,39 @@ Addresses are the US program's. "Known" means enough to hook it; "to find" means
 0x493E70. Tools: `/tmp/re/edis.py` style disassembly (EE with COP2/VU0 macros), `PS2_WATCH=ADDR,LEN` (writes with pc and ra),
 `PS2_PEEK=ADDR,LEN`, `PS2_TRAP_UNMAPPED=1` (registers at the first bad access), `PS2_RT_LOG=1` (render targets), `PS2_DUMP_VRAM`.
 
+## Findings so far (v0.10.55)
+
+**The v0.10.50 overflow was not a full buffer.** The bad pointers came from the character draw (0x3288F0, via 0x30E130 / 0x30D9D0)
+walking a model's bone records (0xF0 bytes each, the walk's cursor at 0x700670 / 0x700674) past its end. At the map load (frame
+39074 in the test) the object at 0x49C6A0 was given a new model (0x150E000, its +0x20) with more bones than the bone array it
+already had; the next object of the pool sits right after that array (0x11371C fills it in: 0x49B5F0 at 0xAA5EA0). The game builds
+bones only for what it is going to draw, so with the screen's sides taken from the scene's tests the object was drawn before its
+update and the walk ran into the next object (0x10000000, then 0x43000000 as pointers). The 1 KB buffers at 0x6FE670 and the
+packet cursor (gp - 0x4040, which several buffers share: 0x6A4E00, 0x8D1B00, 0x9BBB00, 0xDF5630 ...) were not overrun. So "edges
+kept" stays on the characters' test only: relaxing the others needs the draw to wait for the update (a hook before 0x3288F0 that
+skips a model whose bone count is more than its array's).
+
+**No free RAM found.** In the office corridor 7.7 MB at 0x1848000 to 0x1FD6000 is all zeros, but a map load fills it (file reads,
+the bone builders): it is the map's load area. Smaller zero runs (0x7DD000 392 KB, 0xB68000 772 KB, 0xD02000 552 KB) are not
+checked yet.
+
+**The shadow picture's sharpness.** Fitted round every caster, the 256 x 128 picture is about 1.5 cm a texel in the office (3.9 m
+by 2.3 m with the partner): enough for the slanted shadow; a bigger picture would need GS pages the streamed textures use.
+
+**The floor height.** The collision code is at 0x2F1000 to 0x300500: 0x2F1350 is the floor's height on a triangle at a point
+(barycentric weights in x, z from three corners, the corners' heights weighted: the result in f0), 0x2F1400 the point-in-triangle
+test (VU0 CLIP on the three edges), 0x2F4D80 and 0x2F4FF0 the per-triangle steps that use them (their working area at 0x6E8F40 to
+0x6E90A0, where 0x2F6778 writes the probe point), called from 0x2F5E80, 0x2F62C0 and 0x2F6710 through function pointers (handlers
+per kind of triangle). Left: the mesh's layout and the search that picks the triangles, so the engine can ask "the floor under
+x, z" itself.
+
+**The per-triangle clip is the screen, not a guard band.** Each main-pass batch carries at data 36 to 39 a clip matrix (its z
+column is its w column: only the sides count), apart from the screen matrix (48 to 55, the viewport and the 2048 centre folded in)
+and the viewport (40 to 43: 336 x 225.6 half sizes at 1x). Worked out, the box is exactly the screen: the programs leave out a
+triangle wholly off one side, which is culling. So the triangles missing very near the camera are the near plane's: a corner
+behind the lens drops the whole triangle (the programs do not cut triangles at the near plane). Fixing that needs near-plane
+clipping in the vector programs or after them, not a constant. `PS2_VU_DATA_DUMP=1` prints a batch's 64 data quadwords.
+
 ## Highest value
 
 | System | Where | Known | Why it is worth it |

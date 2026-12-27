@@ -179,6 +179,19 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.55: the first three RE targets
+
+docs/RE_TARGETS.md, "Findings so far": the v0.10.50 breakage was a model drawn before its bones were rebuilt for a new model (the
+bone walk ran into the next object of the pool), not a full buffer; no free RAM (the zero area at 0x1848000 is the map's load
+area); the slanted shadow's picture is sharp enough (1.5 cm a texel); the floor's height on a triangle is 0x2F1350 (with the
+point-in-triangle test 0x2F1400, the collision code at 0x2F1000 to 0x300500); and the vector programs' clip (data 36 to 39) is
+exactly the screen, so the near-camera triangles are lost at the near plane. Tried and taken back: widening that clip (it would only
+draw more off-screen triangles).
+
+| Variable | What it does |
+|---|---|
+| `PS2_VU_DATA_DUMP=1` | a main-pass batch's 64 vector data quadwords, once (the layout: 1 the place, 4-35 the bone palette, 36-39 the clip matrix, 40-43 the viewport, 44-47 world-to-object, 48-55 the screen matrix, 56-59 the view, 60 the colour scale) |
+
 ## v0.10.54: shadows on stairs and slopes, the place's light, the RE list
 
 Characters' shadows **slanted** (now the default): the game's own shadow, whose picture it already lays on the real floor pieces,

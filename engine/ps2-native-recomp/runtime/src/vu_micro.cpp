@@ -884,6 +884,8 @@ void flush() {
     g_out.resize(static_cast<std::size_t>(o - g_out.data()));
     g_runs.fetch_add(vs.size() / 4, std::memory_order_relaxed);
 }
+// (PS2_VU_DATA_DUMP=1: a main-pass batch's 64 data quadwords once, the layout notes in docs/RE_TARGETS.md)
+inline bool vu_data_dump() { static const bool v = std::getenv("PS2_VU_DATA_DUMP") != nullptr; return v; }
 std::atomic<std::uint64_t> g_slanted{0};
 // v0.10.54: the slant's slope, the light's x and z per unit of y (y down). The place's own light when the game gives one: the light
 // record (*(gp - 0x468C), 0x1DEA50) keeps at +0x10 a second light, where it sits from the hero ((-500, -1000, -1000) in the office:
@@ -941,6 +943,13 @@ void prepare(Unit &u, std::uint32_t first) {
     // place) and lays that picture on the floor pieces under them, so it follows stairs and slopes. Sheared along the light here,
     // the picture holds where each body point's shadow falls on its place's level: x + Lx/Ly (place y - y), z likewise (y down),
     // height kept; the floor pieces then show a slanted shadow in the body's shape on whatever floor is there.
+    if (vu_data_dump() && nreg == 3 && (regs & 0xFFFu) == 0x412u) {
+        static int shown = 0;
+        if (shown++ < 1) {
+            std::fprintf(stderr, "[vu data] kick at %u, tag n %u:\n", first, n);
+            for (std::uint32_t q = 0; q < 64; ++q) { const float *f = floats(q); const std::int32_t *i = ints(q); std::fprintf(stderr, "  %2u: %12.6g %12.6g %12.6g %12.6g   | %08X %08X %08X %08X\n", q, f[0], f[1], f[2], f[3], i[0], i[1], i[2], i[3]); }
+        }
+    }
     if (slant_mode() && nreg == 2 && (regs & 0xFFu) == 0x41u && n && n <= 38) {
         float M[4][4];
         bool fin = true;
@@ -1157,7 +1166,7 @@ void xgkick(Unit &u, Kick &k, std::uint32_t limit = kVu1Qwords) {
         (charlight::g_mode.load(std::memory_order_relaxed) | charlight::g_rim.load(std::memory_order_relaxed) | charlight::g_sheen.load(std::memory_order_relaxed))) [[unlikely]]
         charlight::apply(u, k.address & (u.data_qwords - 1));
     static const bool pass_diag = std::getenv("PS2_SHADOW_PASS_DIAG") != nullptr;
-    if (k.sent == 0 && k.end == 0 && !g_reference_dry && (meshshadow::mode() || pass_diag || meshshadow::slant_mode())) [[unlikely]]
+    if (k.sent == 0 && k.end == 0 && !g_reference_dry && (meshshadow::mode() || pass_diag || meshshadow::slant_mode() || meshshadow::vu_data_dump())) [[unlikely]]
         meshshadow::prepare(u, k.address & (u.data_qwords - 1));
     const OldQwords old(u, k);
     const std::uint32_t qwords = u.data_qwords, first = k.address & (qwords - 1);
