@@ -4636,7 +4636,7 @@ void native_option_rows() {
         {
             static const char *const kNames[6][2] = {{"Bloom", "Bright lights glow"}, {"Depth of field", "Soft near and far, in scenes"},
                                                      {"Motion blur", "Smears as the camera turns"}, {"Colour grade", "A film look over the picture"},
-                                                     {"Contact shadows", "Dark contact under feet and legs"}, {"Characters' shadows", "From their own bodies"}};
+                                                     {"Contact shadows", "Dark contact under feet and legs"}, {"Characters' shadows", "Slanted along the place's light (on stairs too), or cast from their bodies"}};
             static const Command kCommands[6] = {Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::contact_shadows, Command::hero_shadow};
             for (int k = 0; k < 6; ++k)
                 spin(kNames[k][0], kNames[k][1], [k] {

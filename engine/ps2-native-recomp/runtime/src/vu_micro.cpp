@@ -10,6 +10,7 @@
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
+#include "ps2/memory.hpp"
 #include "ps2/vu.hpp"
 #include "ps2/vu_cut.hpp"
 #include "ps2/vu_live.hpp"
@@ -761,7 +762,7 @@ std::atomic<std::uint64_t> g_sheened{0};
 namespace meshshadow {
 // the mode: PS2_MESH_SHADOW (0 the game's, 1 soft, 2 dark), else Settings > Picture > Characters' shadows (keys.ini hero_shadow)
 const int g_env_mode = [] { const char *v = std::getenv("PS2_MESH_SHADOW"); return v && *v ? std::clamp(std::atoi(v), 0, 2) : -1; }();
-inline int mode() { return g_env_mode >= 0 ? g_env_mode : std::clamp(ps2::post_effect(5), 0, 2); }
+inline int mode() { if (g_env_mode >= 0) return g_env_mode; const int m = ps2::post_effect(5); return m == 3 ? 0 : std::clamp(m, 0, 2); }   // (3: slanted, the game's own shadow)
 const int g_env_alpha = [] { const char *v = std::getenv("PS2_MESH_SHADOW_ALPHA"); return v && *v ? std::clamp(std::atoi(v), 8, 128) : -1; }();
 float g_light[3] = {0.35f, 1.0f, 0.25f};   // the light's direction, y down (normalised on first use; PS2_MESH_SHADOW_LIGHT="x,z")
 std::atomic<std::uint64_t> g_drawn{0}, g_skipped{0}, g_runs{0};
@@ -883,6 +884,33 @@ void flush() {
     g_out.resize(static_cast<std::size_t>(o - g_out.data()));
     g_runs.fetch_add(vs.size() / 4, std::memory_order_relaxed);
 }
+std::atomic<std::uint64_t> g_slanted{0};
+// v0.10.54: the slant's slope, the light's x and z per unit of y (y down). The place's own light when the game gives one: the light
+// record (*(gp - 0x468C), 0x1DEA50) keeps at +0x10 a second light, where it sits from the hero ((-500, -1000, -1000) in the office:
+// above, behind, to the left), so its light travels the other way; a steep or a missing one leaves the engine's (PS2_MESH_SHADOW_LIGHT,
+// or 0.35, 0.25). Slopes kept to 1.2 (the shadow at most 1.2 times the body's height long).
+void slant_slope(float &kx, float &kz) {
+    static std::uint64_t frame = ~0ull;
+    static float sx = 0.35f, sz = 0.25f;
+    if (ps2::frame_count() != frame) {
+        frame = ps2::frame_count();
+        sx = g_light[0] / g_light[1], sz = g_light[2] / g_light[1];
+        static const bool env = std::getenv("PS2_MESH_SHADOW_LIGHT") != nullptr;
+        const std::uint32_t rec = env ? 0u : ps2::ld32(0x493E70u - 0x468Cu);
+        if (rec >= 0x100000u && rec < 0x2000000u) {
+            float o[3];
+            for (int k = 0; k < 3; ++k) { const std::uint32_t w = ps2::ld32(rec + 0x10u + 4u * k); std::memcpy(&o[k], &w, 4); }
+            if (std::isfinite(o[0]) && std::isfinite(o[1]) && std::isfinite(o[2]) && o[1] < -1.0f) {
+                sx = std::clamp(o[0] / o[1], -1.2f, 1.2f), sz = std::clamp(o[2] / o[1], -1.2f, 1.2f);
+            }
+        }
+    }
+    kx = sx, kz = sz;
+}
+int slant_mode() {
+    static const int env = [] { const char *v = std::getenv("PS2_SHADOW_SLANT"); return v && *v ? std::atoi(v) : -1; }();
+    return env >= 0 ? env : (ps2::post_effect(5) == 3 ? 1 : 0);
+}
 void prepare(Unit &u, std::uint32_t first) {
     const std::uint32_t Q = u.data_qwords;
     const auto ints = [&](std::uint32_t q) { return reinterpret_cast<const std::int32_t *>(u.data + (q & (Q - 1)) * 16); };
@@ -892,6 +920,60 @@ void prepare(Unit &u, std::uint32_t first) {
     const std::uint32_t n = static_cast<std::uint32_t>(tag) & 0x7FFFu, nreg = static_cast<std::uint32_t>(tag >> 60) & 0xFu;
     std::uint32_t regs;
     std::memcpy(&regs, u.data + (first & (Q - 1)) * 16 + 8, 4);
+    if (static const bool diag = std::getenv("PS2_SHADOW_PASS_DIAG") != nullptr; diag) {
+        float M[4][4];
+        bool fin = true;
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) M[r][c] = floats(52 + r)[c], fin = fin && std::isfinite(M[r][c]);
+        const float *pl = floats(1);
+        const float wpl = pl[0] * M[0][3] + pl[1] * M[1][3] + pl[2] * M[2][3] + M[3][3];
+        const bool ortho = fin && wpl > 100.0f;
+        static std::uint64_t fr = 0; static int shown = 0;
+        if (ps2::frame_count() != fr) fr = ps2::frame_count(), shown = 0;
+        if (ortho && shown++ < 6 && ps2::frame_count() % 60 == 0)
+            std::fprintf(stderr, "[shadow-pass] frame %llu w@place %.1f col3 %.3g %.3g %.3g %.3g kick at %u: n %u nreg %u regs %03X prim %03llX pre %llu input-tag %d place %.2f %.2f %.2f w %.2f count %d | M %.3g %.3g %.3g / %.3g %.3g %.3g / %.3g %.3g %.3g / %.3g %.3g %.3g\n",
+                (unsigned long long)ps2::frame_count(), wpl, M[0][3], M[1][3], M[2][3], M[3][3], first, n, nreg, regs & 0xFFFu, (unsigned long long)(tag >> 47) & 0x7FFu, (unsigned long long)(tag >> 46) & 1u,
+                (int)((static_cast<std::uint32_t>(ints(first - 192)[0]) & 0x7FFFu) == n), floats(1)[0], floats(1)[1], floats(1)[2], floats(1)[3], ints(3)[0],
+                M[0][0], M[0][1], M[0][2], M[1][0], M[1][1], M[1][2], M[2][0], M[2][1], M[2][2], M[3][0], M[3][1], M[3][2]);
+    }
+    // v0.10.54: the game's own shadow, slanted (PS2_SHADOW_SLANT / Settings: Characters' shadows "slanted"). The game draws the
+    // characters into its shadow picture from an eye 1000 units straight above (these batches: untextured, regs 0x41, w = 1000 at the
+    // place) and lays that picture on the floor pieces under them, so it follows stairs and slopes. Sheared along the light here,
+    // the picture holds where each body point's shadow falls on its place's level: x + Lx/Ly (place y - y), z likewise (y down),
+    // height kept; the floor pieces then show a slanted shadow in the body's shape on whatever floor is there.
+    if (slant_mode() && nreg == 2 && (regs & 0xFFu) == 0x41u && n && n <= 38) {
+        float M[4][4];
+        bool fin = true;
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) M[r][c] = floats(52 + r)[c], fin = fin && std::isfinite(M[r][c]);
+        const float *pl = floats(1);
+        const float wpl = pl[0] * M[0][3] + pl[1] * M[1][3] + pl[2] * M[2][3] + M[3][3];
+        if (fin && pl[3] == 1.0f && wpl > 100.0f) {
+            static float orig[4][4], wrote[4][4];
+            static bool have = false;
+            bool ours = have;
+            for (int r = 0; r < 4 && ours; ++r)
+                for (int c = 0; c < 4 && ours; ++c) ours = M[r][c] == wrote[r][c];
+            if (!ours) std::memcpy(orig, M, sizeof orig);
+            float kx, kz;
+            slant_slope(kx, kz);
+            const float py = pl[1];
+            float S[4][4];
+            for (int c = 0; c < 4; ++c) {
+                S[0][c] = orig[0][c];
+                S[1][c] = orig[1][c] - kx * orig[0][c] - kz * orig[2][c];
+                S[2][c] = orig[2][c];
+                S[3][c] = orig[3][c] + kx * py * orig[0][c] + kz * py * orig[2][c];
+            }
+            float *dst = const_cast<float *>(floats(52));
+            for (int r = 0; r < 4; ++r) std::memcpy(const_cast<float *>(floats(52 + r)), S[r], 16);
+            (void)dst;
+            std::memcpy(wrote, S, sizeof wrote);
+            have = true;
+            g_slanted.fetch_add(1, std::memory_order_relaxed);
+        }
+        return;
+    }
     if (!n || n > 38 || nreg != 3 || (regs & 0xFFFu) != 0x412u || !((tag >> 46) & 1u)) {
         // not a character's batch: the character before it is done (its shadow goes out after this kick, in the same frame)
         if (g_acc.on && g_acc.frame == ps2::frame_count()) flush();
@@ -1074,7 +1156,8 @@ void xgkick(Unit &u, Kick &k, std::uint32_t limit = kVu1Qwords) {
     if (k.sent == 0 && k.end == 0 && !g_reference_dry &&
         (charlight::g_mode.load(std::memory_order_relaxed) | charlight::g_rim.load(std::memory_order_relaxed) | charlight::g_sheen.load(std::memory_order_relaxed))) [[unlikely]]
         charlight::apply(u, k.address & (u.data_qwords - 1));
-    if (k.sent == 0 && k.end == 0 && !g_reference_dry && meshshadow::mode()) [[unlikely]]
+    static const bool pass_diag = std::getenv("PS2_SHADOW_PASS_DIAG") != nullptr;
+    if (k.sent == 0 && k.end == 0 && !g_reference_dry && (meshshadow::mode() || pass_diag || meshshadow::slant_mode())) [[unlikely]]
         meshshadow::prepare(u, k.address & (u.data_qwords - 1));
     const OldQwords old(u, k);
     const std::uint32_t qwords = u.data_qwords, first = k.address & (qwords - 1);
@@ -3151,3 +3234,12 @@ unsigned long long wet_sheen_count() { return ps2::vu::charlight::g_sheened.load
 int mesh_shadow_mode() { return ps2::vu::meshshadow::mode(); }
 }  // namespace ps2
 
+
+// (v0.10.54, system.cpp's shadow fit) the slanted shadow's switch and how far a body's shadow reaches sideways (1.9 m tall)
+int shadow_slant_mode() { return ps2::vu::meshshadow::slant_mode(); }
+float shadow_slant_reach() {
+    float kx, kz;
+    ps2::vu::meshshadow::slant_slope(kx, kz);
+    static const float scale = [] { const char *v = std::getenv("PS2_SHADOW_SLANT_REACH"); return v && *v ? std::strtof(v, nullptr) : 1.0f; }();
+    return scale * 1.9f * std::sqrt(kx * kx + kz * kz);
+}

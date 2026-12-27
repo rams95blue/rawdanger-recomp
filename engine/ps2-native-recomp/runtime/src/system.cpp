@@ -68,6 +68,9 @@
 #include <vector>
 #endif
 
+int shadow_slant_mode();     // (vu_micro.cpp, v0.10.54)
+float shadow_slant_reach();
+
 namespace ps2 {
 
 Cpu g_cpu;
@@ -3396,12 +3399,41 @@ unsigned cull_sides_mask() {
     }();
     return m;
 }
+// v0.10.54: the slanted shadow's room. The game fits its shadow picture (and the floor pieces it lays it on) to the casters seen from
+// straight above: 0x317990 takes their bounds, in tangents of the view from the eye 1000 units up, from the render block's +0x270 /
+// +0x274 (least) and +0x280 / +0x284 (most). Slanted along the light (vu_micro.cpp, meshshadow), a body's shadow reaches past
+// them by its height times the light's slope, so the bounds are widened by that much each way before the fit (host call 209, the
+// pnach's [Characters' shadows: slanted] makes the two calls of 0x317990, at 0x32AB30 and 0x32B278, go here).
+void shadow_fit_call(Cpu &c) {
+    const std::uint32_t back = c.r[31].w[0];
+    static const bool fit_log = std::getenv("PS2_SHADOW_FIT_LOG") != nullptr;
+    if (fit_log) {
+        static std::uint64_t told = 0;
+        const std::uint32_t rb0 = ld32(0x493E70u - 0x3B44u);
+        if (frame_count() >= told + 60 && rb0)
+            told = frame_count(), std::fprintf(stderr, "[shadow fit] frame %llu block %08X kind %u bounds %g %g .. %g %g slant %d\n", (unsigned long long)frame_count(), rb0, ld32(rb0 + 0x214u),
+                                               word_float(ld32(rb0 + 0x270u)), word_float(ld32(rb0 + 0x274u)), word_float(ld32(rb0 + 0x280u)), word_float(ld32(rb0 + 0x284u)), ::shadow_slant_mode());
+    }
+    if (::shadow_slant_mode()) {
+        const std::uint32_t rb = ld32(0x493E70u - 0x3B44u);
+        if (rb) {
+            const float m = ::shadow_slant_reach() / 1000.0f;   // metres at the casters' distance from the eye, as tangents
+            const auto add = [&](std::uint32_t at, float d) { const float v = word_float(ld32(rb + at)); if (std::isfinite(v)) st32(rb + at, float_word(v + d)); };
+            add(0x270u, -m), add(0x274u, -m), add(0x280u, m), add(0x284u, m);
+        }
+    }
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+    call(c, 0x317990u, 1);
+    if (guest_unwound(c)) return;
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+}
 void object_cull_call(Cpu &c) { cull_call(c, 0x2D8720u, false); }
 void tree_cull_call(Cpu &c) { cull_call(c, 0x2D8680u, true); }
 struct CullSetup {
     CullSetup() {
         register_host_call(207, &object_cull_call);
         register_host_call(208, &tree_cull_call);
+        register_host_call(209, &shadow_fit_call);
         if (const char *m = std::getenv("PS2_CULL"); m && *m >= '0' && *m <= '3') g_cull_mode = *m - '0';
     }
 };

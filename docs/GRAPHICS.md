@@ -455,6 +455,24 @@ already transformed (screen x, y and depth); with the camera's matrices (the wor
 generation already uses) each corner can be taken back to the world, laid along a light onto the floor under his feet and drawn
 again dark and see-through, once per pixel. Unlike v0.10.39's capsules that is the mesh itself, in every pose.
 
+## The game's shadow, slanted (v0.10.54, the default)
+
+Settings > Picture > Characters' shadows: **slanted** (the default), soft, dark, or the game's. Slanted keeps the game's own shadow
+system, which already lays its picture on the real floor pieces under the characters (so it follows stairs, ramps and uneven
+floors), and slants the bodies in that picture along the place's light:
+
+| Step | Where | What the engine does |
+|---|---|---|
+| The direction | the light record's +0x10 (*(gp - 0x468C)): where a second light sits from the hero, (-500, -1000, -1000) in the office | the light travels the other way: per unit of fall, x moves +0.5 and z +1.0 there; slopes capped at 1.2; with no usable record, 0.35 / 0.25 (`PS2_MESH_SHADOW_LIGHT` overrides) |
+| The casters in the picture | the shadow pass's vector batches: untextured (regs 0x41), the same skinned layout as the main pass, the world-to-screen matrix at data 52 to 55 with w = 1000 at the place (the eye 1000 units straight up) | the matrix is sheared (vu_micro.cpp, meshshadow): x + kx (place y - y), z + kz (place y - y), y kept (y down), so each body point lands where its shadow falls on its place's level; the original is kept to shear again for the next character |
+| The room for it | 0x317990 fits the picture to the casters' bounds (render block +0x270 / +0x274 least, +0x280 / +0x284 most, tangents from the eye) | host call 209 (pnach: the calls at 0x32AB30 and 0x32B278) widens them by the slant's reach (1.9 m times the slope) before the fit |
+| The floor | 0x311250 (pass kind 4: objects against the scene block's +0x540), the floor pieces textured from 0x34C0 and 0x38C0 | unchanged: +0x540 follows the widened fit |
+
+What it gives: each character's shadow in the shape of its body, slanted the way the place is lit, on whatever floor is under it,
+in the game's own colour, cut where the floor ends (walls and the fronts of steps do not receive it). Cheaper than soft and dark
+(no coverage grid on the processor). The picture stays 256 x 128, so the shadow's edges are as coarse as the game's.
+Found with `PS2_SHADOW_PASS_DIAG=1` (each batch drawn from far above) and `PS2_DUMP_VRAM=38C0,4,0,256,128,FILE` (the picture).
+
 ## The characters' own shadows (v0.10.48)
 
 Settings > Picture > Characters' shadows (keys.ini `hero_shadow`): **soft** (the default) or **dark**: every character's shadow cast

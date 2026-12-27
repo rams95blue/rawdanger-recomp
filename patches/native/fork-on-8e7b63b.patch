@@ -810,7 +810,7 @@ index 0000000..db1d6da
 +
 +}  // namespace achievements
 diff --git a/host/keymap.cpp b/host/keymap.cpp
-index 968acc6..13b5b57 100644
+index 968acc6..34d53f8 100644
 --- a/host/keymap.cpp
 +++ b/host/keymap.cpp
 @@ -8,6 +8,7 @@
@@ -1124,8 +1124,8 @@ index 968acc6..13b5b57 100644
 +const char *const kPostKeys[6] = {"bloom", "depthoffield", "motionblur", "colourgrade", "contactshadows", "heroshadow"};
 +const char *const kPostLines[6] = {"bloom", "depth_of_field", "motion_blur", "colour_grade", "contact_shadows", "hero_shadow"};
 +const char *const kPostWords[6][6] = {{"off", "soft", "strong"}, {"off", "scenes", "always"}, {"off", "light", "strong"},
-+                                      {"off", "film", "cold", "warm", "bleach", "noir"}, {"off", "light", "strong"}, {"games", "soft", "dark"}};
-+const int kPostCounts[6] = {3, 3, 3, 6, 3, 3};
++                                      {"off", "film", "cold", "warm", "bleach", "noir"}, {"off", "light", "strong"}, {"games", "soft", "dark", "slanted"}};
++const int kPostCounts[6] = {3, 3, 3, 6, 3, 4};   // ([5] v0.10.54: "slanted", the game's own shadow along the place's light)
 +}
 +int post_effect_values(int which) { return which >= 0 && which < 6 ? kPostCounts[which] : 1; }
 +const char *post_effect_value(int which, int value) {
@@ -1947,7 +1947,7 @@ index 968acc6..13b5b57 100644
      changed.clear();
      const Config d = defaults();
 diff --git a/host/keymap.hpp b/host/keymap.hpp
-index 62d2f26..cee28e9 100644
+index 62d2f26..c995061 100644
 --- a/host/keymap.hpp
 +++ b/host/keymap.hpp
 @@ -3,6 +3,7 @@
@@ -2006,7 +2006,7 @@ index 62d2f26..cee28e9 100644
 +    // v0.10.36: the picture's effects (keys.ini bloom, depth_of_field, motion_blur, colour_grade, contact_shadows; order of
 +    // ps2::set_post_effect): bloom off/soft/strong, depth of field off/scenes/always, motion blur off/light/strong, colour grade
 +    // off/film/cold/warm/bleach/noir, contact shadows off/light/strong
-+    int post[6] = {0, 0, 0, 0, 0, 1};   // (v0.10.37: depth of field off by default, was "in scenes"; [5] v0.10.38: the hero's shadow, soft)
++    int post[6] = {0, 0, 0, 0, 0, 3};   // (v0.10.37: depth of field off by default, was "in scenes"; [5] v0.10.38: the hero's shadow, soft; v0.10.54: slanted)
 +    int popup_size = 1;        // rawdanger-recomp: pop-ups (achievements, notes, the keys on screen): 0 small, 1 normal, 2 large, 3 huge
 +    int keys_on_screen = 0;    // rawdanger-recomp: the list of the player's keys stays on the screen while playing (F10)
 +    int pause_unfocused = 0;   // rawdanger-recomp: the quick menu opens (the game waits) when the window goes to the background (v0.10.3: off by default)
@@ -2894,7 +2894,7 @@ index 25ac874..6470dfe 100644
  }
 +}  // namespace
 diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
-index aa19dae..b35786b 100644
+index aa19dae..31e1cff 100644
 --- a/host/quickmenu.cpp
 +++ b/host/quickmenu.cpp
 @@ -1,6 +1,10 @@
@@ -3309,7 +3309,7 @@ index aa19dae..b35786b 100644
 +    case Command::motion_blur: return "The picture smears as the camera turns";
 +    case Command::colour_grade: return "A film look laid over the whole picture";
 +    case Command::contact_shadows: return "Dark contact where feet and legs meet floors and walls";
-+    case Command::hero_shadow: return "Every character's shadow cast from its own body (the game's: its blob from straight above)";
++    case Command::hero_shadow: return "Slanted: the game's own shadow along the place's light, on stairs and slopes too; soft or dark: cast from each body onto a flat floor; the game's: from straight above";
 +    case Command::fog: return "The game's haze far away: as made, half, or none";
 +    case Command::wet_look: return "The hero darkens when his clothes are soaked";
 +    case Command::wet_sheen: return "Soaked clothes glisten in the light";
@@ -6271,7 +6271,7 @@ index 0d6c776..e0cfc90 100644
              ps2::Press press;
              if (ps2::parse_press(argv[++i], press)) ps2::g_options.presses.push_back(press);
 diff --git a/host/window.cpp b/host/window.cpp
-index 9aebbd7..f38e9f9 100644
+index 9aebbd7..5419eb8 100644
 --- a/host/window.cpp
 +++ b/host/window.cpp
 @@ -2,7 +2,14 @@
@@ -10059,7 +10059,7 @@ index 9aebbd7..f38e9f9 100644
 +        {
 +            static const char *const kNames[6][2] = {{"Bloom", "Bright lights glow"}, {"Depth of field", "Soft near and far, in scenes"},
 +                                                     {"Motion blur", "Smears as the camera turns"}, {"Colour grade", "A film look over the picture"},
-+                                                     {"Contact shadows", "Dark contact under feet and legs"}, {"Characters' shadows", "From their own bodies"}};
++                                                     {"Contact shadows", "Dark contact under feet and legs"}, {"Characters' shadows", "Slanted along the place's light (on stairs too), or cast from their bodies"}};
 +            static const Command kCommands[6] = {Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::contact_shadows, Command::hero_shadow};
 +            for (int k = 0; k < 6; ++k)
 +                spin(kNames[k][0], kNames[k][1], [k] {
@@ -21887,7 +21887,7 @@ index 9bf68c6..b10b2e5 100644
      std::lock_guard<std::mutex> hold(quick::g_notice_lock);
      if (!quick::g_notice_fresh) return false;
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index c79a457..5fc7edf 100644
+index c79a457..1e1175d 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -37,6 +37,7 @@
@@ -21906,7 +21906,7 @@ index c79a457..5fc7edf 100644
  #include <condition_variable>
  #include <ctime>
  #include <initializer_list>
-@@ -61,6 +63,8 @@
+@@ -61,9 +63,14 @@
  #include <mutex>
  #include <string>
  #include <thread>
@@ -21915,7 +21915,13 @@ index c79a457..5fc7edf 100644
  #include <vector>
  #endif
  
-@@ -103,6 +107,15 @@ void on_present(const gs::DisplayRegs &regs);
++int shadow_slant_mode();     // (vu_micro.cpp, v0.10.54)
++float shadow_slant_reach();
++
+ namespace ps2 {
+ 
+ Cpu g_cpu;
+@@ -103,6 +110,15 @@ void on_present(const gs::DisplayRegs &regs);
  std::string card_note(const std::filesystem::path &state_file);
  }
  
@@ -21931,7 +21937,7 @@ index c79a457..5fc7edf 100644
  namespace {
  
  constexpr std::int64_t kMaxSlice = 20000;
-@@ -129,6 +142,12 @@ bool g_rollback_replay = false;
+@@ -129,6 +145,12 @@ bool g_rollback_replay = false;
  bool g_rollback_yield = false;
  bool g_rollback_changed = false;
  bool g_rollback_lockstep = false;
@@ -21944,7 +21950,7 @@ index c79a457..5fc7edf 100644
  std::uint64_t g_iop_synced = 0;
  bool g_state_request = false;
  bool g_file_state_request = false;  // the request is for --save-state, not (only) for a key
-@@ -251,6 +270,84 @@ void pad_init() {
+@@ -251,6 +273,84 @@ void pad_init() {
      (void)once;
  }
  
@@ -22029,7 +22035,7 @@ index c79a457..5fc7edf 100644
  void latch_pads() {
      PadSample pads[kPads];
      unsigned apply;
-@@ -262,6 +359,113 @@ void latch_pads() {
+@@ -262,6 +362,113 @@ void latch_pads() {
          g_pad_dirty = 0;
      }
      quick::pads_hook(pads, apply);
@@ -22143,7 +22149,7 @@ index c79a457..5fc7edf 100644
      for (int p = 0; p < pad_count(); ++p) {
          if (!(apply & (1u << p))) continue;
          iop::sio2::set_buttons(p, pads[p].buttons);
-@@ -353,6 +557,37 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
+@@ -353,6 +560,37 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
  std::atomic<int> g_wide_request{-1};             // -1 nothing asked, 0 off, 1 on
  std::vector<std::uint64_t> g_wide_original;      // per line of wide_patches: the word at boot, before any patch
  
@@ -22181,7 +22187,7 @@ index c79a457..5fc7edf 100644
  void apply_patches(bool boot) {
      const int wide = snapshot::speculating() ? -1 : g_wide_request.exchange(-1);
      if (wide >= 0 && (wide != 0) != g_options.widescreen) {
-@@ -360,20 +595,77 @@ void apply_patches(bool boot) {
+@@ -360,20 +598,77 @@ void apply_patches(bool boot) {
          std::fprintf(stderr, "[wide] frame %llu: widescreen %s\n", static_cast<unsigned long long>(g_frames), wide ? "on" : "off");
      }
      if (g_other_program) return;   // the patches are for the boot program's memory
@@ -22259,7 +22265,7 @@ index c79a457..5fc7edf 100644
  }
  
  // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
-@@ -577,6 +869,56 @@ void vblank() {
+@@ -577,6 +872,56 @@ void vblank() {
      if (g_options.on_vblank && !g_rollback_replay) g_options.on_vblank();
      path1_vblank_hand_on();
      if (!g_options.netplay_frame) iop::sio2::flush_cards();
@@ -22316,7 +22322,7 @@ index c79a457..5fc7edf 100644
      if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
      if (!g_rollback_replay && !g_options.frames_dir.empty() && frame_capture_requested(g_frames)) dump_frame();
      g_preview.ready = false;
-@@ -656,7 +998,7 @@ std::uint64_t hblank_cycles() { return g_options.pal ? kEeClock * 2u / (50u * 62
+@@ -656,7 +1001,7 @@ std::uint64_t hblank_cycles() { return g_options.pal ? kEeClock * 2u / (50u * 62
  void set_budget(Cpu &c, std::int64_t cycles) {
      ++g_slices;
      g_base = now();
@@ -22325,7 +22331,7 @@ index c79a457..5fc7edf 100644
      if (cycles > 0 && g_given < 1) g_given = 1;  // below 100 % a slice of one cycle must still run something
      c.budget = static_cast<std::int32_t>(g_given);
  }
-@@ -892,9 +1234,31 @@ bool save_state(const std::string &path) {
+@@ -892,9 +1237,31 @@ bool save_state(const std::string &path) {
  
  bool load_state(const std::uint8_t *data, std::size_t size) {
      try {
@@ -22359,7 +22365,7 @@ index c79a457..5fc7edf 100644
          // The state's memory may come from a build with other patches (a cave's data words, a table): put the patches that hold
          // every frame back now, before the first frame runs, not at its end.
          apply_patches(false);
-@@ -939,6 +1303,7 @@ bool replay_active() { return false; }
+@@ -939,6 +1306,7 @@ bool replay_active() { return false; }
  int replay_status() { return 0; }
  void record_begin_run() {}
  void quick_request(QuickKey) {}
@@ -22367,7 +22373,7 @@ index c79a457..5fc7edf 100644
  bool quick_notice(QuickNotice &) { return false; }
  void quick_watchdog() {}
  std::string quick_folder(const char *) { return {}; }
-@@ -1078,6 +1443,14 @@ void cut_slice(std::int64_t cycles) {
+@@ -1078,6 +1446,14 @@ void cut_slice(std::int64_t cycles) {
  void request_iop_sync() { cut_slice(64); }
  
  static void setup_ee_speed() {
@@ -22382,7 +22388,7 @@ index c79a457..5fc7edf 100644
      const std::string setting = os::env("PS2_EE_SPEED");
      if (setting.empty()) return;
      char *end = nullptr;
-@@ -1628,9 +2001,29 @@ void init_graphics() { gs::init(); }
+@@ -1628,9 +2004,29 @@ void init_graphics() { gs::init(); }
  void start_render_thread() { gs::start_thread(); }
  void start_vu_thread() { gs::queue::vu().start(32u << 20); }
  
@@ -22413,7 +22419,7 @@ index c79a457..5fc7edf 100644
  }
  
  std::atomic<double> g_vu_idle_ms{0.0};
-@@ -1661,7 +2054,7 @@ void run_vu_thread() {
+@@ -1661,7 +2057,7 @@ void run_vu_thread() {
          if (batch) out.hold();
          while (in.peek(h, payload)) {
              switch (h.type) {
@@ -22422,7 +22428,7 @@ index c79a457..5fc7edf 100644
              case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
              case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
              case gs::queue::kPath3Idle: gif::vif1_idle(); break;
-@@ -1884,8 +2277,4230 @@ void set_pad_connected(int pad, bool connected) {
+@@ -1884,8 +2280,4259 @@ void set_pad_connected(int pad, bool connected) {
      if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
      g_pad_in[pad].connected = connected;
  }
@@ -23545,12 +23551,41 @@ index c79a457..5fc7edf 100644
 +    }();
 +    return m;
 +}
++// v0.10.54: the slanted shadow's room. The game fits its shadow picture (and the floor pieces it lays it on) to the casters seen from
++// straight above: 0x317990 takes their bounds, in tangents of the view from the eye 1000 units up, from the render block's +0x270 /
++// +0x274 (least) and +0x280 / +0x284 (most). Slanted along the light (vu_micro.cpp, meshshadow), a body's shadow reaches past
++// them by its height times the light's slope, so the bounds are widened by that much each way before the fit (host call 209, the
++// pnach's [Characters' shadows: slanted] makes the two calls of 0x317990, at 0x32AB30 and 0x32B278, go here).
++void shadow_fit_call(Cpu &c) {
++    const std::uint32_t back = c.r[31].w[0];
++    static const bool fit_log = std::getenv("PS2_SHADOW_FIT_LOG") != nullptr;
++    if (fit_log) {
++        static std::uint64_t told = 0;
++        const std::uint32_t rb0 = ld32(0x493E70u - 0x3B44u);
++        if (frame_count() >= told + 60 && rb0)
++            told = frame_count(), std::fprintf(stderr, "[shadow fit] frame %llu block %08X kind %u bounds %g %g .. %g %g slant %d\n", (unsigned long long)frame_count(), rb0, ld32(rb0 + 0x214u),
++                                               word_float(ld32(rb0 + 0x270u)), word_float(ld32(rb0 + 0x274u)), word_float(ld32(rb0 + 0x280u)), word_float(ld32(rb0 + 0x284u)), ::shadow_slant_mode());
++    }
++    if (::shadow_slant_mode()) {
++        const std::uint32_t rb = ld32(0x493E70u - 0x3B44u);
++        if (rb) {
++            const float m = ::shadow_slant_reach() / 1000.0f;   // metres at the casters' distance from the eye, as tangents
++            const auto add = [&](std::uint32_t at, float d) { const float v = word_float(ld32(rb + at)); if (std::isfinite(v)) st32(rb + at, float_word(v + d)); };
++            add(0x270u, -m), add(0x274u, -m), add(0x280u, m), add(0x284u, m);
++        }
++    }
++    c.r[31].sd[0] = static_cast<std::int32_t>(back);
++    call(c, 0x317990u, 1);
++    if (guest_unwound(c)) return;
++    c.r[31].sd[0] = static_cast<std::int32_t>(back);
++}
 +void object_cull_call(Cpu &c) { cull_call(c, 0x2D8720u, false); }
 +void tree_cull_call(Cpu &c) { cull_call(c, 0x2D8680u, true); }
 +struct CullSetup {
 +    CullSetup() {
 +        register_host_call(207, &object_cull_call);
 +        register_host_call(208, &tree_cull_call);
++        register_host_call(209, &shadow_fit_call);
 +        if (const char *m = std::getenv("PS2_CULL"); m && *m >= '0' && *m <= '3') g_cull_mode = *m - '0';
 +    }
 +};
@@ -26653,7 +26688,7 @@ index c79a457..5fc7edf 100644
  std::uint16_t pad_rumble(int pad) {
      if (g_options.netplay_frame && g_options.netplay_player == 2 && pad == 0) return iop::sio2::rumble(1);
      return iop::sio2::rumble(pad);
-@@ -2013,6 +6628,7 @@ void enter_thread(Thread thread) {
+@@ -2013,6 +6660,7 @@ void enter_thread(Thread thread) {
  #elif defined(__APPLE__)
      pthread_setname_np(info.system);  // macOS names only the calling thread
  #endif
@@ -26817,18 +26852,19 @@ index b3c6181..6028d9d 100644
      {
          std::lock_guard lock(g->mutex);
 diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
-index 608301c..5327f6d 100644
+index 608301c..ece1d72 100644
 --- a/runtime/src/vu_micro.cpp
 +++ b/runtime/src/vu_micro.cpp
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,8 @@
  #include "ps2/fpu.hpp"
  #include "ps2/os.hpp"
  #include "ps2/system.hpp"
 +#include "ps2/video.hpp"
++#include "ps2/memory.hpp"
  #include "ps2/vu.hpp"
  #include "ps2/vu_cut.hpp"
  #include "ps2/vu_live.hpp"
-@@ -538,6 +539,474 @@ void note_runaway(std::uint32_t first, std::uint32_t entry) {
+@@ -538,6 +540,555 @@ void note_runaway(std::uint32_t first, std::uint32_t entry) {
      vif::describe_vu1();
  }
  
@@ -27054,7 +27090,7 @@ index 608301c..5327f6d 100644
 +namespace meshshadow {
 +// the mode: PS2_MESH_SHADOW (0 the game's, 1 soft, 2 dark), else Settings > Picture > Characters' shadows (keys.ini hero_shadow)
 +const int g_env_mode = [] { const char *v = std::getenv("PS2_MESH_SHADOW"); return v && *v ? std::clamp(std::atoi(v), 0, 2) : -1; }();
-+inline int mode() { return g_env_mode >= 0 ? g_env_mode : std::clamp(ps2::post_effect(5), 0, 2); }
++inline int mode() { if (g_env_mode >= 0) return g_env_mode; const int m = ps2::post_effect(5); return m == 3 ? 0 : std::clamp(m, 0, 2); }   // (3: slanted, the game's own shadow)
 +const int g_env_alpha = [] { const char *v = std::getenv("PS2_MESH_SHADOW_ALPHA"); return v && *v ? std::clamp(std::atoi(v), 8, 128) : -1; }();
 +float g_light[3] = {0.35f, 1.0f, 0.25f};   // the light's direction, y down (normalised on first use; PS2_MESH_SHADOW_LIGHT="x,z")
 +std::atomic<std::uint64_t> g_drawn{0}, g_skipped{0}, g_runs{0};
@@ -27176,6 +27212,33 @@ index 608301c..5327f6d 100644
 +    g_out.resize(static_cast<std::size_t>(o - g_out.data()));
 +    g_runs.fetch_add(vs.size() / 4, std::memory_order_relaxed);
 +}
++std::atomic<std::uint64_t> g_slanted{0};
++// v0.10.54: the slant's slope, the light's x and z per unit of y (y down). The place's own light when the game gives one: the light
++// record (*(gp - 0x468C), 0x1DEA50) keeps at +0x10 a second light, where it sits from the hero ((-500, -1000, -1000) in the office:
++// above, behind, to the left), so its light travels the other way; a steep or a missing one leaves the engine's (PS2_MESH_SHADOW_LIGHT,
++// or 0.35, 0.25). Slopes kept to 1.2 (the shadow at most 1.2 times the body's height long).
++void slant_slope(float &kx, float &kz) {
++    static std::uint64_t frame = ~0ull;
++    static float sx = 0.35f, sz = 0.25f;
++    if (ps2::frame_count() != frame) {
++        frame = ps2::frame_count();
++        sx = g_light[0] / g_light[1], sz = g_light[2] / g_light[1];
++        static const bool env = std::getenv("PS2_MESH_SHADOW_LIGHT") != nullptr;
++        const std::uint32_t rec = env ? 0u : ps2::ld32(0x493E70u - 0x468Cu);
++        if (rec >= 0x100000u && rec < 0x2000000u) {
++            float o[3];
++            for (int k = 0; k < 3; ++k) { const std::uint32_t w = ps2::ld32(rec + 0x10u + 4u * k); std::memcpy(&o[k], &w, 4); }
++            if (std::isfinite(o[0]) && std::isfinite(o[1]) && std::isfinite(o[2]) && o[1] < -1.0f) {
++                sx = std::clamp(o[0] / o[1], -1.2f, 1.2f), sz = std::clamp(o[2] / o[1], -1.2f, 1.2f);
++            }
++        }
++    }
++    kx = sx, kz = sz;
++}
++int slant_mode() {
++    static const int env = [] { const char *v = std::getenv("PS2_SHADOW_SLANT"); return v && *v ? std::atoi(v) : -1; }();
++    return env >= 0 ? env : (ps2::post_effect(5) == 3 ? 1 : 0);
++}
 +void prepare(Unit &u, std::uint32_t first) {
 +    const std::uint32_t Q = u.data_qwords;
 +    const auto ints = [&](std::uint32_t q) { return reinterpret_cast<const std::int32_t *>(u.data + (q & (Q - 1)) * 16); };
@@ -27185,6 +27248,60 @@ index 608301c..5327f6d 100644
 +    const std::uint32_t n = static_cast<std::uint32_t>(tag) & 0x7FFFu, nreg = static_cast<std::uint32_t>(tag >> 60) & 0xFu;
 +    std::uint32_t regs;
 +    std::memcpy(&regs, u.data + (first & (Q - 1)) * 16 + 8, 4);
++    if (static const bool diag = std::getenv("PS2_SHADOW_PASS_DIAG") != nullptr; diag) {
++        float M[4][4];
++        bool fin = true;
++        for (int r = 0; r < 4; ++r)
++            for (int c = 0; c < 4; ++c) M[r][c] = floats(52 + r)[c], fin = fin && std::isfinite(M[r][c]);
++        const float *pl = floats(1);
++        const float wpl = pl[0] * M[0][3] + pl[1] * M[1][3] + pl[2] * M[2][3] + M[3][3];
++        const bool ortho = fin && wpl > 100.0f;
++        static std::uint64_t fr = 0; static int shown = 0;
++        if (ps2::frame_count() != fr) fr = ps2::frame_count(), shown = 0;
++        if (ortho && shown++ < 6 && ps2::frame_count() % 60 == 0)
++            std::fprintf(stderr, "[shadow-pass] frame %llu w@place %.1f col3 %.3g %.3g %.3g %.3g kick at %u: n %u nreg %u regs %03X prim %03llX pre %llu input-tag %d place %.2f %.2f %.2f w %.2f count %d | M %.3g %.3g %.3g / %.3g %.3g %.3g / %.3g %.3g %.3g / %.3g %.3g %.3g\n",
++                (unsigned long long)ps2::frame_count(), wpl, M[0][3], M[1][3], M[2][3], M[3][3], first, n, nreg, regs & 0xFFFu, (unsigned long long)(tag >> 47) & 0x7FFu, (unsigned long long)(tag >> 46) & 1u,
++                (int)((static_cast<std::uint32_t>(ints(first - 192)[0]) & 0x7FFFu) == n), floats(1)[0], floats(1)[1], floats(1)[2], floats(1)[3], ints(3)[0],
++                M[0][0], M[0][1], M[0][2], M[1][0], M[1][1], M[1][2], M[2][0], M[2][1], M[2][2], M[3][0], M[3][1], M[3][2]);
++    }
++    // v0.10.54: the game's own shadow, slanted (PS2_SHADOW_SLANT / Settings: Characters' shadows "slanted"). The game draws the
++    // characters into its shadow picture from an eye 1000 units straight above (these batches: untextured, regs 0x41, w = 1000 at the
++    // place) and lays that picture on the floor pieces under them, so it follows stairs and slopes. Sheared along the light here,
++    // the picture holds where each body point's shadow falls on its place's level: x + Lx/Ly (place y - y), z likewise (y down),
++    // height kept; the floor pieces then show a slanted shadow in the body's shape on whatever floor is there.
++    if (slant_mode() && nreg == 2 && (regs & 0xFFu) == 0x41u && n && n <= 38) {
++        float M[4][4];
++        bool fin = true;
++        for (int r = 0; r < 4; ++r)
++            for (int c = 0; c < 4; ++c) M[r][c] = floats(52 + r)[c], fin = fin && std::isfinite(M[r][c]);
++        const float *pl = floats(1);
++        const float wpl = pl[0] * M[0][3] + pl[1] * M[1][3] + pl[2] * M[2][3] + M[3][3];
++        if (fin && pl[3] == 1.0f && wpl > 100.0f) {
++            static float orig[4][4], wrote[4][4];
++            static bool have = false;
++            bool ours = have;
++            for (int r = 0; r < 4 && ours; ++r)
++                for (int c = 0; c < 4 && ours; ++c) ours = M[r][c] == wrote[r][c];
++            if (!ours) std::memcpy(orig, M, sizeof orig);
++            float kx, kz;
++            slant_slope(kx, kz);
++            const float py = pl[1];
++            float S[4][4];
++            for (int c = 0; c < 4; ++c) {
++                S[0][c] = orig[0][c];
++                S[1][c] = orig[1][c] - kx * orig[0][c] - kz * orig[2][c];
++                S[2][c] = orig[2][c];
++                S[3][c] = orig[3][c] + kx * py * orig[0][c] + kz * py * orig[2][c];
++            }
++            float *dst = const_cast<float *>(floats(52));
++            for (int r = 0; r < 4; ++r) std::memcpy(const_cast<float *>(floats(52 + r)), S[r], 16);
++            (void)dst;
++            std::memcpy(wrote, S, sizeof wrote);
++            have = true;
++            g_slanted.fetch_add(1, std::memory_order_relaxed);
++        }
++        return;
++    }
 +    if (!n || n > 38 || nreg != 3 || (regs & 0xFFFu) != 0x412u || !((tag >> 46) & 1u)) {
 +        // not a character's batch: the character before it is done (its shadow goes out after this kick, in the same frame)
 +        if (g_acc.on && g_acc.frame == ps2::frame_count()) flush();
@@ -27303,7 +27420,7 @@ index 608301c..5327f6d 100644
  // A packet that runs past the end of the data memory goes on at its start; the queue wants it in one piece.
  __attribute__((noinline)) void xgkick_wrapped(Unit &u, std::uint32_t first, std::uint32_t count) {
      std::uint8_t buffer[16 * kVu1Qwords + 16];
-@@ -600,6 +1069,13 @@ struct OldQwords {
+@@ -600,6 +1151,14 @@ struct OldQwords {
  // which gif::transfer copies before it returns, so nothing is copied twice and no 16 KiB buffer is set up for each kick.
  void xgkick(Unit &u, Kick &k, std::uint32_t limit = kVu1Qwords) {
      if (limit <= k.sent) return;
@@ -27312,12 +27429,13 @@ index 608301c..5327f6d 100644
 +    if (k.sent == 0 && k.end == 0 && !g_reference_dry &&
 +        (charlight::g_mode.load(std::memory_order_relaxed) | charlight::g_rim.load(std::memory_order_relaxed) | charlight::g_sheen.load(std::memory_order_relaxed))) [[unlikely]]
 +        charlight::apply(u, k.address & (u.data_qwords - 1));
-+    if (k.sent == 0 && k.end == 0 && !g_reference_dry && meshshadow::mode()) [[unlikely]]
++    static const bool pass_diag = std::getenv("PS2_SHADOW_PASS_DIAG") != nullptr;
++    if (k.sent == 0 && k.end == 0 && !g_reference_dry && (meshshadow::mode() || pass_diag || meshshadow::slant_mode())) [[unlikely]]
 +        meshshadow::prepare(u, k.address & (u.data_qwords - 1));
      const OldQwords old(u, k);
      const std::uint32_t qwords = u.data_qwords, first = k.address & (qwords - 1);
      limit = std::min(limit, qwords);
-@@ -645,6 +1121,10 @@ void xgkick(Unit &u, Kick &k, std::uint32_t limit = kVu1Qwords) {
+@@ -645,6 +1204,10 @@ void xgkick(Unit &u, Kick &k, std::uint32_t limit = kVu1Qwords) {
      if (!cut && (k.sent < k.end || (!k.eop && k.sent < qwords))) return;
      k.clear();
      if (g_reference_dry) return;
@@ -27328,7 +27446,7 @@ index 608301c..5327f6d 100644
      g_kicks[g_kick_count++ & 7u] = KickNote{first, k.sent, k.pc, !k.eop};
      // More than the whole memory is never a real packet: the GIF met a "tag" that is not one. The packet ends with this kick, as the
      // console's next XGKICK starts a packet of its own (gif::end_runaway_kick).
-@@ -1980,6 +2460,33 @@ void time_note(std::uint64_t key, std::uint64_t ticks) {
+@@ -1980,6 +2543,33 @@ void time_note(std::uint64_t key, std::uint64_t ticks) {
  void run_entry(int unit, std::uint32_t pc) {
      if (unit == 1) g_trace_vu1_pc = pc;
      if (unit == 1) { static const bool log_runs = std::getenv("PS2_TRACE_VU1RUN") != nullptr; if (log_runs) std::fprintf(stderr, "[vu1-run] pc %X\n", pc); }
@@ -27362,7 +27480,7 @@ index 608301c..5327f6d 100644
      // Compiled programs are the default; retain an interpreter override for
      // differential checks and diagnosing newly recorded programs.
      static const bool interpret_only = std::getenv("PS2_VU_INTERPRET") != nullptr;
-@@ -2625,3 +3132,22 @@ void known_flush_miss(u32x4 x) {
+@@ -2625,3 +3215,31 @@ void known_flush_miss(u32x4 x) {
  }
  }
  #endif
@@ -27385,6 +27503,15 @@ index 608301c..5327f6d 100644
 +int mesh_shadow_mode() { return ps2::vu::meshshadow::mode(); }
 +}  // namespace ps2
 +
++
++// (v0.10.54, system.cpp's shadow fit) the slanted shadow's switch and how far a body's shadow reaches sideways (1.9 m tall)
++int shadow_slant_mode() { return ps2::vu::meshshadow::slant_mode(); }
++float shadow_slant_reach() {
++    float kx, kz;
++    ps2::vu::meshshadow::slant_slope(kx, kz);
++    static const float scale = [] { const char *v = std::getenv("PS2_SHADOW_SLANT_REACH"); return v && *v ? std::strtof(v, nullptr) : 1.0f; }();
++    return scale * 1.9f * std::sqrt(kx * kx + kz * kz);
++}
 diff --git a/scripts/fetch_dxc.sh b/scripts/fetch_dxc.sh
 index 34b9ff4..202a0e6 100755
 --- a/scripts/fetch_dxc.sh

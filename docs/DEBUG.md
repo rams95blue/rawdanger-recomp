@@ -179,6 +179,24 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.54: shadows on stairs and slopes, the place's light, the RE list
+
+Characters' shadows **slanted** (now the default): the game's own shadow, whose picture it already lays on the real floor pieces,
+with the bodies in that picture sheared along the place's light (docs/GRAPHICS.md, "The game's shadow, slanted"). RE on the way:
+the shadow pass's batches (untextured, regs 0x41, w = 1000 at the place), the fit's bounds (render block +0x270 to +0x284),
+the floor pass (kind 4 at +0x1A0 against the scene block's +0x540, 0x311250), the floor's texture setup (0x32D1E0 from +0xA4C),
+the picture's copy (0x32D560), and the light record's second light (+0x10) as the place's direction. A first look at a cut-off
+tail was only the default light being nearly overhead (a lower test light showed the whole body to the wall).
+
+| Variable | What it does |
+|---|---|
+| `PS2_SHADOW_SLANT=0/1` | the slant off or on, whatever the setting |
+| `PS2_SHADOW_SLANT_REACH=F` | the fit widened F times the slant's reach (default 1) |
+| `PS2_SHADOW_PASS_DIAG=1` | logs the batches drawn from far above (every 60th frame) |
+| `PS2_SHADOW_FIT_LOG=1` | the fit's block, kind and bounds each second |
+
+docs/RE_TARGETS.md: the list of functions and systems worth reverse engineering next, what is known and what each would unlock.
+
 ## v0.10.53: the ambient occlusion on people
 
 The AO's test for people (v0.10.44: a neighbour a few cm in front shades the pixel, for an arm over the chest, the coat's folds, a

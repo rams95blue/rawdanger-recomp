@@ -426,8 +426,8 @@ namespace {
 const char *const kPostKeys[6] = {"bloom", "depthoffield", "motionblur", "colourgrade", "contactshadows", "heroshadow"};
 const char *const kPostLines[6] = {"bloom", "depth_of_field", "motion_blur", "colour_grade", "contact_shadows", "hero_shadow"};
 const char *const kPostWords[6][6] = {{"off", "soft", "strong"}, {"off", "scenes", "always"}, {"off", "light", "strong"},
-                                      {"off", "film", "cold", "warm", "bleach", "noir"}, {"off", "light", "strong"}, {"games", "soft", "dark"}};
-const int kPostCounts[6] = {3, 3, 3, 6, 3, 3};
+                                      {"off", "film", "cold", "warm", "bleach", "noir"}, {"off", "light", "strong"}, {"games", "soft", "dark", "slanted"}};
+const int kPostCounts[6] = {3, 3, 3, 6, 3, 4};   // ([5] v0.10.54: "slanted", the game's own shadow along the place's light)
 }
 int post_effect_values(int which) { return which >= 0 && which < 6 ? kPostCounts[which] : 1; }
 const char *post_effect_value(int which, int value) {
