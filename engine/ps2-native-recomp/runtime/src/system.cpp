@@ -3206,7 +3206,7 @@ void cull_call(Cpu &c, std::uint32_t routine, bool tree) {
     g_cull_tests.fetch_add(1, std::memory_order_relaxed);
     // (mode 2, sides off, still runs these tests as generous: a box wholly behind the camera must stay out, and here the corners are
     // in the world, not along the camera; the inline tests take the sides away, cull_switch_word)
-    const std::uint32_t corners = c.r[5].w[0];
+    const std::uint32_t corners = c.r[5].w[0], matrix = c.r[4].w[0];   // (the routine moves both: kept for mode 3)
     float saved[8][3];
     const bool grow = mode >= 1 && corners >= 0x100000u && corners + 0x80u < 0x2000000u;
     if (grow) {
@@ -3223,6 +3223,17 @@ void cull_call(Cpu &c, std::uint32_t routine, bool tree) {
             for (int i = 0; i < 8; ++i)
                 for (int k = 0; k < 3; ++k) st32(corners + 16u * i + 4u * k, float_word(saved[i][k]));
     }
+    static const bool log_matrix = std::getenv("PS2_CULL_MATRIX") != nullptr;
+    if (log_matrix) {   // (a test: the matrix each kind of call is given, every 120 frames)
+        static std::uint64_t told_m[2] = {};
+        if (frame_count() >= told_m[tree] + 120) {
+            told_m[tree] = frame_count();
+            std::fprintf(stderr, "[cull-m] frame %llu %s from %08X matrix %08X:", static_cast<unsigned long long>(frame_count()),
+                         tree ? "node" : "object", back - 8u, matrix);
+            for (int k = 0; k < 16; ++k) std::fprintf(stderr, " %.4g", word_float(ld32(matrix + 4u * k)));
+            std::fprintf(stderr, "\n");
+        }
+    }
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
     call(c, routine, 1);
     if (guest_unwound(c)) return;
@@ -3230,7 +3241,44 @@ void cull_call(Cpu &c, std::uint32_t routine, bool tree) {
     if (grow)
         for (int i = 0; i < 8; ++i)
             for (int k = 0; k < 3; ++k) st32(corners + 16u * i + 4u * k, float_word(saved[i][k]));
-    const std::int32_t v0 = static_cast<std::int32_t>(c.r[2].w[0]);
+    std::int32_t v0 = static_cast<std::int32_t>(c.r[2].w[0]);
+    // (mode 3, a test: a box the game left out is kept when any corner is in front of the camera and short of the far plane, by the
+    // same matrix: what still differs on the screen from mode 2 is what the called tests cut there)
+    if (mode >= 3 && (tree ? v0 < 0 : v0 != 0) && corners >= 0x100000u && corners + 0x80u < 0x2000000u) {
+        const std::uint32_t m = matrix;
+        const bool scratch = (m & 0xF0000000u) == 0x70000000u;
+        if (scratch || (m >= 0x100000u && m + 0x40u < 0x2000000u)) {
+            float mm[16];
+            for (int k = 0; k < 16; ++k) mm[k] = word_float(ld32(m + 4u * k));
+            bool front = false;
+            for (int i = 0; i < 8 && !front; ++i) {
+                const float x = word_float(ld32(corners + 16u * i)), y = word_float(ld32(corners + 16u * i + 4u)),
+                            z = word_float(ld32(corners + 16u * i + 8u));
+                const float cz = mm[2] * x + mm[6] * y + mm[10] * z + mm[14], cw = mm[3] * x + mm[7] * y + mm[11] * z + mm[15];
+                front = std::isfinite(cz) && std::isfinite(cw) && cw > 0.0f && std::fabs(cz) <= cw;
+                static int shown = 0;
+                static const bool log_corners = std::getenv("PS2_CULL_LOG3") != nullptr;
+                if (log_corners && shown < 40) {
+                    ++shown;
+                    const float cx = mm[0] * x + mm[4] * y + mm[8] * z + mm[12], cy = mm[1] * x + mm[5] * y + mm[9] * z + mm[13];
+                    std::fprintf(stderr, "[cull3] %s corner %d: clip %.2f %.2f %.2f w %.2f\n", tree ? "node" : "object", i, cx, cy, cz, cw);
+                }
+            }
+            if (front) {
+                v0 = tree ? 1 : 0;
+                c.r[2].sd[0] = v0;
+                static std::atomic<std::uint64_t> kept{0};
+                kept.fetch_add(1, std::memory_order_relaxed);
+                static const bool log3 = std::getenv("PS2_CULL_LOG") != nullptr;
+                static std::uint64_t told3 = 0;
+                if (log3 && frame_count() >= told3 + 60) {
+                    told3 = frame_count();
+                    std::fprintf(stderr, "[cull] mode 3: %llu boxes kept that the game left out (%s, called from %08X)\n",
+                                 static_cast<unsigned long long>(kept.load()), tree ? "map node" : "object", back - 8u);
+                }
+            }
+        }
+    }
     if (tree ? v0 < 0 : v0 != 0) g_cull_hidden.fetch_add(1, std::memory_order_relaxed);
     static const bool log = std::getenv("PS2_CULL_LOG") != nullptr;
     static std::uint64_t told = 0;
@@ -3253,7 +3301,7 @@ struct CullSetup {
     CullSetup() {
         register_host_call(207, &object_cull_call);
         register_host_call(208, &tree_cull_call);
-        if (const char *m = std::getenv("PS2_CULL"); m && *m >= '0' && *m <= '2') g_cull_mode = *m - '0';
+        if (const char *m = std::getenv("PS2_CULL"); m && *m >= '0' && *m <= '3') g_cull_mode = *m - '0';
     }
 };
 CullSetup g_cull_setup;
@@ -3277,7 +3325,7 @@ FreeCameraSetup g_free_camera_setup;
 namespace { std::vector<float> shadow_copy(); bool feet_copy(float &x, float &y); }
 std::vector<float> hero_shadow_capsules() { return shadow_copy(); }
 bool hero_shadow_feet(float &x, float &y) { return feet_copy(x, y); }
-void set_cull_mode(int mode) { g_cull_mode.store(std::clamp(mode, 0, 2)); }
+void set_cull_mode(int mode) { g_cull_mode.store(std::clamp(mode, 0, 3)); }
 int cull_mode() { return g_cull_mode.load(); }
 void cull_counts(std::uint64_t &tests, std::uint64_t &hidden) { tests = g_cull_tests.load(), hidden = g_cull_hidden.load(); }
 bool pause_pages_available() { return pause_rows::on() && pause_rows::pages_patched(); }

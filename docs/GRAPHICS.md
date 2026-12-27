@@ -400,3 +400,19 @@ Taking the near plane away as well (a test) drew garbage over the whole screen: 
 wholly behind the camera, so that test stays. The Debug row also counts the called tests and the boxes they left out. The
 Japanese program (SLPS_256.06) has the same routines at other addresses and no [Culling] section yet. A game built before v0.10.41
 lacks these words: the launcher offers to rebuild it.
+
+**Checked to the end (v0.10.46).** Everything in the program that can leave a model or a piece of the map out was looked for and
+measured:
+
+| What | Where | Found |
+|---|---|---|
+| Every VU0 CLIP in the program | 14 sites | 2 in each Sony box test, the 5 inline model tests above, and 5 more (0x2F1460, 0x2F6148, 0x2F64C4, 0x300160, 0x3003EC) that are not culling: they test a point against a triangle on the ground (cross products in x and z, then CLIP against 0 with a mask of 0x15, the positive signs), the collision's floor search. They are left alone. |
+| The matrix the called tests get | logged each frame (`PS2_CULL_MATRIX=1`) | The map's (copied at 0x6EA6F0 by 0x2FD890, called at 0x11DEF0 right after the camera's frame 0x17DC80, so after the free camera, the first-person eye and the orbit lift) and the objects' are the scene's world-to-clip: horizontal scale 0.952 (tan 1.05) and vertical 1.778 (tan 0.5625), the 448 x 240 box over the screen distance of Settings > Display > Field of view (426.7 at 90 degrees). The screen's edge is at 426.7 of those 448: the test is slightly wider than the picture, never narrower. |
+| The inline tests' matrix | the block at *(gp - 0x3D4C) + 0x1D0 times the model's | The same world-to-clip while the scene is drawn. The compass draws itself later with its own (screen distance 768, a 4:3 box, the centre moved to the bottom right), which is what the block holds at the end of a frame. |
+| The kind-4 models' test | 0x3112D4, the matrix at block + 0x540, made by 0x317860 | A camera looking straight down from about 1000 units, with a narrow view (0.98 over the render block's +0x230 and +0x234), near at +0x240: the top-down shadow camera. Models drawn into the shadow are tested against it, not against the screen. Keeping every one of them changed nothing on the screen. |
+| The vector programs' own clipping | VU1 | Real clipping against the clip box (a box of half sizes 240 and 160 cut the picture along clean lines, nothing missing along them), the same with the vector programs compiled or interpreted (`PS2_VU_INTERPRET=1`): pixel for pixel over a turning camera. |
+| What the tests leave out that would show | Settings > Debug > Culling "nothing in front" (`PS2_CULL=3`) | Pictures of edges kept and nothing in front compared pixel for pixel: four user states standing still (five pixels of a falling rain streak differ in one), the office corridor turning a full circle (13 429 boxes kept that edges kept leaves out), and the first-person view in the toilets turning a full circle: no pixel differs. Outdoors the runs part ways (left-out objects are also left out of the game's own work, so the game itself goes differently), but the pictures show the same things. |
+
+So on this build culling leaves out nothing that would be on the screen. The choice "nothing in front" stays in Settings > Debug >
+Culling as the test for a missing piece: if it comes back with it, culling took it; if not, something else did (the game fades a
+model that comes too close to the camera, the 2D people far away are flat cards).

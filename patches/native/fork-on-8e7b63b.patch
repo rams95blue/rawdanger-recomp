@@ -6270,7 +6270,7 @@ index 0d6c776..e0cfc90 100644
              ps2::Press press;
              if (ps2::parse_press(argv[++i], press)) ps2::g_options.presses.push_back(press);
 diff --git a/host/window.cpp b/host/window.cpp
-index 9aebbd7..36885be 100644
+index 9aebbd7..d9e0540 100644
 --- a/host/window.cpp
 +++ b/host/window.cpp
 @@ -2,7 +2,14 @@
@@ -8492,7 +8492,7 @@ index 9aebbd7..36885be 100644
      g_notice_text = std::string("Picture look (F2): ") + keymap::look_name(g_look);
      g_notice_until = SDL_GetTicks() + 4000;
      refresh_title();
-@@ -1172,68 +3043,492 @@ void show_panel(const quickmenu::Picture *p) {
+@@ -1172,68 +3043,493 @@ void show_panel(const quickmenu::Picture *p) {
  }
  
  // Makes the panel (the menu, or the note after it) for the window's size and hands it to the one who draws (or takes it away).
@@ -8845,9 +8845,10 @@ index 9aebbd7..36885be 100644
 +                {   // v0.10.41: the game's culling (docs/GRAPHICS.md "How the game culls")
 +                    std::uint64_t tests = 0, hidden = 0;
 +                    ps2::cull_counts(tests, hidden);
-+                    static const char *const kCullWords[3] = {"<  the game's  >", "<  generous  >", "<  edges kept  >"};
++                    static const char *const kCullWords[4] = {"<  the game's  >", "<  generous  >", "<  edges kept  >", "<  nothing in front  >"};
 +                    debug_row(kCullRow, "Culling: boxes left out " + std::to_string(hidden) + " of " + std::to_string(tests) +
-+                                            " tests (edges kept: never at the screen's sides, only behind the camera)", kCullWords[std::clamp(ps2::cull_mode(), 0, 2)]);
++                                            " tests (edges kept: never at the screen's sides; nothing in front: a test, no box in front of the camera left out)",
++                              kCullWords[std::clamp(ps2::cull_mode(), 0, 3)]);
 +                }
 +                {
 +                    std::size_t kept = 0;
@@ -9024,7 +9025,7 @@ index 9aebbd7..36885be 100644
      const quickmenu::Picture &p = g_menu_picture;
      if (g_gpu_present) {
          show_panel(&p);
-@@ -1280,24 +3575,18 @@ void menu_show_again() {
+@@ -1280,24 +3576,18 @@ void menu_show_again() {
  }
  
  void open_menu(const char *why) {
@@ -9055,7 +9056,7 @@ index 9aebbd7..36885be 100644
      g_menu_opened_ticks = SDL_GetTicks();
      SDL_SetRelativeMouseMode(SDL_FALSE);  // the pointer can click the entries
      SDL_ShowCursor(SDL_ENABLE);
-@@ -1305,16 +3594,19 @@ void open_menu(const char *why) {
+@@ -1305,16 +3595,19 @@ void open_menu(const char *why) {
          g_notice_text.clear();
          refresh_title();
      }
@@ -9080,7 +9081,7 @@ index 9aebbd7..36885be 100644
      g_menu.close();
      g_slow_watch.reset();
      for (bool &blocked : g_block_input) blocked = true;
-@@ -1322,11 +3614,558 @@ void close_menu(const char *why) {
+@@ -1322,11 +3615,558 @@ void close_menu(const char *why) {
      SDL_ShowCursor(SDL_DISABLE);
      apply_mouse_mode();
      std::fprintf(stderr, "[menu] the quick menu closes (%s) after %.1f s; the game goes on\n", why, (SDL_GetTicks() - g_menu_opened_ticks) / 1000.0);
@@ -9639,7 +9640,7 @@ index 9aebbd7..36885be 100644
  void set_notice(const std::string &text) {
      g_notice_text = text;
      g_notice_until = SDL_GetTicks() + 5000;
-@@ -1334,7 +4173,44 @@ void set_notice(const std::string &text) {
+@@ -1334,7 +4174,44 @@ void set_notice(const std::string &text) {
  }
  
  // the lines of keys.ini for these buttons, written with the keys now in force (comments and every other line stay as they are)
@@ -9684,7 +9685,7 @@ index 9aebbd7..36885be 100644
      if (actions.empty()) return;
      rewrite_keys_file(
          [&](const std::string &text) {
-@@ -1345,24 +4221,9 @@ void write_key_lines(const std::vector<int> &actions) {
+@@ -1345,24 +4222,9 @@ void write_key_lines(const std::vector<int> &actions) {
          "new keys");
  }
  
@@ -9712,7 +9713,7 @@ index 9aebbd7..36885be 100644
  }
  
  // the key card's and the menu's idea of a mouse button
-@@ -1380,79 +4241,60 @@ int mouse_input(Uint8 button) {
+@@ -1380,79 +4242,60 @@ int mouse_input(Uint8 button) {
  // The controls page waits for an input (3-second countdown): keyboard/mouse for KeyboardMouse column,
  // controller button/axis for Controller column. Esc or clicking outside the active cell cancels.
  bool capture_event(const SDL_Event &e) {
@@ -9829,7 +9830,7 @@ index 9aebbd7..36885be 100644
      }
      menu_paint();
      return true;
-@@ -1569,99 +4411,1103 @@ void set_volume(int percent) {
+@@ -1569,99 +4412,1104 @@ void set_volume(int percent) {
  }
  
  // what an entry does; step is -1 or 1 for left and right (Enter and a click go forward)
@@ -10925,10 +10926,11 @@ index 9aebbd7..36885be 100644
 +            break;
 +        }
 +        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kCullRow) {   // v0.10.41
-+            ps2::set_cull_mode((ps2::cull_mode() + (step < 0 ? 2 : 1)) % 3);
-+            static const char *const kNotes[3] = {"Culling: the game's own box tests", "Culling: generous (each box tested 30 % larger)",
-+                                                  "Culling: edges kept (models left out only behind the camera or past the far plane)"};
-+            g_recomp_note = kNotes[std::clamp(ps2::cull_mode(), 0, 2)];
++            ps2::set_cull_mode((ps2::cull_mode() + (step < 0 ? 3 : 1)) % 4);
++            static const char *const kNotes[4] = {"Culling: the game's own box tests", "Culling: generous (each box tested 30 % larger)",
++                                                  "Culling: edges kept (models left out only behind the camera or past the far plane)",
++                                                  "Culling: nothing in front (a test: if a missing piece comes back now, culling took it; if not, it is not culling)"};
++            g_recomp_note = kNotes[std::clamp(ps2::cull_mode(), 0, 3)];
 +            std::fprintf(stderr, "[cull] %s\n", g_recomp_note.c_str());
 +            break;
 +        }
@@ -11017,7 +11019,7 @@ index 9aebbd7..36885be 100644
      case Command::resume: close_menu("Resume"); return;
      case Command::save:
          close_menu("Quick save");
-@@ -1673,29 +5519,68 @@ void menu_command(quickmenu::Command c, int step) {
+@@ -1673,29 +5521,68 @@ void menu_command(quickmenu::Command c, int step) {
          g_note_wanted = true;
          ps2::quick_request(ps2::QuickKey::load);
          return;
@@ -11104,7 +11106,7 @@ index 9aebbd7..36885be 100644
      case Command::sharp_2d:
          if (g_sharp_locked) {
              set_notice("Text and menus are set by PS2_SHARP_2D; remove it to choose here");
-@@ -1704,143 +5589,59 @@ void menu_command(quickmenu::Command c, int step) {
+@@ -1704,143 +5591,59 @@ void menu_command(quickmenu::Command c, int step) {
          g_sharp_next = (g_sharp_next + step + 3) % 3;
          g_keys.sharp_2d = g_sharp_next;
          rewrite_keys_file([](const std::string &t) { return keymap::with_sharp_2d(t, g_sharp_next); }, "2D art filter");
@@ -11281,7 +11283,7 @@ index 9aebbd7..36885be 100644
          return;
      }
      menu_paint();
-@@ -1857,48 +5658,61 @@ bool is_menu_key(SDL_Scancode k) {
+@@ -1857,48 +5660,61 @@ bool is_menu_key(SDL_Scancode k) {
  }
  
  // the pointer in window pixels (events can be in the SDL renderer's logical units; the mouse state is not)
@@ -11365,7 +11367,7 @@ index 9aebbd7..36885be 100644
              if (b == SDL_CONTROLLER_BUTTON_GUIDE || both) {
                  open_menu(b == SDL_CONTROLLER_BUTTON_GUIDE ? "the controller's Guide button" : "Select + Start on the controller");
                  return true;
-@@ -1906,22 +5720,23 @@ bool menu_event(const SDL_Event &e) {
+@@ -1906,22 +5722,23 @@ bool menu_event(const SDL_Event &e) {
          }
          return false;
      }
@@ -11400,7 +11402,7 @@ index 9aebbd7..36885be 100644
      };
      if (g_menu.capturing()) return capture_event(e);
      switch (e.type) {
-@@ -1934,13 +5749,19 @@ bool menu_event(const SDL_Event &e) {
+@@ -1934,13 +5751,19 @@ bool menu_event(const SDL_Event &e) {
          switch (k) {
          case SDL_SCANCODE_UP: case SDL_SCANCODE_W: move(-1); break;
          case SDL_SCANCODE_DOWN: case SDL_SCANCODE_S: move(1); break;
@@ -11424,7 +11426,7 @@ index 9aebbd7..36885be 100644
          case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE:
              if (!e.key.repeat) back(k == SDL_SCANCODE_ESCAPE ? "Esc" : "Backspace");
              break;
-@@ -1951,7 +5772,7 @@ bool menu_event(const SDL_Event &e) {
+@@ -1951,7 +5774,7 @@ bool menu_event(const SDL_Event &e) {
          case SDL_SCANCODE_F9:
              if (!e.key.repeat) {
                  close_menu("F9");
@@ -11433,7 +11435,7 @@ index 9aebbd7..36885be 100644
              }
              break;
          case SDL_SCANCODE_F11: if (!e.key.repeat) menu_command(Command::fullscreen, 1); break;
-@@ -1969,6 +5790,12 @@ bool menu_event(const SDL_Event &e) {
+@@ -1969,6 +5792,12 @@ bool menu_event(const SDL_Event &e) {
          case SDL_CONTROLLER_BUTTON_DPAD_LEFT: side(-1); break;
          case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: side(1); break;
          case SDL_CONTROLLER_BUTTON_A: menu_command(g_menu.choose(), 1); break;  // Cross (the bottom button)
@@ -11446,7 +11448,7 @@ index 9aebbd7..36885be 100644
          case SDL_CONTROLLER_BUTTON_B: back("Circle"); break;              // Circle (the right one)
          case SDL_CONTROLLER_BUTTON_GUIDE: close_menu("the Guide button"); break;
          case SDL_CONTROLLER_BUTTON_START: close_menu("Start"); break;
-@@ -1989,22 +5816,31 @@ bool menu_event(const SDL_Event &e) {
+@@ -1989,22 +5818,31 @@ bool menu_event(const SDL_Event &e) {
          }
          return true;
      case SDL_MOUSEMOTION:
@@ -11487,7 +11489,7 @@ index 9aebbd7..36885be 100644
      case SDL_MOUSEWHEEL:
          if (e.wheel.y) move(e.wheel.y > 0 ? -1 : 1);
          return true;
-@@ -2028,6 +5864,7 @@ void show_notice() {
+@@ -2028,6 +5866,7 @@ void show_notice() {
              g_note_wanted = false;
              if (!g_menu.is_open()) {
                  g_note_text = n.text;
@@ -11495,7 +11497,7 @@ index 9aebbd7..36885be 100644
                  g_note_until = SDL_GetTicks() + 2500;
                  menu_paint(false);
              }
-@@ -2040,10 +5877,54 @@ void show_notice() {
+@@ -2040,10 +5879,54 @@ void show_notice() {
          g_notice_text.clear();
          refresh_title();
      }
@@ -11550,7 +11552,7 @@ index 9aebbd7..36885be 100644
      if (!g_slow_text.empty() && g_note_text.empty() && !g_menu.is_open()) {
          g_note_text = std::move(g_slow_text);
          g_slow_text.clear();
-@@ -2065,6 +5946,59 @@ bool timed_poll_event(SDL_Event &e) {
+@@ -2065,6 +5948,59 @@ bool timed_poll_event(SDL_Event &e) {
      return got;
  }
  
@@ -11610,7 +11612,7 @@ index 9aebbd7..36885be 100644
  struct EventTimer {
      Uint32 type;
      ps2::hitch::Clock::time_point t0 = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
-@@ -2080,17 +6014,55 @@ void poll() {
+@@ -2080,17 +6016,55 @@ void poll() {
      if (!g_script.empty()) play_pad_script();
      ps2::quick_watchdog();
      take_key_card_answer();
@@ -11669,7 +11671,7 @@ index 9aebbd7..36885be 100644
          if (e.type == SDL_AUDIODEVICEADDED || e.type == SDL_AUDIODEVICEREMOVED) {
              if (e.adevice.iscapture) ps2host::mic_device_event(e.type == SDL_AUDIODEVICEADDED, e.adevice.which);
              sound_device_event(e.adevice);
-@@ -2100,13 +6072,53 @@ void poll() {
+@@ -2100,13 +6074,53 @@ void poll() {
          if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F11 && !e.key.repeat) toggle_fullscreen();
          // F1 the quick menu (menu_event), F5 quick save, F8 quick load, F9 "something is wrong here" (the game's own buttons: keys.ini,
          // host/keymap.cpp); a help key of the player's own shows the key card at once
@@ -11725,7 +11727,7 @@ index 9aebbd7..36885be 100644
          }
          if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED && g_gpu_present) {
              int w = 0, h = 0;
-@@ -2119,16 +6131,30 @@ void poll() {
+@@ -2119,16 +6133,30 @@ void poll() {
              if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                  g_focus_gained_ticks = SDL_GetTicks();
                  reload_keys_if_changed();
@@ -11757,7 +11759,7 @@ index 9aebbd7..36885be 100644
          }
          if (e.type == SDL_CONTROLLERDEVICEADDED) {
              open_pad(e.cdevice.which);
-@@ -2144,25 +6170,156 @@ void poll() {
+@@ -2144,25 +6172,156 @@ void poll() {
              std::fprintf(stderr, "[pad] %s is not used: SDL knows no button layout for it (docs/sound-pad.md: gamecontrollerdb.txt)\n",
                           or_unknown(SDL_JoystickNameForIndex(e.jdevice.which)));
      }
@@ -11928,7 +11930,7 @@ index 9aebbd7..36885be 100644
      if (ps2::hitch::on() && ps2::hitch::ms_since(after_events) > ps2::hitch::threshold_ms() / 3)
          std::fprintf(stderr, "[hitch] reading the controllers and the notice took %.1f ms%s", ps2::hitch::ms_since(after_events), "\n");
  }
-@@ -2205,7 +6362,28 @@ void note_audio();
+@@ -2205,7 +6364,28 @@ void note_audio();
  // PS2_NO_LIMIT=1 (docs/speed.md): a window run goes as fast as it can, with no wait for the sound device and no wait for the clock, to
  // measure what the processor threads and the graphics chip can do. The sound plays out of step (it is dropped when it runs too far
  // behind). Off unless set; "0" counts as off.
@@ -11957,7 +11959,7 @@ index 9aebbd7..36885be 100644
      static const bool on = [] {
          const std::string value = ps2::os::env("PS2_NO_LIMIT");
          const bool set = !value.empty() && value != "0";
-@@ -2241,7 +6419,61 @@ void wait_until(std::uint64_t target) {
+@@ -2241,7 +6421,61 @@ void wait_until(std::uint64_t target) {
      }
  }
  
@@ -12019,7 +12021,7 @@ index 9aebbd7..36885be 100644
      if (no_limit()) return;
      static bool stuck = false;  // the device took no sound for a second; the clock paces the game until it takes some again
      if (g_audio && !audio_paced() && !stuck) {
-@@ -2327,9 +6559,63 @@ double resident_mb() {
+@@ -2327,9 +6561,63 @@ double resident_mb() {
  #endif
  }
  
@@ -12083,7 +12085,7 @@ index 9aebbd7..36885be 100644
      static const bool off = ps2::os::env("PS2_SLOW_HINT") == "0";
      if (off || !g_gpu_present) return;
      slowhint::Sample s;
-@@ -2350,17 +6636,96 @@ void watch_slow(double seconds, double frames, double card_wait) {
+@@ -2350,17 +6638,96 @@ void watch_slow(double seconds, double frames, double card_wait) {
      g_slow_text = slowhint::text(s.scale, ps2::gs::offered_backend() != nullptr);
  }
  
@@ -12187,7 +12189,7 @@ index 9aebbd7..36885be 100644
      if (!start) {
          start = now;
          cpu_start = process_cpu_seconds();
-@@ -2379,6 +6744,93 @@ void show_speed() {
+@@ -2379,6 +6746,93 @@ void show_speed() {
                    (cpu - cpu_start) / seconds * 100.0, (gpu - gpu_start) / (seconds * 10.0), resident_mb(), queued, stretched);
      g_speed_title = title;
      refresh_title();
@@ -12281,7 +12283,7 @@ index 9aebbd7..36885be 100644
      const double card = ps2::card_wait::total_seconds();
      watch_slow(seconds, static_cast<double>(frames), card - card_start);
      card_start = card;
-@@ -2455,9 +6907,9 @@ void on_vblank() {
+@@ -2455,9 +6909,9 @@ void on_vblank() {
      present();
      pace();
      if (frame_log().file) frame_log().frame(0.0, 0.0, queued_ms());
@@ -12293,7 +12295,7 @@ index 9aebbd7..36885be 100644
              poll();
              SDL_Delay(10);
          }
-@@ -2617,6 +7069,15 @@ void audio_callback(void *, Uint8 *stream, int length) {
+@@ -2617,6 +7071,15 @@ void audio_callback(void *, Uint8 *stream, int length) {
      }
      ps2::crash::test_poll(ps2::crash::Thread::Sound);
      g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), finish_block);
@@ -12309,7 +12311,7 @@ index 9aebbd7..36885be 100644
  }
  
  void write_audio_dumps() {
-@@ -2650,6 +7111,11 @@ void note_audio() {
+@@ -2650,6 +7113,11 @@ void note_audio() {
  
  // at the end of a window run: how much sound the game made, how it was played, and how much silence there was
  void finish_audio() {
@@ -12321,7 +12323,7 @@ index 9aebbd7..36885be 100644
      ps2host::mic_stop();
      if (g_sound_played && g_pipe) {
          if (const SDL_AudioDeviceID id = g_audio.exchange(0)) SDL_CloseAudioDevice(id);  // the device thread stops here
-@@ -2675,6 +7141,23 @@ void finish_audio() {
+@@ -2675,6 +7143,23 @@ void finish_audio() {
  
  void poll_input() { poll(); }
  
@@ -12345,7 +12347,7 @@ index 9aebbd7..36885be 100644
  // Between open_window and run_window the runner loads what earlier runs compiled (the live vector programs and translated code windows,
  // main.cpp). That can take long: on one player's PC a single library of the cache took 11 s to load (a virus scanner most likely) and the
  // window took no message for about a minute. Windows marks such a window "not responding" after 5 s and ends the program when it is clicked
-@@ -2695,6 +7178,8 @@ void while_window_answers(const std::function<void()> &work) {
+@@ -2695,6 +7180,8 @@ void while_window_answers(const std::function<void()> &work) {
  }
  
  bool open_window(bool fullscreen) {
@@ -12354,7 +12356,7 @@ index 9aebbd7..36885be 100644
      const std::string script = ps2::os::env("PS2_PAD_SCRIPT"), pad_log = ps2::os::env("PS2_PAD_LOG"), no_beep = ps2::os::env("PS2_NO_BEEP");
      g_beep_on = no_beep.empty() || no_beep == "0";
      g_pad_log = !pad_log.empty() && pad_log != "0";
-@@ -2716,7 +7201,7 @@ bool open_window(bool fullscreen) {
+@@ -2716,7 +7203,7 @@ bool open_window(bool fullscreen) {
      if (const std::string word = ps2::os::env("PS2_LOOK"); !word.empty()) {
          for (int i = 0; i < keymap::kLookCount; ++i)
              if (word == keymap::look_word(i) || word == std::to_string(i)) g_look = i, g_look_forced = true;
@@ -12363,7 +12365,7 @@ index 9aebbd7..36885be 100644
      }
      load_keys();
      // Widescreen: the 'widescreen' line of keys.ini (the quick menu writes it) wins over --widescreen, so the player's last choice stays.
-@@ -2729,18 +7214,43 @@ bool open_window(bool fullscreen) {
+@@ -2729,18 +7216,43 @@ bool open_window(bool fullscreen) {
      // The inner resolution: PS2_SCALE when it is set, else the 'scale' line of keys.ini (the quick menu writes it), else 1. It is read
      // when the graphics start (run_window, after this), so setting it here is in time.
      g_scale_locked = !ps2::os::env("PS2_SCALE").empty();
@@ -12416,7 +12418,7 @@ index 9aebbd7..36885be 100644
          }
      }
      // The picture pace (ps2/pace.hpp): the 'pace' line of keys.ini, unless PS2_PACE is set. The runtime reads it at boot, after this.
-@@ -2748,9 +7258,9 @@ bool open_window(bool fullscreen) {
+@@ -2748,9 +7260,9 @@ bool open_window(bool fullscreen) {
          ps2::os::set_env("PS2_PACE", g_keys.pace);
          ps2::os::set_env("PS2_PACE_FROM", g_keys_path);
      }
@@ -12429,7 +12431,7 @@ index 9aebbd7..36885be 100644
      // the 2D art filter the same way: PS2_SHARP_2D, else the 'sharp_2d' line of keys.ini, else sharp (gpu.cpp reads it at its start)
      g_sharp_locked = !ps2::os::env("PS2_SHARP_2D").empty();
      if (!g_sharp_locked && g_keys.sharp_2d >= 0) ps2::os::set_env("PS2_SHARP_2D", std::to_string(g_keys.sharp_2d));
-@@ -2764,11 +7274,14 @@ bool open_window(bool fullscreen) {
+@@ -2764,11 +7276,14 @@ bool open_window(bool fullscreen) {
      if (hidden) flags |= SDL_WINDOW_HIDDEN;
      g_game_title = ps2::os::env("PS2_WINDOW_TITLE");
      const std::string initial_title = g_game_title.empty() ? g_speed_title : g_game_title + "   |   " + g_speed_title;
@@ -12445,7 +12447,7 @@ index 9aebbd7..36885be 100644
      if (!hidden) {
          SDL_ShowWindow(g_window);
          SDL_RaiseWindow(g_window);
-@@ -2819,10 +7332,7 @@ bool open_window(bool fullscreen) {
+@@ -2819,10 +7334,7 @@ bool open_window(bool fullscreen) {
          std::fprintf(stderr, "[audio] %s\n", config.stretch ? "when the game runs slower than real time its sound is played slower, with the same pitch (PS2_AUDIO_STRETCH=0 switches that off)"
                                                            : "stretching is off: the sound is played as it comes, with silence where the game was too slow");
          SDL_PauseAudioDevice(g_audio, 0);
@@ -12456,7 +12458,7 @@ index 9aebbd7..36885be 100644
      // Also without a device: one can come later (plugged in, chosen in the menu). Until then the pipe drops what it cannot hold.
      if (g_audio || ps2::os::env("PS2_DUMP_AUDIO").empty()) ps2::set_audio_sink(queue_audio);
      ps2host::mic_start();
-@@ -2830,14 +7340,9 @@ bool open_window(bool fullscreen) {
+@@ -2830,14 +7342,9 @@ bool open_window(bool fullscreen) {
          if (SDL_IsGameController(i)) open_pad(i);
      match_port1_controller();
      SDL_ShowCursor(SDL_DISABLE);  // no pointer over the game (the title bar and the window's edge still show it)
@@ -12474,7 +12476,7 @@ index 9aebbd7..36885be 100644
      g_notice_until = SDL_GetTicks() + 30000;
      refresh_title();
      apply_mouse_mode();
-@@ -2944,26 +7449,20 @@ void watchdog() {
+@@ -2944,26 +7451,20 @@ void watchdog() {
  }  // namespace
  #endif
  
@@ -12514,7 +12516,7 @@ index 9aebbd7..36885be 100644
  #ifdef _WIN32
      // The graphics start compiles the shaders: about 4 s with DXC on the test laptop (7 s without an answer from the window), 37 s with FXC
      // on a weak PC (Tekken 5's log). Windows marks a window "not responding" after 5 s, so it runs as the cache loading does
-@@ -2985,7 +7484,7 @@ int run_window(const std::function<int()> &emulate) {
+@@ -2985,7 +7486,7 @@ int run_window(const std::function<int()> &emulate) {
          refresh_title();
      }
      if (!g_gpu_present && !create_renderer()) return 1;
@@ -12523,7 +12525,7 @@ index 9aebbd7..36885be 100644
      if (!threads) {
          ps2::g_options.on_vblank = on_vblank;
          if (ps2::g_options.run_ahead) ps2::g_options.before_latch = poll;
-@@ -3041,6 +7540,23 @@ int run_window(const std::function<int()> &emulate) {
+@@ -3041,6 +7542,23 @@ int run_window(const std::function<int()> &emulate) {
          ps2::wake_render_thread();
      });
      const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> copy = show_pixels, none;
@@ -12547,7 +12549,7 @@ index 9aebbd7..36885be 100644
      while (!done.load()) {
          if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: the window's own event handling
              const auto p0 = WaitLog::Clock::now();
-@@ -3052,16 +7568,20 @@ int run_window(const std::function<int()> &emulate) {
+@@ -3052,16 +7570,20 @@ int run_window(const std::function<int()> &emulate) {
          }
          window_stage("drawing the pictures of the emulation (render_pending)");
          if (!waits().on) {
@@ -21692,7 +21694,7 @@ index 9bf68c6..b10b2e5 100644
      std::lock_guard<std::mutex> hold(quick::g_notice_lock);
      if (!quick::g_notice_fresh) return false;
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index c79a457..67164b4 100644
+index c79a457..3e76798 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -37,6 +37,7 @@
@@ -22227,7 +22229,7 @@ index c79a457..67164b4 100644
              case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
              case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
              case gs::queue::kPath3Idle: gif::vif1_idle(); break;
-@@ -1884,8 +2277,4080 @@ void set_pad_connected(int pad, bool connected) {
+@@ -1884,8 +2277,4128 @@ void set_pad_connected(int pad, bool connected) {
      if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
      g_pad_in[pad].connected = connected;
  }
@@ -23160,7 +23162,7 @@ index c79a457..67164b4 100644
 +    g_cull_tests.fetch_add(1, std::memory_order_relaxed);
 +    // (mode 2, sides off, still runs these tests as generous: a box wholly behind the camera must stay out, and here the corners are
 +    // in the world, not along the camera; the inline tests take the sides away, cull_switch_word)
-+    const std::uint32_t corners = c.r[5].w[0];
++    const std::uint32_t corners = c.r[5].w[0], matrix = c.r[4].w[0];   // (the routine moves both: kept for mode 3)
 +    float saved[8][3];
 +    const bool grow = mode >= 1 && corners >= 0x100000u && corners + 0x80u < 0x2000000u;
 +    if (grow) {
@@ -23177,6 +23179,17 @@ index c79a457..67164b4 100644
 +            for (int i = 0; i < 8; ++i)
 +                for (int k = 0; k < 3; ++k) st32(corners + 16u * i + 4u * k, float_word(saved[i][k]));
 +    }
++    static const bool log_matrix = std::getenv("PS2_CULL_MATRIX") != nullptr;
++    if (log_matrix) {   // (a test: the matrix each kind of call is given, every 120 frames)
++        static std::uint64_t told_m[2] = {};
++        if (frame_count() >= told_m[tree] + 120) {
++            told_m[tree] = frame_count();
++            std::fprintf(stderr, "[cull-m] frame %llu %s from %08X matrix %08X:", static_cast<unsigned long long>(frame_count()),
++                         tree ? "node" : "object", back - 8u, matrix);
++            for (int k = 0; k < 16; ++k) std::fprintf(stderr, " %.4g", word_float(ld32(matrix + 4u * k)));
++            std::fprintf(stderr, "\n");
++        }
++    }
 +    c.r[31].sd[0] = static_cast<std::int32_t>(back);
 +    call(c, routine, 1);
 +    if (guest_unwound(c)) return;
@@ -23184,7 +23197,44 @@ index c79a457..67164b4 100644
 +    if (grow)
 +        for (int i = 0; i < 8; ++i)
 +            for (int k = 0; k < 3; ++k) st32(corners + 16u * i + 4u * k, float_word(saved[i][k]));
-+    const std::int32_t v0 = static_cast<std::int32_t>(c.r[2].w[0]);
++    std::int32_t v0 = static_cast<std::int32_t>(c.r[2].w[0]);
++    // (mode 3, a test: a box the game left out is kept when any corner is in front of the camera and short of the far plane, by the
++    // same matrix: what still differs on the screen from mode 2 is what the called tests cut there)
++    if (mode >= 3 && (tree ? v0 < 0 : v0 != 0) && corners >= 0x100000u && corners + 0x80u < 0x2000000u) {
++        const std::uint32_t m = matrix;
++        const bool scratch = (m & 0xF0000000u) == 0x70000000u;
++        if (scratch || (m >= 0x100000u && m + 0x40u < 0x2000000u)) {
++            float mm[16];
++            for (int k = 0; k < 16; ++k) mm[k] = word_float(ld32(m + 4u * k));
++            bool front = false;
++            for (int i = 0; i < 8 && !front; ++i) {
++                const float x = word_float(ld32(corners + 16u * i)), y = word_float(ld32(corners + 16u * i + 4u)),
++                            z = word_float(ld32(corners + 16u * i + 8u));
++                const float cz = mm[2] * x + mm[6] * y + mm[10] * z + mm[14], cw = mm[3] * x + mm[7] * y + mm[11] * z + mm[15];
++                front = std::isfinite(cz) && std::isfinite(cw) && cw > 0.0f && std::fabs(cz) <= cw;
++                static int shown = 0;
++                static const bool log_corners = std::getenv("PS2_CULL_LOG3") != nullptr;
++                if (log_corners && shown < 40) {
++                    ++shown;
++                    const float cx = mm[0] * x + mm[4] * y + mm[8] * z + mm[12], cy = mm[1] * x + mm[5] * y + mm[9] * z + mm[13];
++                    std::fprintf(stderr, "[cull3] %s corner %d: clip %.2f %.2f %.2f w %.2f\n", tree ? "node" : "object", i, cx, cy, cz, cw);
++                }
++            }
++            if (front) {
++                v0 = tree ? 1 : 0;
++                c.r[2].sd[0] = v0;
++                static std::atomic<std::uint64_t> kept{0};
++                kept.fetch_add(1, std::memory_order_relaxed);
++                static const bool log3 = std::getenv("PS2_CULL_LOG") != nullptr;
++                static std::uint64_t told3 = 0;
++                if (log3 && frame_count() >= told3 + 60) {
++                    told3 = frame_count();
++                    std::fprintf(stderr, "[cull] mode 3: %llu boxes kept that the game left out (%s, called from %08X)\n",
++                                 static_cast<unsigned long long>(kept.load()), tree ? "map node" : "object", back - 8u);
++                }
++            }
++        }
++    }
 +    if (tree ? v0 < 0 : v0 != 0) g_cull_hidden.fetch_add(1, std::memory_order_relaxed);
 +    static const bool log = std::getenv("PS2_CULL_LOG") != nullptr;
 +    static std::uint64_t told = 0;
@@ -23207,7 +23257,7 @@ index c79a457..67164b4 100644
 +    CullSetup() {
 +        register_host_call(207, &object_cull_call);
 +        register_host_call(208, &tree_cull_call);
-+        if (const char *m = std::getenv("PS2_CULL"); m && *m >= '0' && *m <= '2') g_cull_mode = *m - '0';
++        if (const char *m = std::getenv("PS2_CULL"); m && *m >= '0' && *m <= '3') g_cull_mode = *m - '0';
 +    }
 +};
 +CullSetup g_cull_setup;
@@ -23231,7 +23281,7 @@ index c79a457..67164b4 100644
 +namespace { std::vector<float> shadow_copy(); bool feet_copy(float &x, float &y); }
 +std::vector<float> hero_shadow_capsules() { return shadow_copy(); }
 +bool hero_shadow_feet(float &x, float &y) { return feet_copy(x, y); }
-+void set_cull_mode(int mode) { g_cull_mode.store(std::clamp(mode, 0, 2)); }
++void set_cull_mode(int mode) { g_cull_mode.store(std::clamp(mode, 0, 3)); }
 +int cull_mode() { return g_cull_mode.load(); }
 +void cull_counts(std::uint64_t &tests, std::uint64_t &hidden) { tests = g_cull_tests.load(), hidden = g_cull_hidden.load(); }
 +bool pause_pages_available() { return pause_rows::on() && pause_rows::pages_patched(); }
@@ -26308,7 +26358,7 @@ index c79a457..67164b4 100644
  std::uint16_t pad_rumble(int pad) {
      if (g_options.netplay_frame && g_options.netplay_player == 2 && pad == 0) return iop::sio2::rumble(1);
      return iop::sio2::rumble(pad);
-@@ -2013,6 +6478,7 @@ void enter_thread(Thread thread) {
+@@ -2013,6 +6526,7 @@ void enter_thread(Thread thread) {
  #elif defined(__APPLE__)
      pthread_setname_np(info.system);  // macOS names only the calling thread
  #endif

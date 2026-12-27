@@ -3362,9 +3362,10 @@ void menu_paint(bool show_again) {
                 {   // v0.10.41: the game's culling (docs/GRAPHICS.md "How the game culls")
                     std::uint64_t tests = 0, hidden = 0;
                     ps2::cull_counts(tests, hidden);
-                    static const char *const kCullWords[3] = {"<  the game's  >", "<  generous  >", "<  edges kept  >"};
+                    static const char *const kCullWords[4] = {"<  the game's  >", "<  generous  >", "<  edges kept  >", "<  nothing in front  >"};
                     debug_row(kCullRow, "Culling: boxes left out " + std::to_string(hidden) + " of " + std::to_string(tests) +
-                                            " tests (edges kept: never at the screen's sides, only behind the camera)", kCullWords[std::clamp(ps2::cull_mode(), 0, 2)]);
+                                            " tests (edges kept: never at the screen's sides; nothing in front: a test, no box in front of the camera left out)",
+                              kCullWords[std::clamp(ps2::cull_mode(), 0, 3)]);
                 }
                 {
                     std::size_t kept = 0;
@@ -5427,10 +5428,11 @@ void menu_command(quickmenu::Command c, int step) {
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kCullRow) {   // v0.10.41
-            ps2::set_cull_mode((ps2::cull_mode() + (step < 0 ? 2 : 1)) % 3);
-            static const char *const kNotes[3] = {"Culling: the game's own box tests", "Culling: generous (each box tested 30 % larger)",
-                                                  "Culling: edges kept (models left out only behind the camera or past the far plane)"};
-            g_recomp_note = kNotes[std::clamp(ps2::cull_mode(), 0, 2)];
+            ps2::set_cull_mode((ps2::cull_mode() + (step < 0 ? 3 : 1)) % 4);
+            static const char *const kNotes[4] = {"Culling: the game's own box tests", "Culling: generous (each box tested 30 % larger)",
+                                                  "Culling: edges kept (models left out only behind the camera or past the far plane)",
+                                                  "Culling: nothing in front (a test: if a missing piece comes back now, culling took it; if not, it is not culling)"};
+            g_recomp_note = kNotes[std::clamp(ps2::cull_mode(), 0, 3)];
             std::fprintf(stderr, "[cull] %s\n", g_recomp_note.c_str());
             break;
         }

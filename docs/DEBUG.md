@@ -179,6 +179,18 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.46: culling checked to the end
+
+| Note | Done |
+|---|---|
+| "RE the culling system to fix this problem once for all" | Every place in the program that can leave something out was found and measured (docs/GRAPHICS.md, "How the game culls", "Checked to the end"). The tests' frustum follows the field of view and the widescreen box and is a little wider than the picture; the vector programs clip correctly; with every box in front of the camera kept, no picture changes in any scene tried. A fourth choice in Settings > Debug > Culling, "nothing in front", is the test for a missing piece. |
+
+| Setting | What |
+|---|---|
+| Settings > Debug > Culling: nothing in front (`PS2_CULL=3`) | a test: the called tests keep any box with a corner in front of the camera and short of the far plane (by the same matrix); the inline tests stay as in edges kept. If a missing piece comes back with it, culling took it. |
+| `PS2_CULL_MATRIX=1` | the matrix each kind of called test is given, every 120 frames |
+| `PS2_CULL_LOG3=1` | with nothing in front: the clip coordinates of the first 40 corners of boxes the game left out |
+
 ## v0.10.45: the flashing subtitles found, listening and the partner, the low-poly people's heads
 
 | Note | Done |
