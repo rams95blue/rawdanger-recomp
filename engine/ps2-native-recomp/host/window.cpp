@@ -4624,7 +4624,7 @@ void native_option_rows() {
         {
             static const char *const kNames[6][2] = {{"Bloom", "Bright lights glow"}, {"Depth of field", "Soft near and far, in scenes"},
                                                      {"Motion blur", "Smears as the camera turns"}, {"Colour grade", "A film look over the picture"},
-                                                     {"Contact shadows", "Dark contact under feet and legs"}, {"Hero's shadow", "In his own shape"}};
+                                                     {"Contact shadows", "Dark contact under feet and legs"}, {"Characters' shadows", "From their own bodies"}};
             static const Command kCommands[6] = {Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::contact_shadows, Command::hero_shadow};
             for (int k = 0; k < 6; ++k)
                 spin(kNames[k][0], kNames[k][1], [k] {
@@ -4716,12 +4716,13 @@ void set_fog_mode(int mode) {
     rewrite_keys_file([](const std::string &t) { return keymap::with_fog(t, g_keys.fog); }, "fog");
 }
 void set_post_effect_value(int which, int value) {   // v0.10.36
-    static const char *const kWhat[6] = {"Bloom", "Depth of field", "Motion blur", "Colour grade", "Contact shadows", "Hero's shadow"};
-    static const char *const kFile[6] = {"bloom", "depth of field", "motion blur", "colour grade", "contact shadows", "hero's shadow"};
+    static const char *const kWhat[6] = {"Bloom", "Depth of field", "Motion blur", "Colour grade", "Contact shadows", "Characters' shadows"};
+    static const char *const kFile[6] = {"bloom", "depth of field", "motion blur", "colour grade", "contact shadows", "characters' shadows"};
     g_keys.post[which] = value;
     if (!std::getenv("PS2_POST")) ps2::set_post_effect(which, value);
     rewrite_keys_file([which](const std::string &t) { return keymap::with_post_effect(t, which, g_keys.post[which]); }, kFile[which]);
-    const std::string word = which == 1 && value == 1 ? "in scenes (while the black bars are up)" : which == 3 && value == 4 ? "bleach bypass" : keymap::post_effect_value(which, value);
+    const std::string word = which == 1 && value == 1 ? "in scenes (while the black bars are up)" : which == 3 && value == 4 ? "bleach bypass" :
+                             which == 5 && value == 0 ? "the game's (its blob from above)" : keymap::post_effect_value(which, value);
     set_notice(std::string(kWhat[which]) + ": " + word);
 }
 void set_wet_sheen(bool on) {

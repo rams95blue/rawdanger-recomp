@@ -9,6 +9,7 @@
 #include "ps2/fpu.hpp"
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
+#include "ps2/video.hpp"
 #include "ps2/vu.hpp"
 #include "ps2/vu_cut.hpp"
 #include "ps2/vu_live.hpp"
@@ -641,6 +642,22 @@ std::atomic<std::uint64_t> g_sheened{0};
         g_other.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    if (static const char *dump = std::getenv("PS2_SHADOW_DUMP"); dump && !rigid && floats(1)[3] == 1.0f) [[unlikely]] {   // (a test: one batch of the hero, raw)
+        static int done = 0;
+        float m[9];
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) m[3 * i + j] = floats(4 + i)[j];
+        if (done < 3 && ps2::frame_count() > 30 && ps2::hero_palette(m, floats(1))) {
+            char path[512];
+            std::snprintf(path, sizeof path, "%s.%d", dump, done++);
+            if (std::FILE *f = std::fopen(path, "wb")) {
+                std::fwrite(&first, 4, 1, f);
+                std::fwrite(&Q, 4, 1, f);
+                std::fwrite(u.data, 1, Q * 16, f);
+                std::fclose(f);
+            }
+        }
+    }
     // the rim light (v0.10.29): the view's direction in the lights' space is the projection's depth row (the w column of the matrix that
     // takes the vertices to the screen: 52-54 for the skinned program, in the palette's space; 48-50 for the rigid one, in the object's).
     // Checked: a unit vector, and for a rigid piece the lights' angles to it the same as the room's lights (68-70) to the camera's (52-54),
@@ -732,6 +749,264 @@ std::atomic<std::uint64_t> g_sheened{0};
 }
 }  // namespace charlight
 
+// rawdanger-recomp (v0.10.48, docs/GRAPHICS.md "The characters' own shadows"): each character's shadow drawn from its own triangles.
+// The skinned characters' program leaves, as it kicks a batch, its input 192 quadwords before the packet (5 quadwords a vertex: the
+// place as integers, x the scale in the normal's w / 32768 metres; 8 weights / 4096 for the palette slots at data 4, 4 quadwords a
+// matrix, in a space centred on the character's place at data 1) and the world-to-screen matrix at data 52-55 (the scene's
+// world-to-clip at 36-39 times its clip-to-screen at 40-43). Each vertex is skinned again here, laid along the light onto the floor
+// under the character (the place's height, 1.5 cm up) and taken to the screen; the batch is drawn a second time, untextured, dark and
+// see-through, right after the character's, as the same strip. The GS takes register 0x7E as the engine's (gs.cpp): 1 sets the
+// shadow's blending (the floor times 1 - alpha) and depth (written, and only where nearer: one darkening a pixel, however many
+// triangles overlap there), 0 puts back what was set before.
+namespace meshshadow {
+// the mode: PS2_MESH_SHADOW (0 the game's, 1 soft, 2 dark), else Settings > Picture > Characters' shadows (keys.ini hero_shadow)
+const int g_env_mode = [] { const char *v = std::getenv("PS2_MESH_SHADOW"); return v && *v ? std::clamp(std::atoi(v), 0, 2) : -1; }();
+inline int mode() { return g_env_mode >= 0 ? g_env_mode : std::clamp(ps2::post_effect(5), 0, 2); }
+const int g_env_alpha = [] { const char *v = std::getenv("PS2_MESH_SHADOW_ALPHA"); return v && *v ? std::clamp(std::atoi(v), 8, 128) : -1; }();
+float g_light[3] = {0.35f, 1.0f, 0.25f};   // the light's direction, y down (normalised on first use; PS2_MESH_SHADOW_LIGHT="x,z")
+std::atomic<std::uint64_t> g_drawn{0}, g_skipped{0}, g_runs{0};
+std::atomic<std::uint64_t> g_why[8] = {};   // (PS2_MESH_SHADOW_LOG: why a batch was not taken)
+// One character's shadow as it comes in, batch by batch: its triangles laid on the floor (x, z), drawn once the character is done
+// (the next batch is another character's, or another frame's) as a coverage grid: each pixel of the floor darkened once.
+struct Acc {
+    std::uint64_t frame = 0;
+    float place[3] = {}, ground = 0.0f, P[4][4] = {};
+    std::vector<float> tris;   // x0 z0 x1 z1 x2 z2
+    bool on = false;
+};
+Acc g_acc;
+std::vector<std::uint8_t> g_out;   // a packet waiting for the end of the kick it was made in (empty: none)
+std::vector<std::uint8_t> g_cells;
+constexpr float kCell = 0.012f;    // metres a cell of the coverage grid
+void flush() {
+    Acc &a = g_acc;
+    if (!a.on || a.tris.empty()) { a.on = false; a.tris.clear(); return; }
+    a.on = false;
+    float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+    for (std::size_t k = 0; k < a.tris.size(); k += 2)
+        lo[0] = std::min(lo[0], a.tris[k]), hi[0] = std::max(hi[0], a.tris[k]), lo[1] = std::min(lo[1], a.tris[k + 1]), hi[1] = std::max(hi[1], a.tris[k + 1]);
+    // the grid is the world's (cells at whole multiples of kCell), so a second part of the same character in the same frame (its
+    // head after another kick) leaves out the cells its first part darkened
+    const int ix0 = static_cast<int>(std::floor(lo[0] / kCell)), iz0 = static_cast<int>(std::floor(lo[1] / kCell));
+    lo[0] = ix0 * kCell, lo[1] = iz0 * kCell;
+    const int W = static_cast<int>((hi[0] - lo[0]) / kCell) + 2, H = static_cast<int>((hi[1] - lo[1]) / kCell) + 2;
+    if (W <= 2 || H <= 2 || W > 420 || H > 420) { a.tris.clear(); g_skipped.fetch_add(1, std::memory_order_relaxed); return; }
+    g_cells.assign(static_cast<std::size_t>(W) * H, 0);
+    struct Done { std::uint64_t frame; float place[3]; int ix0, iz0, W, H; std::vector<std::uint8_t> cells; };
+    static std::vector<Done> done;
+    if (!done.empty() && done.front().frame != a.frame) done.clear();
+    Done *before = nullptr;
+    for (Done &d : done)
+        if (std::fabs(d.place[0] - a.place[0]) < 0.01f && std::fabs(d.place[2] - a.place[2]) < 0.01f && std::fabs(d.place[1] - a.place[1]) < 0.01f) before = &d;
+    // each triangle filled by the cell centres it covers (edge functions)
+    for (std::size_t k = 0; k + 6 <= a.tris.size(); k += 6) {
+        float x[3], z[3];
+        for (int c = 0; c < 3; ++c) x[c] = (a.tris[k + 2 * c] - lo[0]) / kCell, z[c] = (a.tris[k + 2 * c + 1] - lo[1]) / kCell;
+        const float area = (x[1] - x[0]) * (z[2] - z[0]) - (z[1] - z[0]) * (x[2] - x[0]);
+        if (std::fabs(area) < 1e-4f) continue;
+        const int x0 = std::max(0, static_cast<int>(std::floor(std::min({x[0], x[1], x[2]})))), x1 = std::min(W - 1, static_cast<int>(std::ceil(std::max({x[0], x[1], x[2]}))));
+        const int z0 = std::max(0, static_cast<int>(std::floor(std::min({z[0], z[1], z[2]})))), z1 = std::min(H - 1, static_cast<int>(std::ceil(std::max({z[0], z[1], z[2]}))));
+        const float sg = area > 0.0f ? 1.0f : -1.0f;
+        for (int zz = z0; zz <= z1; ++zz)
+            for (int xx = x0; xx <= x1; ++xx) {
+                const float px = xx + 0.5f, pz = zz + 0.5f;
+                const float e0 = ((x[1] - x[0]) * (pz - z[0]) - (z[1] - z[0]) * (px - x[0])) * sg;
+                const float e1 = ((x[2] - x[1]) * (pz - z[1]) - (z[2] - z[1]) * (px - x[1])) * sg;
+                const float e2 = ((x[0] - x[2]) * (pz - z[2]) - (z[0] - z[2]) * (px - x[2])) * sg;
+                if (e0 >= 0.0f && e1 >= 0.0f && e2 >= 0.0f) g_cells[static_cast<std::size_t>(zz) * W + xx] = 1;
+            }
+    }
+    a.tris.clear();
+    if (before) {   // (what the first part darkened, out; then this part's cells kept with it)
+        for (int zz = 0; zz < H; ++zz)
+            for (int xx = 0; xx < W; ++xx) {
+                const int bx = ix0 + xx - before->ix0, bz = iz0 + zz - before->iz0;
+                if (bx >= 0 && bz >= 0 && bx < before->W && bz < before->H && before->cells[static_cast<std::size_t>(bz) * before->W + bx]) g_cells[static_cast<std::size_t>(zz) * W + xx] = 0;
+            }
+        // the union kept for a third part: grown to cover both
+        const int nx0 = std::min(ix0, before->ix0), nz0 = std::min(iz0, before->iz0);
+        const int nx1 = std::max(ix0 + W, before->ix0 + before->W), nz1 = std::max(iz0 + H, before->iz0 + before->H);
+        if (nx1 - nx0 <= 840 && nz1 - nz0 <= 840) {
+            std::vector<std::uint8_t> u(static_cast<std::size_t>(nx1 - nx0) * (nz1 - nz0), 0);
+            for (int zz = 0; zz < before->H; ++zz)
+                for (int xx = 0; xx < before->W; ++xx)
+                    if (before->cells[static_cast<std::size_t>(zz) * before->W + xx]) u[static_cast<std::size_t>(before->iz0 + zz - nz0) * (nx1 - nx0) + before->ix0 + xx - nx0] = 1;
+            for (int zz = 0; zz < H; ++zz)
+                for (int xx = 0; xx < W; ++xx)
+                    if (g_cells[static_cast<std::size_t>(zz) * W + xx]) u[static_cast<std::size_t>(iz0 + zz - nz0) * (nx1 - nx0) + ix0 + xx - nx0] = 1;
+            before->ix0 = nx0, before->iz0 = nz0, before->W = nx1 - nx0, before->H = nz1 - nz0, before->cells = std::move(u);
+        }
+    } else if (done.size() < 64) {
+        done.push_back(Done{a.frame, {a.place[0], a.place[1], a.place[2]}, ix0, iz0, W, H, g_cells});
+    }
+    // the covered runs of each row, as quads on the floor (4-corner strips, each started again by the ADC flag)
+    struct V { float x, z; bool adc; };
+    std::vector<V> vs;
+    for (int zz = 0; zz < H; ++zz)
+        for (int xx = 0; xx < W;) {
+            if (!g_cells[static_cast<std::size_t>(zz) * W + xx]) { ++xx; continue; }
+            int e = xx;
+            while (e < W && g_cells[static_cast<std::size_t>(zz) * W + e]) ++e;
+            const float X0 = lo[0] + xx * kCell, X1 = lo[0] + e * kCell, Z0 = lo[1] + zz * kCell, Z1 = Z0 + kCell;
+            vs.push_back({X0, Z0, true}), vs.push_back({X1, Z0, true}), vs.push_back({X0, Z1, false}), vs.push_back({X1, Z1, false});
+            xx = e;
+        }
+    if (vs.empty()) return;
+    const std::uint32_t alpha = static_cast<std::uint32_t>(g_env_alpha > 0 ? g_env_alpha : mode() == 2 ? 80 : 52);
+    const std::size_t at = g_out.size();
+    const std::size_t per = 2 * 2048;   // vertices a tag (NLOOP 15 bits; kept well under)
+    std::size_t tags = (vs.size() + per - 1) / per;
+    g_out.resize(at + 16 * (2 + tags + 2 * vs.size() + 2));
+    std::uint8_t *o = g_out.data() + at;
+    const auto put = [&](std::uint64_t lo64, std::uint64_t hi64) { std::memcpy(o, &lo64, 8), std::memcpy(o + 8, &hi64, 8), o += 16; };
+    put(1ull | (1ull << 60), 0xEull), put(1, 0x7E);
+    for (std::size_t v0 = 0; v0 < vs.size(); v0 += per) {
+        const std::size_t cnt = std::min(per, vs.size() - v0);
+        put(static_cast<std::uint64_t>(cnt) | (1ull << 46) | (0x44ull << 47) | (2ull << 60), 0x41ull);   // strips, blended, flat, untextured
+        for (std::size_t k = v0; k < v0 + cnt; ++k) {
+            const float g[3] = {vs[k].x, a.ground, vs[k].z};
+            float c[4];
+            for (int r = 0; r < 4; ++r) c[r] = g[0] * a.P[0][r] + g[1] * a.P[1][r] + g[2] * a.P[2][r] + a.P[3][r];
+            std::uint32_t X = 0, Y = 0, Z = 0;
+            bool adc = vs[k].adc;
+            if (c[3] > 0.05f) {
+                const float fx = c[0] / c[3] * 16.0f, fy = c[1] / c[3] * 16.0f, fz = c[2] / c[3];
+                if (fx > 0.0f && fx < 65535.0f && fy > 0.0f && fy < 65535.0f && fz >= 0.0f && fz < 16777215.0f)
+                    X = static_cast<std::uint32_t>(fx), Y = static_cast<std::uint32_t>(fy), Z = static_cast<std::uint32_t>(fz);
+                else adc = true;
+            } else adc = true;
+            std::uint32_t q[8] = {0, 0, 0, alpha, X, Y, Z << 4, adc ? 0x8000u : 0u};
+            std::memcpy(o, q, 32), o += 32;
+        }
+    }
+    put(1ull | (1ull << 15) | (1ull << 60), 0xEull), put(0, 0x7E);
+    g_out.resize(static_cast<std::size_t>(o - g_out.data()));
+    g_runs.fetch_add(vs.size() / 4, std::memory_order_relaxed);
+}
+void prepare(Unit &u, std::uint32_t first) {
+    const std::uint32_t Q = u.data_qwords;
+    const auto ints = [&](std::uint32_t q) { return reinterpret_cast<const std::int32_t *>(u.data + (q & (Q - 1)) * 16); };
+    const auto floats = [&](std::uint32_t q) { return reinterpret_cast<const float *>(u.data + (q & (Q - 1)) * 16); };
+    std::uint64_t tag;
+    std::memcpy(&tag, u.data + (first & (Q - 1)) * 16, 8);
+    const std::uint32_t n = static_cast<std::uint32_t>(tag) & 0x7FFFu, nreg = static_cast<std::uint32_t>(tag >> 60) & 0xFu;
+    std::uint32_t regs;
+    std::memcpy(&regs, u.data + (first & (Q - 1)) * 16 + 8, 4);
+    if (!n || n > 38 || nreg != 3 || (regs & 0xFFFu) != 0x412u || !((tag >> 46) & 1u)) {
+        // not a character's batch: the character before it is done (its shadow goes out after this kick, in the same frame)
+        if (g_acc.on && g_acc.frame == ps2::frame_count()) flush();
+        g_why[0].fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const std::uint32_t prim = static_cast<std::uint32_t>(tag >> 47) & 0x7FFu;
+    if ((prim & 7u) < 3u || (prim & 7u) > 5u) { g_why[1].fetch_add(1, std::memory_order_relaxed); return; }   // triangles only
+    const std::uint32_t base = first - 192;
+    if ((static_cast<std::uint32_t>(ints(base)[0]) & 0x7FFFu) != n) { g_why[2].fetch_add(1, std::memory_order_relaxed); return; }
+    const float *place = floats(1);
+    if (place[3] != 1.0f || !std::isfinite(place[0]) || !std::isfinite(place[1]) || !std::isfinite(place[2])) { g_why[3].fetch_add(1, std::memory_order_relaxed); return; }
+    const int count = ints(3)[0];
+    if (count < 1 || count > 8) { g_why[4].fetch_add(1, std::memory_order_relaxed); return; }
+    float P[4][4];
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) P[r][c] = floats(52 + r)[c];
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            if (!std::isfinite(P[r][c])) return;
+    {   // characters far away (the place 30 m or more from the camera) keep no shadow: too small to see, and the cost
+        const float w = place[0] * P[0][3] + place[1] * P[1][3] + place[2] * P[2][3] + P[3][3];
+        if (!(w > 0.05f && w < 30.0f)) { g_why[7].fetch_add(1, std::memory_order_relaxed); return; }
+    }
+    static const bool parsed = [] {
+        if (const char *v = std::getenv("PS2_MESH_SHADOW_LIGHT")) std::sscanf(v, "%f,%f", &g_light[0], &g_light[2]);
+        const float l = std::sqrt(g_light[0] * g_light[0] + g_light[1] * g_light[1] + g_light[2] * g_light[2]);
+        for (float &x : g_light) x /= l;
+        return true;
+    }();
+    (void)parsed;
+    static const float lift = [] { const char *v = std::getenv("PS2_MESH_SHADOW_LIFT"); return v && *v ? std::strtof(v, nullptr) : 0.02f; }();
+    // the batch's corners on the floor: skinned (5 quadwords a vertex, the palette in a space centred on the place), or a character's
+    // rigid piece (the head, the hair: 3 quadwords a vertex in the piece's own space; data 44-47 takes the world to it)
+    float gx[64], gz[64];
+    bool adc[64];
+    const auto lay = [&](std::uint32_t i, const float p[3], bool flag) {   // p: centred on the place
+        const float t = std::max(0.0f, -p[1] / g_light[1]);   // (y down: the place's height is the floor's)
+        gx[i] = p[0] + place[0] + g_light[0] * t, gz[i] = p[2] + place[2] + g_light[2] * t;
+        adc[i] = flag;
+    };
+    bool skinned = true;
+    for (std::uint32_t i = 0; i < n && skinned; ++i) {
+        const std::uint32_t r = base + 2 + 5 * i;
+        const std::int32_t *v0 = ints(r), *v1 = ints(r + 1), *w0 = ints(r + 3), *w1 = ints(r + 4);
+        const float sc = static_cast<float>(v1[3]) / 32768.0f;
+        const float b[3] = {v0[0] * sc, v0[1] * sc, v0[2] * sc};
+        float p[3] = {0, 0, 0}, total = 0.0f;
+        for (int k = 0; k < 8; ++k) {
+            const float wt = (k < 4 ? w0[k] : w1[k - 4]) / 4096.0f;
+            if (wt == 0.0f) continue;
+            const float *c0 = floats(4 + 4 * k), *c1 = floats(5 + 4 * k), *c2 = floats(6 + 4 * k), *c3 = floats(7 + 4 * k);
+            for (int a = 0; a < 3; ++a) p[a] += wt * (c0[a] * b[0] + c1[a] * b[1] + c2[a] * b[2] + c3[a]);
+            total += wt;
+        }
+        if (total < 0.5f || total > 1.5f) { skinned = false; break; }
+        if (std::fabs(p[0]) > 2.5f || std::fabs(p[2]) > 2.5f || p[1] > 0.6f || p[1] < -2.6f) { g_why[6].fetch_add(1, std::memory_order_relaxed); return; }   // (not a body round its place)
+        lay(i, p, (v0[3] & 1) != 0);
+    }
+    if (!skinned) {
+        if (!(ps2::vu1_running_piece() & 1u)) { g_why[5].fetch_add(1, std::memory_order_relaxed); return; }
+        // the world from the piece's space: the inverse of data 44-47 (rows: the axes, then the place)
+        float R[3][3], T[3];
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) R[r][c] = floats(44 + r)[c];
+        for (int c = 0; c < 3; ++c) T[c] = floats(47)[c];
+        const float det = R[0][0] * (R[1][1] * R[2][2] - R[1][2] * R[2][1]) - R[0][1] * (R[1][0] * R[2][2] - R[1][2] * R[2][0]) + R[0][2] * (R[1][0] * R[2][1] - R[1][1] * R[2][0]);
+        if (!std::isfinite(det) || std::fabs(det) < 1e-4f) { g_why[5].fetch_add(1, std::memory_order_relaxed); return; }
+        float I[3][3];
+        I[0][0] = (R[1][1] * R[2][2] - R[1][2] * R[2][1]) / det, I[0][1] = (R[0][2] * R[2][1] - R[0][1] * R[2][2]) / det, I[0][2] = (R[0][1] * R[1][2] - R[0][2] * R[1][1]) / det;
+        I[1][0] = (R[1][2] * R[2][0] - R[1][0] * R[2][2]) / det, I[1][1] = (R[0][0] * R[2][2] - R[0][2] * R[2][0]) / det, I[1][2] = (R[0][2] * R[1][0] - R[0][0] * R[1][2]) / det;
+        I[2][0] = (R[1][0] * R[2][1] - R[1][1] * R[2][0]) / det, I[2][1] = (R[0][1] * R[2][0] - R[0][0] * R[2][1]) / det, I[2][2] = (R[0][0] * R[1][1] - R[0][1] * R[1][0]) / det;
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const std::uint32_t r = base + 2 + 3 * i;
+            const std::int32_t *v0 = ints(r), *v1 = ints(r + 1);
+            const float sc = static_cast<float>(v1[3]) / 32768.0f;
+            const float o[3] = {v0[0] * sc - T[0], v0[1] * sc - T[1], v0[2] * sc - T[2]};
+            float p[3];
+            for (int c = 0; c < 3; ++c) p[c] = o[0] * I[0][c] + o[1] * I[1][c] + o[2] * I[2][c] - place[c];
+            if (!std::isfinite(p[0]) || std::fabs(p[0]) > 2.5f || std::fabs(p[2]) > 2.5f || p[1] > 0.6f || p[1] < -2.6f) { g_why[6].fetch_add(1, std::memory_order_relaxed); return; }
+            lay(i, p, (v0[3] & 1) != 0);
+        }
+    }
+    Acc &a = g_acc;
+    const std::uint64_t f = ps2::frame_count();
+    if (a.on && (a.frame != f || std::fabs(a.place[0] - place[0]) > 0.01f || std::fabs(a.place[2] - place[2]) > 0.01f || std::fabs(a.place[1] - place[1]) > 0.01f)) flush();
+    if (!a.on) {
+        a.on = true, a.frame = f;
+        for (int k = 0; k < 3; ++k) a.place[k] = place[k];
+        a.ground = place[1] - lift;
+    }
+    std::memcpy(a.P, P, sizeof P);
+    if ((prim & 7u) == 4u) {
+        for (std::uint32_t i = 2; i < n; ++i)
+            if (!adc[i]) a.tris.insert(a.tris.end(), {gx[i - 2], gz[i - 2], gx[i - 1], gz[i - 1], gx[i], gz[i]});
+    } else if ((prim & 7u) == 3u) {
+        for (std::uint32_t i = 0; i + 2 < n; i += 3) a.tris.insert(a.tris.end(), {gx[i], gz[i], gx[i + 1], gz[i + 1], gx[i + 2], gz[i + 2]});
+    } else {
+        for (std::uint32_t i = 2; i < n; ++i)
+            if (!adc[i]) a.tris.insert(a.tris.end(), {gx[0], gz[0], gx[i - 1], gz[i - 1], gx[i], gz[i]});
+    }
+    g_drawn.fetch_add(1, std::memory_order_relaxed);
+    if (static const bool log = std::getenv("PS2_MESH_SHADOW_LOG") != nullptr; log) {
+        static std::uint64_t told = 0;
+        if (f >= told + 120) {
+            told = f;
+            std::fprintf(stderr, "[shadow] frame %llu: %llu batches laid down, %llu runs drawn, %llu too large; not taken: tag %llu prim %llu input %llu place %llu palette %llu weights %llu shape %llu\n",
+                         (unsigned long long)f, (unsigned long long)g_drawn.load(), (unsigned long long)g_runs.load(), (unsigned long long)g_skipped.load(),
+                         (unsigned long long)g_why[0].load(), (unsigned long long)g_why[1].load(), (unsigned long long)g_why[2].load(), (unsigned long long)g_why[3].load(),
+                         (unsigned long long)g_why[4].load(), (unsigned long long)g_why[5].load(), (unsigned long long)g_why[6].load());
+        }
+    }
+}
+}  // namespace meshshadow
+
 // A packet that runs past the end of the data memory goes on at its start; the queue wants it in one piece.
 __attribute__((noinline)) void xgkick_wrapped(Unit &u, std::uint32_t first, std::uint32_t count) {
     std::uint8_t buffer[16 * kVu1Qwords + 16];
@@ -799,6 +1074,8 @@ void xgkick(Unit &u, Kick &k, std::uint32_t limit = kVu1Qwords) {
     if (k.sent == 0 && k.end == 0 && !g_reference_dry &&
         (charlight::g_mode.load(std::memory_order_relaxed) | charlight::g_rim.load(std::memory_order_relaxed) | charlight::g_sheen.load(std::memory_order_relaxed))) [[unlikely]]
         charlight::apply(u, k.address & (u.data_qwords - 1));
+    if (k.sent == 0 && k.end == 0 && !g_reference_dry && meshshadow::mode()) [[unlikely]]
+        meshshadow::prepare(u, k.address & (u.data_qwords - 1));
     const OldQwords old(u, k);
     const std::uint32_t qwords = u.data_qwords, first = k.address & (qwords - 1);
     limit = std::min(limit, qwords);
@@ -844,6 +1121,10 @@ void xgkick(Unit &u, Kick &k, std::uint32_t limit = kVu1Qwords) {
     if (!cut && (k.sent < k.end || (!k.eop && k.sent < qwords))) return;
     k.clear();
     if (g_reference_dry) return;
+    if (!meshshadow::g_out.empty()) [[unlikely]] {   // the last character's shadow, after this kick (v0.10.48)
+        gif::transfer(1, meshshadow::g_out.data(), static_cast<std::uint32_t>(meshshadow::g_out.size() / 16));
+        meshshadow::g_out.clear();
+    }
     g_kicks[g_kick_count++ & 7u] = KickNote{first, k.sent, k.pc, !k.eop};
     // More than the whole memory is never a real packet: the GIF met a "tag" that is not one. The packet ends with this kick, as the
     // console's next XGKICK starts a packet of its own (gif::end_runaway_kick).
@@ -2867,4 +3148,6 @@ unsigned long long rim_light_count() { return ps2::vu::charlight::g_rimmed.load(
 void set_wet_sheen(int on) { ps2::vu::charlight::g_sheen.store(on ? 1 : 0, std::memory_order_relaxed); }
 int wet_sheen() { return ps2::vu::charlight::g_sheen.load(std::memory_order_relaxed); }
 unsigned long long wet_sheen_count() { return ps2::vu::charlight::g_sheened.load(std::memory_order_relaxed); }
+int mesh_shadow_mode() { return ps2::vu::meshshadow::mode(); }
 }  // namespace ps2
+

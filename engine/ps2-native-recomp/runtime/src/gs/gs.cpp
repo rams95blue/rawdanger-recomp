@@ -2944,6 +2944,36 @@ void write(std::uint32_t reg, std::uint64_t value) {
     case 0x60: case 0x61: case 0x62:
         if (!queue::active() && !g_path1_drawing) signal(reg, value);
         break;
+    case 0x7E: {   // rawdanger-recomp v0.10.48: the engine's own register (vu_micro.cpp meshshadow): 1 the characters' shadows' state, 0 back
+        static Context saved[2];
+        static std::uint64_t saved_prmodecont = 0, saved_pabe = 0;
+        static bool held = false;
+        if (value == 1 && !held) {
+            held = true;
+            saved[0] = s.ctx[0], saved[1] = s.ctx[1], saved_prmodecont = s.prmodecont, saved_pabe = s.pabe;
+            s.pabe = 0;   // (blended whatever the source alpha: the game leaves pixel alpha blending on, which would draw the shadow black)
+            if (static int told = 0; told < 2 && std::getenv("PS2_MESH_SHADOW_LOG")) {
+                ++told;
+                std::fprintf(stderr, "[shadow] gs: zbuf %016llX test %016llX frame %016llX alpha %016llX\n", (unsigned long long)s.ctx[0].zbuf,
+                             (unsigned long long)s.ctx[0].test, (unsigned long long)s.ctx[0].frame, (unsigned long long)s.ctx[0].alpha);
+            }
+            Context &c = s.ctx[0];
+            c.alpha = 0x46u;                                   // (0 - floor) x alpha + floor: the floor times 1 - alpha
+            // the depth only tested (where the floor is, or nearer), not written; the strips carry only the triangles facing the light
+            // (vu_micro.cpp), so each pixel is darkened about once
+            c.test = (1u << 16) | (2u << 17);
+            c.zbuf |= (1ull << 32);
+            c.fba = 0;
+            if (static const char *v = std::getenv("PS2_MESH_SHADOW_DATE"); v && *v == '1') c.test |= (1u << 14), c.fba = 1;   // (tests: once a pixel by the picture's alpha)
+            if (static const char *v = std::getenv("PS2_MESH_SHADOW_TEST"); v && *v == '1') c.test = (1u << 16) | (1u << 17);   // (tests: always)
+            if (static const char *v = std::getenv("PS2_MESH_SHADOW_TEST"); v && *v == '2') c.test = (1u << 16) | (3u << 17), c.zbuf &= ~(1ull << 32);   // (tests: depth only)
+            s.prmodecont = 1;
+        } else if (value == 0 && held) {
+            held = false;
+            s.ctx[0] = saved[0], s.ctx[1] = saved[1], s.prmodecont = saved_prmodecont, s.pabe = saved_pabe;
+        }
+        break;
+    }
     default:
         break;
     }

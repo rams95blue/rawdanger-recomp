@@ -426,7 +426,7 @@ namespace {
 const char *const kPostKeys[6] = {"bloom", "depthoffield", "motionblur", "colourgrade", "contactshadows", "heroshadow"};
 const char *const kPostLines[6] = {"bloom", "depth_of_field", "motion_blur", "colour_grade", "contact_shadows", "hero_shadow"};
 const char *const kPostWords[6][6] = {{"off", "soft", "strong"}, {"off", "scenes", "always"}, {"off", "light", "strong"},
-                                      {"off", "film", "cold", "warm", "bleach", "noir"}, {"off", "light", "strong"}, {"off", "soft", "dark"}};
+                                      {"off", "film", "cold", "warm", "bleach", "noir"}, {"off", "light", "strong"}, {"games", "soft", "dark"}};
 const int kPostCounts[6] = {3, 3, 3, 6, 3, 3};
 }
 int post_effect_values(int which) { return which >= 0 && which < 6 ? kPostCounts[which] : 1; }
@@ -1165,6 +1165,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
                     if (v == kPostWords[which][k] || v == std::to_string(k)) found = k;
                 if (v == "on") found = 1;
                 if (which == 3 && (v == "bleachbypass")) found = 4;
+                if (which == 5 && (v == "off" || v == "game" || v == "thegames")) found = 0;   // v0.10.48: the characters' shadows (the game's own, theirs soft or dark)
                 if (found >= 0) config.post[which] = found;
                 else bad(std::string(kPostLines[which]) + ": a value it does not know, ignored");
                 continue;

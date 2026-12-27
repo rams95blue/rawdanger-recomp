@@ -139,6 +139,7 @@ int ambient_occlusion();
 // shadows (0 off, 1 light, 2 strong)
 void set_post_effect(int which, int value);
 int post_effect(int which);
+int mesh_shadow_mode();   // rawdanger-recomp v0.10.48: the characters' own shadows (0 the game's, 1 soft, 2 dark; vu_micro.cpp)
 void set_post_motion(float dx, float dy);   // how far the picture moved since the last game step (the camera's turn), game pixels
 // rawdanger-recomp: the wet look: how wet the hero is (0 to 1) and the hero's limbs as capsules in GS window coordinates, 7 floats
 // each (x0, y0, x1, y1, radius, nearest depth, farthest depth); darkened in the AO pass (the GPU only)

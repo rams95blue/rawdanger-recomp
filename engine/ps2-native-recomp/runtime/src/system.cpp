@@ -3121,7 +3121,20 @@ void shadow_eye_tilt();
 // The shadow pass (0x32AF10) takes the light's eye into its render block (scratchpad 0x70000EE0 + 0x1B0, 0x32B3E0) before it builds
 // its casters' bones, and aims and fits its view after them, so the eye moved at the first bone moves the whole shadow consistently.
 // PS2_SHADOW_TILT="dx,dz" moves it that far sideways (in units of the light's height).
-void shadow_light_tilt() {}
+// v0.10.48: while the characters' own shadows are on (Settings > Picture), the game's shadow pass is left out: its enable byte (the
+// shadow block's +0x31, read by 0x32AF10 and 0x32AE70) cleared each frame, so no picture is drawn and no floor drawn again with it
+void shadow_light_tilt() {
+    static std::uint32_t held_block = 0;
+    static std::uint8_t held = 0;
+    const std::uint32_t sb = ld32(0x493E70u - 0x3AACu);
+    if (!mesh_shadow_mode()) {   // (back to the game's: its byte as it was)
+        if (held_block && held_block == sb && ld8(sb + 0x31u) == 0) st8(sb + 0x31u, held);
+        held_block = 0;
+        return;
+    }
+    if (sb >= 0x100000u && sb < 0x2000000u && ld8(sb + 0x31u) != 0) held = ld8(sb + 0x31u), held_block = sb, st8(sb + 0x31u, 0);
+    if (static const char *v = std::getenv("PS2_SHADOW_OFF_TEST"); v && sb >= 0x100000u && sb < 0x2000000u) st32(sb + std::strtoul(v, nullptr, 16), 0);   // (tests)
+}
 void shadow_eye_tilt() {
     static float dx = 0.0f, dz = 0.0f;
     static bool parsed = false;

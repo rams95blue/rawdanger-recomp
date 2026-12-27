@@ -179,6 +179,23 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.48: every character's shadow from its own body
+
+| Note | Done |
+|---|---|
+| "RE your way through it" (the shadow in the model's own shape) | Settings > Picture > Characters' shadows, soft by default: each character's shadow is its own skinned mesh (and head and hair) laid along a light onto the floor, every pixel darkened once; the game's blob pass is left out while it is on (docs/GRAPHICS.md, "The characters' own shadows"). Also the guests', so no shadow pops in when someone comes near the hero (up to 30 m). |
+
+| Setting | What |
+|---|---|
+| `PS2_MESH_SHADOW=0\|1\|2` | the game's / soft / dark, over the setting |
+| `PS2_MESH_SHADOW_ALPHA=8..128` | the darkness (52 soft, 80 dark) |
+| `PS2_MESH_SHADOW_LIGHT=x,z` | the light's slant (y down is 1; 0.35,0.25 by default) |
+| `PS2_MESH_SHADOW_LIFT=m` | how far over the floor the shadow lies (0.02) |
+| `PS2_MESH_SHADOW_LOG=1` | each 120 frames: batches laid down, runs drawn, and why batches were not taken; the GS state at the first shadow |
+| `PS2_MESH_SHADOW_TEST=1\|2`, `PS2_MESH_SHADOW_DATE=1` | tests of the GS state (always drawn; depth written and tested nearer; the destination alpha test) |
+| `PS2_SHADOW_DUMP=path`, `PS2_SHADOW_DUMP_RIGID=path` | three skinned batches of the hero's / four rigid pieces of a character's, VU1's data memory raw (with the wet sheen or a light mode on for the first) |
+| `PS2_SHADOW_OFF_TEST=hex` | a test: that word of the game's shadow block cleared each frame |
+
 ## v0.10.47: the game's shadows mapped
 
 | Note | Done |

@@ -276,7 +276,7 @@ not.
 | Bloom (bright lights glowing) | Done, v0.10.36 | One gather of 16 points round each pixel (up to 10 game pixels) before the HUD; the game's own glow still runs after it |
 | Depth of field in cutscenes | Done, v0.10.36 | Focus on the nearest of five points round the middle of the picture; only while the cinema bars are drawn (or *always*). The speaker's head bone as the focus is a next step |
 | Contact shadows under the characters | Done, limited, v0.10.36 | A short ray up the screen (the light from above), 3 to 40 cm creases within 14 m; not the characters' real light direction |
-| The hero's shadow in his own shape | Being remade, v0.10.42 (v0.10.39's pass deleted, as asked; the game's shadow shows meanwhile) | His limbs projected along one slanted light onto the plane under his feet, darkened where the depth is the floor's; the game's round sprite stays; one light for every place, not the place's own |
+| The hero's shadow in his own shape | ✅ v0.10.48: every character's, from its own mesh ("The characters' own shadows", below) | His limbs projected along one slanted light onto the plane under his feet, darkened where the depth is the floor's; the game's round sprite stays; one light for every place, not the place's own |
 | Motion blur | Done, the camera's, v0.10.36 | From the camera's turn and tilt (its view direction, each frame); the limbs' own motion (frame generation's) is not used |
 | Colour grading (looks, LUTs) | Done, v0.10.36 | Five looks worked out per pixel before the HUD (the HUD keeps its colours) |
 | Reflections on wet floors (screen space) | Hard | Floors' normals guessed from the depth, the wet floors marked by hand; would show the screen's edge and the HUD's absence |
@@ -297,7 +297,7 @@ sample of the pixel (so the supersampling's detail stays where an effect leaves 
 |---|---|---|
 | Ambient occlusion (`ambient_occlusion`) | off, light, strong, **high** | *high*: the strong amount with 24 samples on three rings turned a different way at each pixel (interleaved gradient noise), so the rings' steps do not band |
 | Contact shadows (`contact_shadows`) | off, light, strong | 8 steps up the screen, as far as half a metre at the pixel's distance (3 to 16 game pixels); a point 3 to 40 cm nearer than the pixel is something standing over it; fades with the distance to it and past 8 to 14 m |
-| Hero's shadow (`hero_shadow`) | off, **soft**, dark | v0.10.42: the effects-pass shadow below is deleted (a recording: replace the game's own shadow instead); until that is finished the game's own shadow shows whatever this says (docs/DEBUG.md v0.10.42 has what was found). Before, v0.10.40: in place of the game's round shadow under him (that one is left out while this is on; the guests keep theirs), the light from nearly straight above as the game's, a crisper edge. The hero's eleven limbs (the wet look's capsules) projected along the light onto the plane under his feet; pixels within a limb's width darkened (to about half the light with soft, a quarter with dark, at the middle of a limb near the floor), only where the depth is the floor's; higher limbs wider and lighter (docs/DEBUG.md, v0.10.39) |
+| Characters' shadows (`hero_shadow`) | the game's, **soft**, dark | v0.10.48: each character's shadow from its own body ("The characters' own shadows"); the game's: its blob. Earlier, v0.10.42: the effects-pass shadow below is deleted (a recording: replace the game's own shadow instead); until that is finished the game's own shadow shows whatever this says (docs/DEBUG.md v0.10.42 has what was found). Before, v0.10.40: in place of the game's round shadow under him (that one is left out while this is on; the guests keep theirs), the light from nearly straight above as the game's, a crisper edge. The hero's eleven limbs (the wet look's capsules) projected along the light onto the plane under his feet; pixels within a limb's width darkened (to about half the light with soft, a quarter with dark, at the middle of a limb near the floor), only where the depth is the floor's; higher limbs wider and lighter (docs/DEBUG.md, v0.10.39) |
 | Bloom (`bloom`) | off, soft, strong | the parts brighter than a threshold (180 soft, 160 strong) of 16 points on a spiral up to 10 game pixels round, added on |
 | Depth of field (`depth_of_field`) | **off** (default since v0.10.37; it was *in scenes*), in scenes, always | sharp at the depth of the nearest of five points round the middle; blur grows with how far before or behind (up to 8 game pixels in scenes, 6 always); a sharp thing in front does not bleed into the blur behind it. *In scenes*: while the cinema bars were drawn in the last half second (the bars are detected even when hidden) |
 | Motion blur (`motion_blur`) | off, light, strong | 8 points along how far the picture moved: the camera's turn and tilt (its view direction, 0x5FD7D0 + 0x1B0, each video frame, smoothed) times the pixels a radian makes at the field of view, over 1/30 s; a jump of more than 0.35 radians is a cut, not a turn; light 60 % and at most 16 pixels, strong at most 32 |
@@ -448,3 +448,31 @@ The way to a shadow in the hero's own shape that is left: the engine draws it, f
 already transformed (screen x, y and depth); with the camera's matrices (the world-to-screen matrix at 0x5FD690 that frame
 generation already uses) each corner can be taken back to the world, laid along a light onto the floor under his feet and drawn
 again dark and see-through, once per pixel. Unlike v0.10.39's capsules that is the mesh itself, in every pose.
+
+## The characters' own shadows (v0.10.48)
+
+Settings > Picture > Characters' shadows (keys.ini `hero_shadow`): **soft** (the default) or **dark**: every character's shadow cast
+from its own body; **the game's**: the game's blob from straight above (above). Built from what the game's own vector programs
+leave in VU1's memory as they kick a character's batch (vu_micro.cpp `meshshadow`, found by dumping a batch of the hero's,
+`PS2_SHADOW_DUMP`, `PS2_SHADOW_DUMP_RIGID`):
+
+| What | Where (VU1 data) | Found |
+|---|---|---|
+| Skinned batches (body, clothes) | input 192 quadwords before the packet, 5 a vertex | the place as integers times the normal's w / 32768 metres (3 on the heroes), 8 weights / 4096 for the palette slots at data 4 (4 quadwords a matrix: three axes and the place); the palette's space is the world's axes **centred on the character's place, data 1** |
+| Rigid batches (head, hair) | 3 quadwords a vertex, only with a character's model file being sent | the piece's own space; data 44-47 takes the world to it (its inverse gives the world back) |
+| The screen | data 52-55 (both programs) | the scene's world-to-clip (36-39, the matrix the culling tests use) times its clip-to-screen (40-43); x / w and y / w in the GS's pixels, z / w its depth (packed XYZF2: in bits 4-27) |
+
+Each vertex is laid along one light (x 0.35, down 1, z 0.25: about 23 degrees from straight down, `PS2_MESH_SHADOW_LIGHT=x,z`) onto
+the floor under the character (the place's height, 2 cm up, `PS2_MESH_SHADOW_LIFT`). A character's batches are gathered until
+the next batch is not a character's, then its triangles are filled into a grid on the floor (1.2 cm cells, the world's grid, so
+a part that comes later in the same frame, the head after another kick, leaves out what the first part darkened) and the
+covered runs of each row go to the GS as quads after that kick: every pixel of the floor darkened once, however many layers of
+clothing overlap there. The GS takes register 0x7E as the engine's (gs.cpp): 1 sets the shadow's blending (the floor times 1 -
+alpha: 52 soft, 80 dark of 128) with the depth tested against the floor but not written and pixel alpha blending off, 0 puts
+back what was set. The game's own shadow pass is left out meanwhile (the shadow block's +0x31 cleared each frame, put back when
+the setting returns to the game's). Characters 30 m or more from the camera keep none.
+
+What was tried first and why not: the strips drawn again as they are (the clothing's layers darkened the same pixel up to ten
+times: black patches); the depth written and tested "nearer" (the same plane's triangles differ by a unit here and there:
+speckles); the destination alpha test (the painter takes a draw's triangles together, so it does not stop a second one in the
+same draw); only the triangles facing the light (the clothes are not closed shells).
