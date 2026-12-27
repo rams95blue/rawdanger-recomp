@@ -6271,7 +6271,7 @@ index 0d6c776..e0cfc90 100644
              ps2::Press press;
              if (ps2::parse_press(argv[++i], press)) ps2::g_options.presses.push_back(press);
 diff --git a/host/window.cpp b/host/window.cpp
-index 9aebbd7..011df80 100644
+index 9aebbd7..1930561 100644
 --- a/host/window.cpp
 +++ b/host/window.cpp
 @@ -2,7 +2,14 @@
@@ -8848,7 +8848,7 @@ index 9aebbd7..011df80 100644
 +                    ps2::cull_counts(tests, hidden);
 +                    static const char *const kCullWords[4] = {"<  the game's  >", "<  generous  >", "<  edges kept  >", "<  nothing in front  >"};
 +                    debug_row(kCullRow, "Culling: boxes left out " + std::to_string(hidden) + " of " + std::to_string(tests) +
-+                                            " tests (edges kept: never at the screen's sides; nothing in front: a test, no box in front of the camera left out)",
++                                            " tests (edges kept: the characters never at the screen's sides; nothing in front: a test, no box in front of the camera left out)",
 +                              kCullWords[std::clamp(ps2::cull_mode(), 0, 3)]);
 +                }
 +                {
@@ -21773,7 +21773,7 @@ index 9bf68c6..b10b2e5 100644
      std::lock_guard<std::mutex> hold(quick::g_notice_lock);
      if (!quick::g_notice_fresh) return false;
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index c79a457..9ef9008 100644
+index c79a457..5fc7edf 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -37,6 +37,7 @@
@@ -22308,7 +22308,7 @@ index c79a457..9ef9008 100644
              case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
              case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
              case gs::queue::kPath3Idle: gif::vif1_idle(); break;
-@@ -1884,8 +2277,4169 @@ void set_pad_connected(int pad, bool connected) {
+@@ -1884,8 +2277,4230 @@ void set_pad_connected(int pad, bool connected) {
      if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
      g_pad_in[pad].connected = connected;
  }
@@ -23275,6 +23275,36 @@ index c79a457..9ef9008 100644
 +// left out.
 +std::atomic<int> g_cull_mode{2};   // (the default: no model left out at the screen's sides; +2 to 4 % of the draws, all off screen)
 +std::atomic<std::uint64_t> g_cull_tests{0}, g_cull_hidden{0};
++// v0.10.50: the generous test (modes 1 to 3) no longer touches the game's memory. Before, the eight corners were spread by 1.3 in
++// place, the game's test ran, and the corners were written back after it; but the game can switch threads inside that call, and while
++// a map loads its loader reuses that memory for the new models: the write-back then put 24 old floats over a model just read
++// (0x43000000 = 128.0 where a pointer was), the bones went wild, VIF1 lost its stream and the picture went black (the warp to
++// M1_01_00, user report f3925). Now the game's test runs on its own corners as they are (its registers as it leaves them), and the
++// spread box is tested here with the same rules: 0x2D8720 (objects): out (1) when all eight corners are outside one side of
++// vclipw (beyond +|w| or -|w| on x, y or z); 0x2D8680 (map nodes): -1 when all are outside one side (x > w ... x < -w, w as it
++// is), 1 when some corner is outside some side, 0 when all are inside.
++namespace {
++int cull_box_here(std::uint32_t matrix, const float (&corner)[8][4], bool tree) {
++    float m[16];
++    for (int k = 0; k < 16; ++k) m[k] = word_float(ld32(matrix + 4u * k));
++    unsigned all = 0x3Fu, any = 0;
++    for (int i = 0; i < 8; ++i) {
++        const float x = corner[i][0], y = corner[i][1], z = corner[i][2], w = corner[i][3];
++        const float c[4] = {m[0] * x + m[4] * y + m[8] * z + m[12] * w, m[1] * x + m[5] * y + m[9] * z + m[13] * w,
++                            m[2] * x + m[6] * y + m[10] * z + m[14] * w, m[3] * x + m[7] * y + m[11] * z + m[15] * w};
++        const float lim = tree ? c[3] : std::fabs(c[3]);
++        unsigned f = 0;
++        for (int k = 0; k < 3; ++k) {
++            if (c[k] > lim) f |= 1u << (2 * k);
++            if (c[k] < -lim) f |= 2u << (2 * k);
++        }
++        all &= f, any |= f;
++    }
++    if (tree) return all ? -1 : (any ? 1 : 0);
++    return all ? 1 : 0;
++}
++}  // namespace
++
 +void cull_call(Cpu &c, std::uint32_t routine, bool tree) {
 +    const std::uint32_t back = c.r[31].w[0];
 +    const int mode = g_cull_mode.load(std::memory_order_relaxed);
@@ -23282,21 +23312,20 @@ index c79a457..9ef9008 100644
 +    // (mode 2, sides off, still runs these tests as generous: a box wholly behind the camera must stay out, and here the corners are
 +    // in the world, not along the camera; the inline tests take the sides away, cull_switch_word)
 +    const std::uint32_t corners = c.r[5].w[0], matrix = c.r[4].w[0];   // (the routine moves both: kept for mode 3)
-+    float saved[8][3];
-+    const bool grow = mode >= 1 && corners >= 0x100000u && corners + 0x80u < 0x2000000u;
-+    if (grow) {
++    const bool matrix_ok = (matrix & 0xF0000000u) == 0x70000000u || (matrix >= 0x100000u && matrix + 0x40u < 0x2000000u);
++    float grown[8][4];
++    bool grow = mode >= 1 && matrix_ok && corners >= 0x100000u && corners + 0x80u < 0x2000000u;
++    if (grow) {   // (read only: the spread box is kept here)
 +        float mid[3] = {0, 0, 0};
 +        for (int i = 0; i < 8; ++i)
-+            for (int k = 0; k < 3; ++k) saved[i][k] = word_float(ld32(corners + 16u * i + 4u * k)), mid[k] += saved[i][k] * 0.125f;
-+        bool ok = true;
-+        for (int i = 0; i < 8; ++i)
-+            for (int k = 0; k < 3; ++k) ok = ok && std::isfinite(saved[i][k]);
-+        if (ok)
++            for (int k = 0; k < 4; ++k) {
++                grown[i][k] = word_float(ld32(corners + 16u * i + 4u * k));
++                grow = grow && std::isfinite(grown[i][k]);
++                if (k < 3) mid[k] += grown[i][k] * 0.125f;
++            }
++        if (grow)
 +            for (int i = 0; i < 8; ++i)
-+                for (int k = 0; k < 3; ++k) st32(corners + 16u * i + 4u * k, float_word(mid[k] + (saved[i][k] - mid[k]) * 1.3f));
-+        else
-+            for (int i = 0; i < 8; ++i)
-+                for (int k = 0; k < 3; ++k) st32(corners + 16u * i + 4u * k, float_word(saved[i][k]));
++                for (int k = 0; k < 3; ++k) grown[i][k] = mid[k] + (grown[i][k] - mid[k]) * 1.3f;
 +    }
 +    static const bool log_matrix = std::getenv("PS2_CULL_MATRIX") != nullptr;
 +    if (log_matrix) {   // (a test: the matrix each kind of call is given, every 120 frames)
@@ -23309,13 +23338,24 @@ index c79a457..9ef9008 100644
 +            std::fprintf(stderr, "\n");
 +        }
 +    }
++    // the spread box is tested before the game's call: what the call reads and leaves is its own (nothing written in between)
++    const int here = grow ? cull_box_here(matrix, grown, tree) : 0;
 +    c.r[31].sd[0] = static_cast<std::int32_t>(back);
 +    call(c, routine, 1);
 +    if (guest_unwound(c)) return;
 +    c.r[31].sd[0] = static_cast<std::int32_t>(back);
-+    if (grow)
++    static const bool check = std::getenv("PS2_CULL_CHECK") != nullptr;
++    if (check && grow) {   // (a test: the rules here on the game's own corners give the game's own answer)
++        float plain[8][4];
 +        for (int i = 0; i < 8; ++i)
-+            for (int k = 0; k < 3; ++k) st32(corners + 16u * i + 4u * k, float_word(saved[i][k]));
++            for (int k = 0; k < 4; ++k) plain[i][k] = word_float(ld32(corners + 16u * i + 4u * k));
++        static std::uint64_t same = 0, differ = 0;
++        const int mine = cull_box_here(matrix, plain, tree), game = static_cast<std::int32_t>(c.r[2].w[0]);
++        (mine == game ? same : differ)++;
++        if ((same + differ) % 20000 == 0 || (mine != game && differ < 10))
++            std::fprintf(stderr, "[cull-check] %llu same, %llu differ (last: %s here %d, game %d)\n", (unsigned long long)same, (unsigned long long)differ, tree ? "node" : "object", mine, game);
++    }
++    if (grow) c.r[2].sd[0] = here;
 +    std::int32_t v0 = static_cast<std::int32_t>(c.r[2].w[0]);
 +    // (mode 3, a test: a box the game left out is kept when any corner is in front of the camera and short of the far plane, by the
 +    // same matrix: what still differs on the screen from mode 2 is what the called tests cut there)
@@ -23366,9 +23406,30 @@ index c79a457..9ef9008 100644
 +// The game's own per-object tests, written inline (8 corners, a flag set to 1 when all are outside one side: 0x311224 and 0x311AE8 for
 +// the characters' and the scene's models, 0x3133B0, 0x318C50, 0x327348), are live switches of the pnach section [Culling]: while the
 +// 16-bit word at 0x7F14 is 1 the flag is set to 0 instead, so nothing is left out; the engine writes it each camera step (mode off).
++// v0.10.50: one word per test (0x7F14, 0x7F16, 0x7F18, 0x7F1A, 0x7F1C for the five in that order), so each can be kept or not, and
++// only the characters' test (0x311224) loses its sides now. With all five open, a crowded place (the City Hall party, M1_01_00, as
++// warped to or played) made more drawing than the game's fixed buffers hold: the overflow ran over the characters' bone records (a
++// pointer walk read 0x10000000 and 0x43000000), the bones exploded, VIF1 lost its stream, the picture went black and the game thread
++// spun on the DMA registers (the slowdown and the broken sound of user report f3925). Found by testing the five one at a time after the
++// warp: any one or two are fine there, the scene's models (0x311AE8), 0x3133B0 and 0x327348 together overflow. The scene's models
++// are tested with the camera's own matrix (it follows the field of view), so the game's sides are right for them; the characters are
++// what animation, cloth and hair push past their boxes. (tests: PS2_CULL_SIDES=MASK, bit n for the n-th test, default 0x01)
++unsigned cull_sides_mask();
 +void cull_switch_word() {
-+    const std::uint16_t want = g_cull_mode.load(std::memory_order_relaxed) >= 2 ? 1u : 0u;
-+    if (ld16(0x7F14u) != want) st16(0x7F14u, want);
++    const bool on = g_cull_mode.load(std::memory_order_relaxed) >= 2;
++    const unsigned mask = cull_sides_mask();
++    for (unsigned i = 0; i < 5; ++i) {
++        const std::uint16_t want = on && (mask >> i & 1u) ? 1u : 0u;
++        if (ld16(0x7F14u + 2u * i) != want) st16(0x7F14u + 2u * i, want);
++    }
++}
++unsigned cull_sides_mask() {
++    static const unsigned m = [] {
++        unsigned r = 0x01u;   // (v0.10.50: the characters' test only, see above)
++        if (const char *e = std::getenv("PS2_CULL_SIDES"); e && *e) r = static_cast<unsigned>(std::strtoul(e, nullptr, 0)) & 0x1Fu;
++        return r;
++    }();
++    return m;
 +}
 +void object_cull_call(Cpu &c) { cull_call(c, 0x2D8720u, false); }
 +void tree_cull_call(Cpu &c) { cull_call(c, 0x2D8680u, true); }
@@ -26478,7 +26539,7 @@ index c79a457..9ef9008 100644
  std::uint16_t pad_rumble(int pad) {
      if (g_options.netplay_frame && g_options.netplay_player == 2 && pad == 0) return iop::sio2::rumble(1);
      return iop::sio2::rumble(pad);
-@@ -2013,6 +6567,7 @@ void enter_thread(Thread thread) {
+@@ -2013,6 +6628,7 @@ void enter_thread(Thread thread) {
  #elif defined(__APPLE__)
      pthread_setname_np(info.system);  // macOS names only the calling thread
  #endif

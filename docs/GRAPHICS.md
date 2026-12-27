@@ -401,6 +401,12 @@ wholly behind the camera, so that test stays. The Debug row also counts the call
 Japanese program (SLPS_256.06) has the same routines at other addresses and no [Culling] section yet. A game built before v0.10.41
 lacks these words: the launcher offers to rebuild it.
 
+**The sides kept for the characters only (v0.10.50).** "Edges kept" took the screen's sides away from all five inline tests; in a
+crowded place (the City Hall party) the drawing that added overflowed the game's fixed buffers onto the characters' bones (black
+screen, exploding vertices: docs/DEBUG.md v0.10.50). Each test has its own switch word now and only the characters' test (0x311224)
+loses its sides; the scene's models keep the game's, tested with the camera's own matrix. The generous 30 % test no longer writes
+the corners into the game's memory: the spread box is tested in the engine with the game's own rules.
+
 **Checked to the end (v0.10.46).** Everything in the program that can leave a model or a piece of the map out was looked for and
 measured:
 

@@ -179,6 +179,30 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.50: the first level's black screen (report f3925)
+
+The report: heavy slowdown in the first level, a black screen, sound cut, exploding vertices. Its log showed the warp (Map select) to
+AREA01\M1_01_00, the City Hall party, and right after the map loaded the characters' bone pointers holding picture-like words
+(0x71717171, 0x10000000, 0x43000000): the bones went wild, VIF1 lost its stream, and the game thread spun on the DMA registers (52 %
+of the profile in slow_ld32 through dmac::read), so the game's steps fell to 0 to 4 a second while the window still ran at 60.
+
+Found headless: the warp to M1_01_00 broke from every place tried, any gate, with every hook off but the warp; other maps were clean;
+culling "the game's" (mode 0) and "generous" (mode 1) were clean, "edges kept" (mode 2, the default) broke. Two things were wrong:
+
+| Cause | Fix |
+|---|---|
+| The generous test spread the eight corners by 1.3 in the game's memory, called the game's test, and wrote them back; the game can switch threads inside that call, and while a map loads its loader reuses that memory for the new models, so the write-back could put old floats over a model just read | the hook only reads now: the spread box is tested in the engine with the game's own rules (vclipw over the corners, the objects' 0x2D8720 and the map nodes' 0x2D8680), the game's test runs on its corners untouched; `PS2_CULL_CHECK=1` compares the engine's rules with the game's answers on the same corners (40 000 tests, none differ) |
+| "Edges kept" took the screen's sides away from all five of the game's inline tests; in a crowded place the scene's models (0x311AE8), 0x3133B0 and 0x327348 together made more drawing than the game's fixed buffers hold, and the overflow ran over the characters' bone records (a cursor at 0x700670 walked into 0x10000000, then 0x43000000) | each test has its own switch word now (0x7F14, 0x7F16, 0x7F18, 0x7F1A, 0x7F1C, the pnach's [Culling]); only the characters' test (0x311224) loses its sides, the ones animation, cloth and hair push past their boxes. The scene's models are tested with the camera's own matrix, which follows the field of view |
+
+| Variable | What it does |
+|---|---|
+| `PS2_CULL_SIDES=MASK` | which of the five inline tests lose their sides in modes 2 and 3 (bit 0 the characters' 0x3111D8, 1 the scene's 0x311A94, 2 0x313364, 3 0x318C04, 4 0x3272FC; default 0x01). Testing them one at a time after the warp: any one or two are fine, bits 1, 2 and 4 together overflow |
+| `PS2_CULL_CHECK=1` | counts the engine's box test against the game's on the same corners (prints every 20 000 and the first differences) |
+
+Checked: the warp into the party map with the report's settings (culling 2, characters' shadows on, every hook on), 25 s there with
+the hero walking: no unmapped access, no bad bone, the stream whole, the party drawn. Not caused by the body language, the faces, the
+characters' shadows or the engine merge: each was ruled out by turning it off.
+
 ## v0.10.49: the PS2 filter on its own
 
 | Note | Done |

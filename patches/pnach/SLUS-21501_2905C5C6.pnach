@@ -118,28 +118,30 @@ patch=1,EE,002FD754,word,0FFC00D0
 // object is left out when one flag stays: all corners outside one side): the masks at 0x003111D8 "addi a2,zero,0x3f", 0x00311A94
 // "addi a3,zero,0x3f", 0x00313364, 0x00318C04, 0x003272FC "addi a0,zero,0x3f". While the 16-bit variable at 0x7F14 (free EE kernel
 // memory, written by the engine: Settings > Debug > Culling "edges kept", the default) is 1 the mask is 0x30: only the near and far planes leave
-// an object out, never the screen's sides (the vector programs cannot draw a model wholly behind the camera: a test that took the
+// an object out, never the screen's sides. v0.10.50: each test has its own word (0x7F14, 0x7F16, 0x7F18, 0x7F1A, 0x7F1C in this order)
+// and the engine opens only the characters' (0x7F14): all five open made more drawing than the game's buffers hold in a crowded place
+// (the City Hall party), and the overflow broke the characters' bones (docs/GRAPHICS.md) (the vector programs cannot draw a model wholly behind the camera: a test that took the
 // near plane away too drew garbage over the screen). pnach.py turns each pair into a toggle (toggles.txt). Not a switch of the Game
 // options: the engine owns the variable.
 patch=1,EE,E0010001,extended,00007F14
 patch=1,EE,003111D8,word,20060030
 patch=1,EE,E0010000,extended,00007F14
 patch=1,EE,003111D8,word,2006003F
-patch=1,EE,E0010001,extended,00007F14
+patch=1,EE,E0010001,extended,00007F16
 patch=1,EE,00311A94,word,20070030
-patch=1,EE,E0010000,extended,00007F14
+patch=1,EE,E0010000,extended,00007F16
 patch=1,EE,00311A94,word,2007003F
-patch=1,EE,E0010001,extended,00007F14
+patch=1,EE,E0010001,extended,00007F18
 patch=1,EE,00313364,word,20040030
-patch=1,EE,E0010000,extended,00007F14
+patch=1,EE,E0010000,extended,00007F18
 patch=1,EE,00313364,word,2004003F
-patch=1,EE,E0010001,extended,00007F14
+patch=1,EE,E0010001,extended,00007F1A
 patch=1,EE,00318C04,word,20040030
-patch=1,EE,E0010000,extended,00007F14
+patch=1,EE,E0010000,extended,00007F1A
 patch=1,EE,00318C04,word,2004003F
-patch=1,EE,E0010001,extended,00007F14
+patch=1,EE,E0010001,extended,00007F1C
 patch=1,EE,003272FC,word,20040030
-patch=1,EE,E0010000,extended,00007F14
+patch=1,EE,E0010000,extended,00007F1C
 patch=1,EE,003272FC,word,2004003F
 
 [Pause menu: PC rows]

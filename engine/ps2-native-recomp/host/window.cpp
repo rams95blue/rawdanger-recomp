@@ -3364,7 +3364,7 @@ void menu_paint(bool show_again) {
                     ps2::cull_counts(tests, hidden);
                     static const char *const kCullWords[4] = {"<  the game's  >", "<  generous  >", "<  edges kept  >", "<  nothing in front  >"};
                     debug_row(kCullRow, "Culling: boxes left out " + std::to_string(hidden) + " of " + std::to_string(tests) +
-                                            " tests (edges kept: never at the screen's sides; nothing in front: a test, no box in front of the camera left out)",
+                                            " tests (edges kept: the characters never at the screen's sides; nothing in front: a test, no box in front of the camera left out)",
                               kCullWords[std::clamp(ps2::cull_mode(), 0, 3)]);
                 }
                 {
