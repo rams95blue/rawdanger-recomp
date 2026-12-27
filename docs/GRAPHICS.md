@@ -437,5 +437,14 @@ partner near, the hero is about 33 texels across (the corridor: 3.9 m by 2.3 m i
 seen from above, a blob round his feet, with hard edges one texel of that picture wide. Tests that did not work yet: the shadow
 block's size set to 512 x 256 (the game draws its picture at 512 x 256 and copies it to page 0x026, but the floor still reads
 0x38C0 at 256 x 128: the shadow moves off its place); the light's eye moved sideways at the first caster's bone
-(`PS2_SHADOW_TILT=dx,dz`: the shadow fades out, the floor pieces drawn again are only those under the casters). A sharper shadow in
-the model's shape needs the floor's reading changed with the size, or the picture drawn at a finer scale by the engine.
+(`PS2_SHADOW_TILT=dx,dz`: the shadow fades out, the floor pieces drawn again are only those under the casters). Why the game cannot simply draw it larger (v0.10.47, later): the shadow block keeps graphics-memory places for its pictures
+(+0xA44, +0xA48, +0xA4C, sized by 0x32B5B0 from +0x40 x +0x44 x 4 bytes) among the textures the game streams in every frame
+(0x3725, 0x3910, ... sit right after the 256 x 128 copy at 0x38C0). At 512 x 256 the copy moved to page 0x026 and the floor read it
+there (the floor follows the size), but the larger pictures run over those textures. The game's own directional shadow (0x317000:
++0x200 a direction, +0x21C on, +0x24C its weight against the mean direction to the casters, used where a light record asks for
+it) set from the engine at every caster's bone (`PS2_SHADOW_TILT`) also lost the shadow instead of slanting it.
+
+The way to a shadow in the hero's own shape that is left: the engine draws it, from the hero's own triangles. The GS sees them
+already transformed (screen x, y and depth); with the camera's matrices (the world-to-screen matrix at 0x5FD690 that frame
+generation already uses) each corner can be taken back to the world, laid along a light onto the floor under his feet and drawn
+again dark and see-through, once per pixel. Unlike v0.10.39's capsules that is the mesh itself, in every pose.

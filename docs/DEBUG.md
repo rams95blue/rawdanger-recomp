@@ -197,7 +197,7 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 | `PS2_CULL_MATRIX=1` | the matrix each kind of called test is given, every 120 frames |
 | `PS2_CULL_LOG3=1` | with nothing in front: the clip coordinates of the first 40 corners of boxes the game left out |
 | `PS2_RT_LOG=1` | each 120th frame, every picture drawn into (frame page, width, format), with the primitive and the texture drawn from: what the game renders off screen (the shadow's 256 x 128 at page 0x1A6) |
-| `PS2_SHADOW_TILT=dx,dz` | a test: the shadow light's eye moved sideways (units of its height 1000) at the first caster's bone (docs/GRAPHICS.md, "How the game draws its shadows") |
+| `PS2_SHADOW_TILT=dx,dz` | a test: the game's directional shadow (render block +0x200 / +0x21C / +0x24C) set to that slant at every caster's bone; it loses the shadow (docs/GRAPHICS.md, "How the game draws its shadows") |
 
 ## v0.10.45: the flashing subtitles found, listening and the partner, the low-poly people's heads
 

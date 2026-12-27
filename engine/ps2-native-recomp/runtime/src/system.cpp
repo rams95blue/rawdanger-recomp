@@ -3130,13 +3130,14 @@ void shadow_eye_tilt() {
         if (const char *v = std::getenv("PS2_SHADOW_TILT")) std::sscanf(v, "%f,%f", &dx, &dz);
     }
     if (dx == 0.0f && dz == 0.0f) return;
-    const std::uint32_t rec = ld32(0x493E70u - 0x468Cu), rb = ld32(0x493E70u - 0x3B44u);
-    if (rec < 0x100000u || rec >= 0x2000000u || (rb & 0xF0000000u) != 0x70000000u) return;
-    const std::uint32_t ex = ld32(rb + 0x1B0u), ez = ld32(rb + 0x1B8u);
-    if (ex != ld32(rec) || ez != ld32(rec + 8u)) return;   // (moved already this frame, or not the light's eye)
-    const float h = -word_float(ld32(rec + 4u)) + word_float(ld32(rb + 0x1B4u)) * 0.0f;
-    if (!(h > 100.0f)) return;
-    st32(rb + 0x1B0u, float_word(word_float(ex) + dx * h)), st32(rb + 0x1B8u, float_word(word_float(ez) + dz * h));
+    const std::uint32_t rb = ld32(0x493E70u - 0x3B44u);
+    if ((rb & 0xF0000000u) != 0x70000000u) return;
+    // the game's own directional shadow (0x317000, used where a place's light record asks for it): +0x200 the direction, +0x21C on,
+    // +0x24C its weight against the mean direction to the casters; the pass clears it at its start (0x316FE0), so it is set again
+    // at every caster's bone
+    const float l = std::sqrt(dx * dx + 1.0f + dz * dz);
+    st32(rb + 0x200u, float_word(dx / l)), st32(rb + 0x204u, float_word(1.0f / l)), st32(rb + 0x208u, float_word(dz / l)), st32(rb + 0x20Cu, 0);
+    st32(rb + 0x21Cu, 1u), st32(rb + 0x24Cu, float_word(1.0f));
 }
 void camera_frame_call(Cpu &c) {
     if (g_camera_frame.matrix && frame_generation()) {   // v0.10.5: frame generation: the matrix the pictures before this step used

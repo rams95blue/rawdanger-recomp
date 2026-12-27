@@ -21722,7 +21722,7 @@ index 9bf68c6..b10b2e5 100644
      std::lock_guard<std::mutex> hold(quick::g_notice_lock);
      if (!quick::g_notice_fresh) return false;
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index c79a457..e2d633c 100644
+index c79a457..acb06ba 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -37,6 +37,7 @@
@@ -22257,7 +22257,7 @@ index c79a457..e2d633c 100644
              case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
              case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
              case gs::queue::kPath3Idle: gif::vif1_idle(); break;
-@@ -1884,8 +2277,4155 @@ void set_pad_connected(int pad, bool connected) {
+@@ -1884,8 +2277,4156 @@ void set_pad_connected(int pad, bool connected) {
      if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
      g_pad_in[pad].connected = connected;
  }
@@ -23114,13 +23114,14 @@ index c79a457..e2d633c 100644
 +        if (const char *v = std::getenv("PS2_SHADOW_TILT")) std::sscanf(v, "%f,%f", &dx, &dz);
 +    }
 +    if (dx == 0.0f && dz == 0.0f) return;
-+    const std::uint32_t rec = ld32(0x493E70u - 0x468Cu), rb = ld32(0x493E70u - 0x3B44u);
-+    if (rec < 0x100000u || rec >= 0x2000000u || (rb & 0xF0000000u) != 0x70000000u) return;
-+    const std::uint32_t ex = ld32(rb + 0x1B0u), ez = ld32(rb + 0x1B8u);
-+    if (ex != ld32(rec) || ez != ld32(rec + 8u)) return;   // (moved already this frame, or not the light's eye)
-+    const float h = -word_float(ld32(rec + 4u)) + word_float(ld32(rb + 0x1B4u)) * 0.0f;
-+    if (!(h > 100.0f)) return;
-+    st32(rb + 0x1B0u, float_word(word_float(ex) + dx * h)), st32(rb + 0x1B8u, float_word(word_float(ez) + dz * h));
++    const std::uint32_t rb = ld32(0x493E70u - 0x3B44u);
++    if ((rb & 0xF0000000u) != 0x70000000u) return;
++    // the game's own directional shadow (0x317000, used where a place's light record asks for it): +0x200 the direction, +0x21C on,
++    // +0x24C its weight against the mean direction to the casters; the pass clears it at its start (0x316FE0), so it is set again
++    // at every caster's bone
++    const float l = std::sqrt(dx * dx + 1.0f + dz * dz);
++    st32(rb + 0x200u, float_word(dx / l)), st32(rb + 0x204u, float_word(1.0f / l)), st32(rb + 0x208u, float_word(dz / l)), st32(rb + 0x20Cu, 0);
++    st32(rb + 0x21Cu, 1u), st32(rb + 0x24Cu, float_word(1.0f));
 +}
 +void camera_frame_call(Cpu &c) {
 +    if (g_camera_frame.matrix && frame_generation()) {   // v0.10.5: frame generation: the matrix the pictures before this step used
@@ -26413,7 +26414,7 @@ index c79a457..e2d633c 100644
  std::uint16_t pad_rumble(int pad) {
      if (g_options.netplay_frame && g_options.netplay_player == 2 && pad == 0) return iop::sio2::rumble(1);
      return iop::sio2::rumble(pad);
-@@ -2013,6 +6553,7 @@ void enter_thread(Thread thread) {
+@@ -2013,6 +6554,7 @@ void enter_thread(Thread thread) {
  #elif defined(__APPLE__)
      pthread_setname_np(info.system);  // macOS names only the calling thread
  #endif
