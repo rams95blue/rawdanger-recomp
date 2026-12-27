@@ -1267,9 +1267,21 @@ bool is_hud(const State &s, int needed, int &x0, int &x1, int &ofx, std::uint64_
     // (0x3718): a subtitle's letters at the left and right of its line and the patches' pieces in a bottom corner were taken for
     // the HUD, narrowed to 3/4 towards the edge (the line's ends drawn twice, apart) and faded with the dynamic HUD (they came and went)
     if (!(attr & 0x100u)) return false;
-    for (const std::uint32_t t : g_text)
-        if (t && tbp == t) return false;
-    if (g_font && tbp == g_font && static_cast<std::uint32_t>((c.tex0 >> 37) & 0x3FFFu) != g_font_clut) return false;   // a text, not the HUD
+    const bool hud_font = g_font && tbp == g_font && static_cast<std::uint32_t>((c.tex0 >> 37) & 0x3FFFu) == g_font_clut;
+    if (!hud_font) {
+        if (g_font && tbp == g_font) return false;   // a text, not the HUD
+        for (const std::uint32_t t : g_text)
+            if (t && tbp == t) return false;
+        // v0.10.57 (a recording: "subtitles getting cut off"): the message windows' font sheet is not always at 0x3718 (here 0x3775,
+        // after a TV report): its letters at a line's ends were taken for the HUD again (narrowed towards the edge in widescreen:
+        // gaps in the line, its ends off the side; faded with the dynamic HUD). Known by its shape instead: a 512x512 4-bit sheet
+        // read in its 384x384 corner (region clamp) is a font, never the HUD
+        const unsigned tw = static_cast<unsigned>((c.tex0 >> 26) & 0xFu), th = static_cast<unsigned>((c.tex0 >> 30) & 0xFu);
+        const unsigned psm = static_cast<unsigned>((c.tex0 >> 20) & 0x3Fu);
+        const unsigned wms = static_cast<unsigned>(c.clamp & 3u), wmt = static_cast<unsigned>((c.clamp >> 2) & 3u);
+        const unsigned maxu = static_cast<unsigned>((c.clamp >> 14) & 0x3FFu), maxv = static_cast<unsigned>((c.clamp >> 34) & 0x3FFu);
+        if (tw == 9 && th == 9 && (psm == 0x14 || psm == 0x24 || psm == 0x2C) && wms == 2 && wmt == 2 && maxu == 383 && maxv == 383) return false;
+    }
     ofx = static_cast<int>(c.xyoffset & 0xFFFFu);
     const int ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
     int y0 = 1 << 30;
@@ -2743,9 +2755,9 @@ bool reshape(State &s, int strength_setting) {
         if ((attr & 0x10u) && std::find(skip.begin(), skip.end(), static_cast<long>(s.ctx[(attr >> 9) & 1u].tex0 & 0x3FFFu)) != skip.end()) draw = false;
     }
     static const bool reshape_on = std::getenv("PS2_SHADOW_RESHAPE") != nullptr;   // (v0.10.42: tests only, heroblob below)
-    if (reshape_on && draw && prim >= 3 && prim <= 5 && rdfilter::g_post[rdfilter::kPostShadow].load(std::memory_order_relaxed) > 0) [[unlikely]] {
+    if (reshape_on && draw && prim >= 3 && prim <= 5) [[unlikely]] {
         const std::uint64_t attr = (s.prmodecont & 1u) ? s.prim : ((s.prim & 7u) | (s.prmode & ~7ull));
-        if ((attr & 0x50u) == 0x50u && heroblob::hide(s, attr) && heroblob::reshape(s, rdfilter::g_post[rdfilter::kPostShadow].load(std::memory_order_relaxed)))
+        if ((attr & 0x50u) == 0x50u && heroblob::hide(s, attr) && heroblob::reshape(s, 1))
             draw = false;   // (TME and ABE: the round shadow left out, its shape drawn once in its place)
     }
 #endif

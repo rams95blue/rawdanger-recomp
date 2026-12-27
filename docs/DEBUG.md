@@ -82,7 +82,13 @@ field off, a working sound test, an info line) would have to be written anew: RO
 ## v0.9.5: Settings > Debug
 
 Every test switch lives on its own tab of the F1 menu (Settings > Debug), kept in every build so a report or a test needs nothing
-else:
+else. Since v0.10.57 the tab is in groups, each under its title: **screen and reports** (picture shown, stats, where am I, F9's two
+switches, the slow watchdog, low resolution, save 6 pictures), **the hero** (noclip, heal, keep, dry, soak, the wet look's two, game
+steps a second), **bodies** (body language's size, the head's fixed turn, soft regions and their bust and log), **places** (warp,
+the developers' map select, debug menu, debug text and debug models, culling), **light and HUD**, **frame generation**, **GPU**,
+**textures**, **texts and voices**, and **from the next start** (the project's environment switches, kept in keys.ini `debug_env`;
+v0.10.57 above lists them). Each line has a short name; its whole description is under the list while it is highlighted. The
+live map's settings are in the game's Options (Settings). The table below is the older list, by switch:
 
 | Line | What it does |
 |---|---|
@@ -179,7 +185,25 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
-## v0.10.57: going over everything left
+## v0.10.57: the Debug tab tidied, the live map's settings, the characters' shadows, cut subtitles
+
+| Note | Done |
+|---|---|
+| "subtitles seems to be cut off" (recording f036928) | its own pictures: the first and last words of each line missing ("o, not yet", "vacuating"), and a replay of its state at 1x showed gaps in the line ("b     rother!"). After the TV report the game had moved the message windows' font sheet from block 0x3718 to 0x3775, inside the HUD's texture range (PS2_HUD_TEX 3700-3800); `PS2_HUD_TEXT=3718` no longer matched, so a line's end letters were taken for the HUD again: narrowed towards the screen's edge in widescreen and faded with the dynamic HUD. The font is now known by its shape (gs.cpp hudfade::is_hud): a 512 x 512 4-bit sheet read in its 384 x 384 corner is a font wherever it lies. Checked with the recording's state: the whole two lines, no gaps |
+| "black bars dont work anymore" (same recording) | keys.ini has `black_bars = 0`, which leaves the cutscenes' bars out (the picture fills the screen): that is what the recording shows. A replay with the bars at 100 draws them; nothing found broken. The cut letters above sat on the bottom bar's place |
+| "tv report with no audio" (f029154, f030277) | the TV report's lines have no voice in the game itself: their message records (window 0x629740, +0x78 a line each, +8 the voice's name) carry a 0 where a voiced line names its file (MES_02_03_00_133_EVE and so on). The disc plays nothing for them; the unvoiced lines' dub (dub\final_text, not ready yet) is what would give them a voice. The sound written to a file in the replay was the rain alone |
+| "the player shadow option should default to the game originals, the slanted is ugly and dupped ... an improved original option would be enough" | Settings > Picture > Characters' shadows is now **the game's** (the default) or **improved**; slanted, soft and dark left the settings (keys.ini `soft`, `dark`, `slanted` read as improved; `PS2_SHADOW_SLANT=1` and `PS2_MESH_SHADOW=1/2` stay for tests). Improved is the game's own shadow, the same shape in the same place, with soft edges: its two passes read the shadow picture through nine taps (gs.wgsl sample, gpu.cpp kSoftShadow on the floor's reads of blocks 0x34C0 and 0x38C0), and the darkening pass's alpha test (it passes where the picture's alpha lifts the vertex's 0x7F, a hard edge however the picture is blurred) becomes a coverage that fades the darkening at the edge |
+| live map defaults: scale 1, top left, every part of the floor off | scale 1 and "the parts found" were the defaults already (the recording's keys.ini had `live_map_zoom = 3`); the corner is now top left by default |
+| "the minimap options could go into the normal options" | the game's Options (Settings) had most of them; the opacity, the name bar and "every part of the floor" joined them, and the live map's rows left Settings > Debug |
+| "add a toggle that remove the bar with the level name" | Settings: Live map name on / off (keys.ini `live_map_name`) |
+| "fix possible corruption with the map name" | the name is written with the game's font from its last upload at blocks 0x370F / 0x390F; the game moves its texts' sheet (above), and other pictures can land there. A sheet is taken only when it reads as the font (the space's cell empty, the capitals' inked and wider than the full stop), and the last good one is kept |
+| "change the opacity of the map" did nothing | two faults: Enter alone only went up, so at 100 % (the default) it stayed there (the same for the scale at 3); and the corner map was painted again only when something else changed. Both wrap round now, and a change of the opacity or the name bar paints it at once |
+| "cant test soft regions" | the test held the regions 8 cm up: from the play camera that is a few pixels (a party test: 11 pixels changed). 20 cm up and 12 forward now, on and off every half second |
+| "re-arrange debug toggles, it's not tidy" | Settings > Debug in groups under a title each (screen and reports, the hero, bodies, places, light and HUD, frame generation, GPU, textures, texts and voices, from the next start), a short name per line (the lines are cut at 40 letters) and the whole description under the list for the highlighted one; the cursor passes over the titles |
+| "add more hidden debug used in the project" | the group **From the next start**: the project's switches read once at the start, kept in keys.ini `debug_env` and set to 1 when the game starts again (one set by hand is left as it is): PS2_HUD_LOG, PS2_LIVEMAP_LOG, PS2_SHADOW_LOG, PS2_SHADOW_FIT_LOG, PS2_SHADOW_PASS_DIAG, PS2_CULL_CHECK, PS2_POST_LOG, PS2_RT_LOG, PS2_FILTER_LOG, PS2_WET_LOG, PS2_TALK_LOG, PS2_HERO_BONES_LOG, PS2_MESH_SHADOW_LOG, PS2_PROMPT_DIAG, PS2_SPU2_COUNT, PS2_TRAP_UNMAPPED. A `*` beside a switch: it differs in this run |
+| slow report f46662: "the game made 0 of its 60 steps" at 57 frames a second | the game was paused or waiting (no step at all at full speed): not counted as slow any more. f27512 (M2_03_00, 51 of 60 at 2x, 36,000 shapes a frame, the GPU 70-78 % busy) is a heavy place at 2x |
+
+## v0.10.57 (docs only, before): going over everything left
 
 | Item | Result |
 |---|---|

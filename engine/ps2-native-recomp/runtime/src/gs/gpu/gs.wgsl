@@ -1052,6 +1052,8 @@ override EDGE_CLAMP: bool = true;
 var<private> sharp_sprite: bool = false;
 var<private> upscaled_source: bool = false;
 var<private> self_tex: bool = false;
+var<private> soft_shadow: bool = false;
+var<private> soft_cov: f32 = 1.0;   // (v0.10.57: the improved shadow's coverage, the alpha test made soft)
 
 fn sharpen(f: f32) -> f32 {
     return clamp((f - 0.5) * f32(SCALE) * 0.5 * f32(SHARP) + 0.5, 0.0, 1.0);
@@ -1107,7 +1109,38 @@ fn sample_inner(s: Setup, uin: f32, vin: f32) -> u32 {
     return o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u);
 }
 
+// rawdanger-recomp v0.10.57: Settings > Picture > Characters' shadows "improved": the game's shadow picture (256 x 128, drawn from a
+// light above the characters and laid on the floor pieces under them, gpu.cpp kSoftShadow) read through a small disc of taps instead
+// of one: its one-texel hard, stair-stepped edge becomes a soft one about five texels wide (a few centimetres, the shape kept). One
+// call site of sample_one in a loop (each copy of the sampler slows the shader's compile); one tap and the same bits otherwise.
 fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
+    let n = select(1u, 9u, soft_shadow);
+    var acc = vec4<f32>(0.0);
+    var weight = 0.0;
+    for (var t = 0u; t < n; t = t + 1u) {
+        var du = 0.0;
+        var dv = 0.0;
+        var w = 1.0;
+        if (t >= 1u && t <= 4u) {
+            du = select(-1.1, 1.1, (t & 1u) == 1u);
+            dv = select(-1.1, 1.1, t >= 3u);
+        } else if (t >= 5u) {
+            du = select(select(-2.2, 2.2, t == 6u), 0.0, t >= 7u);
+            dv = select(0.0, select(-2.2, 2.2, t == 8u), t >= 7u);
+            w = 0.5;
+        }
+        let c = sample_one(s, uin + du, vin + dv, k);
+        if (n == 1u) {
+            return c;
+        }
+        acc = acc + w * vec4<f32>(vec4<u32>(c & 0xFFu, (c >> 8u) & 0xFFu, (c >> 16u) & 0xFFu, c >> 24u));
+        weight = weight + w;
+    }
+    let o = vec4<u32>(clamp(acc / weight + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    return o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u);
+}
+
+fn sample_one(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
     if (self_tex) {
         return convert(s, load_at(pix_fl, k));
     }
@@ -1579,6 +1612,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
     var write_fb = true;
     var write_z = !has(s, F_ZMSK);
     var write_alpha = true;
+    soft_cov = 1.0;
     if (has(s, F_ATE)) {
         let av = u32(a);
         var ok = false;
@@ -1603,6 +1637,12 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
             }
             case 6u {
                 ok = av > s.aref;
+                // v0.10.57: the improved shadow: the game's darkening passes where the picture's alpha lifts the vertex's over the
+                // reference (any texel of the shape: a hard edge, and a blurred picture only moved it out); here the alpha over the
+                // reference is how much of the pixel the shape covers, so the edge fades instead
+                if (soft_shadow) {
+                    soft_cov = clamp(f32(i32(av) - i32(s.aref)) / 64.0, 0.0, 1.0);
+                }
             }
             default {
                 ok = av != s.aref;
@@ -1667,6 +1707,9 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
                 dv = cd;
             }
             var o = (((av - bv) * cc) >> vec3<u32>(7u)) + dv;
+            if (soft_cov < 1.0) {   // (v0.10.57: the improved shadow's soft edge, above)
+                o = cd + vec3<i32>(round(vec3<f32>(o - cd) * soft_cov));
+            }
             if (colclamp) {
                 o = clamp(o, vec3<i32>(0), vec3<i32>(255));
             } else {
@@ -1764,6 +1807,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     let kind = data[p + 1u] & 0xFFu;
     upscaled_source = (data[p + 1u] & 0x100u) != 0u;
     self_tex = (data[p + 1u] & 0x200u) != 0u;
+    soft_shadow = (data[p + 1u] & 0x400u) != 0u;   // (v0.10.57: gpu.cpp kSoftShadow)
     var at: Attr;
     sharp_sprite = false;
     switch kind {

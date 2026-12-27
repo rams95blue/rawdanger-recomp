@@ -432,7 +432,7 @@ const char *entry_hint(Command c) {
     case Command::motion_blur: return "The picture smears as the camera turns";
     case Command::colour_grade: return "A film look laid over the whole picture";
     case Command::contact_shadows: return "Dark contact where feet and legs meet floors and walls";
-    case Command::hero_shadow: return "Slanted: the game's own shadow along the place's light, on stairs and slopes too; soft or dark: cast from each body onto a flat floor; the game's: from straight above";
+    case Command::hero_shadow: return "The game's own shadow under each character; improved: the same shadow with soft edges instead of stair-stepped ones";
     case Command::fog: return "The game's haze far away: as made, half, or none";
     case Command::wet_look: return "The hero darkens when his clothes are soaked";
     case Command::wet_sheen: return "Soaked clothes glisten in the light";
@@ -638,6 +638,7 @@ std::vector<Menu::Line> Menu::lines(const Values &v) const {
             std::string squeezed;
             for (char ch : state)
                 if (!(ch == ' ' && !squeezed.empty() && squeezed.back() == ' ')) squeezed += ch;
+            if (r.heading) { out.push_back({"- " + r.label + " -", v.recomp_note}); continue; }
             out.push_back({r.label + (squeezed.empty() ? "" : "   " + squeezed), r.detail.empty() ? v.recomp_note : r.detail});
         }
         out.push_back({back_text, "Back to the page before"});
@@ -749,7 +750,18 @@ void Menu::move(int delta) {
     defaults_armed_ = false;
     const int n = count();
     selected_ = (selected_ + delta % n + n) % n;
+    // v0.10.57: a group's title on Settings > Debug is passed over, the way the cursor went
+    if (on_debug_tab() && delta != 0)
+        for (int guard = 0; guard < n && selected_ < static_cast<int>(heading_.size()) && heading_[static_cast<std::size_t>(selected_)]; ++guard)
+            selected_ = (selected_ + (delta > 0 ? 1 : -1) + n) % n;
     if (page_ == Page::keys) fit();
+}
+
+void Menu::set_recomp_headings(std::vector<char> headings) {
+    heading_ = std::move(headings);
+    if (!on_debug_tab()) return;
+    for (int guard = 0; guard < static_cast<int>(heading_.size()) && selected_ < static_cast<int>(heading_.size()) && heading_[static_cast<std::size_t>(selected_)]; ++guard)
+        ++selected_;
 }
 
 Command Menu::choose() {
@@ -977,6 +989,7 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
 // The Recomp options page: the game's patches, the live ones switchable here (and in RawDangerPC.exe, same file).
 void Menu::draw_recomp(int window_width, int window_height, const Values &values, Picture &out) {
     const bool ach = page_ == Page::achievements, tabs = page_ == Page::graphics;
+    const bool details = ach || on_debug_tab();   // v0.10.57: the highlighted line's whole text under the list (Settings > Debug too)
     const std::string kTitleText = ach ? "ACHIEVEMENTS - offline" : tabs ? "SETTINGS" : "GAME OPTIONS - switched while you play",
                       kHint = ach ? "Enter / Cross: switch on / off     Esc / Circle: back" : tabs ? "Enter: switch   Tab / Q / E / L1 / R1: tabs   Esc: back" : "Enter / Cross: switch     Esc / Circle: back",
                       kBuilt = ach ? "* unlocked. Kept next to the saves; nothing goes online" : "Also in RawDangerPC.exe (Recomp options)";
@@ -993,7 +1006,7 @@ void Menu::draw_recomp(int window_width, int window_height, const Values &values
     const int n = std::min(all, shown_max);
     const int pad = 8, bar_h = ach ? 18 : 12, bar_pad = 5, chars = 62;
     const int units_w = 2 * pad + 2 * bar_pad + chars * 6;
-    const int units_h = pad + 8 + 12 + (ach ? 8 : 0) + (tabs ? 16 : 0) + (n + 1) * bar_h + 3 + 11 + (ach ? 24 : 0) + 12 + 12 + 12 + 8 + pad;
+    const int units_h = pad + 8 + 12 + (ach ? 8 : 0) + (tabs ? 16 : 0) + (n + 1) * bar_h + 3 + 11 + (details ? 24 : 0) + 12 + 12 + 12 + 8 + pad;
     int s = std::clamp(std::min(window_height * 4 / 5 / units_h, window_width * 23 / 25 / units_w), 1, 6);
     out.width = units_w * s;
     out.height = units_h * s;
@@ -1046,8 +1059,8 @@ void Menu::draw_recomp(int window_width, int window_height, const Values &values
     entry_h_ = bar_h * s;
     rows_y_ = out.y + y;
     arrow_lo_.assign(static_cast<std::size_t>(n + 1), -1), arrow_mid_.assign(static_cast<std::size_t>(n + 1), -1), arrow_top_ = top_;
-    const auto line = [&](int index, const std::string &left, const std::string &right, bool dim, const Values::Icon *icon = nullptr) {
-        const bool lit = index == selected_;
+    const auto line = [&](int index, const std::string &left, const std::string &right, bool dim, const Values::Icon *icon = nullptr, bool heading = false) {
+        const bool lit = index == selected_ && !heading;
         if (const std::size_t lo = right.find("< "), hi = right.rfind(" >"); lo != std::string::npos && hi != std::string::npos && hi > lo) {
             const std::size_t slot = static_cast<std::size_t>(index >= all ? n : index - top_);
             const int rx = out.x + out.width - text_x - shown_text_width(s, right);
@@ -1057,7 +1070,7 @@ void Menu::draw_recomp(int window_width, int window_height, const Values &values
             }
         }
         if (lit) c.bar(pad * s, y, inner_w, bar_h * s, kBar);
-        const std::uint32_t color = lit ? kBarText : dim ? kDim : kText;
+        const std::uint32_t color = heading ? kTitle : lit ? kBarText : dim ? kDim : kText;
         int tx = text_x;
         if (ach && index < all) {
             // the badge, a square as tall as the line (nearest pixel), then the name beside it
@@ -1082,16 +1095,18 @@ void Menu::draw_recomp(int window_width, int window_height, const Values &values
         c.text(text_x, y + 2 * s, s, ach ? "No achievements loaded" : tabs ? "Nothing else here: widescreen is in Display, the post processing in Picture" : "No options file (the game was not built by RawDangerPC.exe)", kDim);
     for (int r = 0; r < n; ++r) {
         const Values::RecompRow &row = values.recomp_rows[top_ + r];
-        line(top_ + r, row.label, row.state, !row.live, row.icon);
+        line(top_ + r, row.heading ? "- " + row.label + " -" : row.label, row.state, !row.live, row.icon, row.heading);
     }
     if (n == 0) y += bar_h * s;
     line(all, "Back", "", false);
     y += 3 * s;
     c.fill(pad * s, y, inner_w, std::max(1, s / 2), kFrame);
     y += 6 * s;
-    if (ach) {
-        // the highlighted achievement: what it asks for (two lines of 62 letters, cut at a space)
+    if (details) {
+        // the highlighted achievement: what it asks for (two lines of 62 letters, cut at a space); on Settings > Debug the switch's
+        // whole description (v0.10.57: the lines themselves are cut at 40 letters)
         std::string d = selected_ < all ? values.recomp_rows[selected_].detail : std::string();
+        if (!ach && d.empty() && selected_ < all) d = values.recomp_rows[selected_].label;
         for (int k = 0; k < 2; ++k) {
             std::string part = d;
             if (part.size() > static_cast<std::size_t>(chars)) {

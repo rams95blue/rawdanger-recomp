@@ -305,6 +305,7 @@ std::string with_new_defaults(const std::string &file_text) {
     return out;
 }
 std::string with_slow_watch(const std::string &file_text, int on) { return with_line(file_text, "slowwatch", std::string("slow_watch = ") + (on ? "on" : "off")); }
+std::string with_debug_env(const std::string &file_text, const std::string &names) { return with_line(file_text, "debugenv", "debug_env = " + names); }
 std::string with_low_res(const std::string &file_text, int on) { return with_line(file_text, "lowres", std::string("low_res = ") + (on ? "on" : "off")); }
 std::string with_record_ask(const std::string &file_text, int on) { return with_line(file_text, "recordnote", std::string("record_note = ") + (on ? "on" : "off")); }
 std::string with_record_pictures(const std::string &file_text, int on) { return with_line(file_text, "recordpictures", std::string("record_pictures = ") + (on ? "on" : "off")); }
@@ -326,6 +327,7 @@ std::string with_live_map(const std::string &file_text, const Config &c) {
     t = with_line(t, "livemapafter", "live_map_after = " + std::to_string(c.live_map_after));
     t = with_line(t, "livemapcutscenes", std::string("live_map_cutscenes = ") + (c.live_map_events ? "on" : "off"));
     t = with_line(t, "livemapcar", std::string("live_map_car = ") + (c.live_map_car ? "on" : "off"));
+    t = with_line(t, "livemapname", std::string("live_map_name = ") + (c.live_map_name ? "on" : "off"));
     return with_line(t, "livemapopacity", "live_map_opacity = " + std::to_string(c.live_map_opacity));
 }
 std::string with_tile_thread(const std::string &file_text, int mode) {
@@ -426,8 +428,8 @@ namespace {
 const char *const kPostKeys[6] = {"bloom", "depthoffield", "motionblur", "colourgrade", "contactshadows", "heroshadow"};
 const char *const kPostLines[6] = {"bloom", "depth_of_field", "motion_blur", "colour_grade", "contact_shadows", "hero_shadow"};
 const char *const kPostWords[6][6] = {{"off", "soft", "strong"}, {"off", "scenes", "always"}, {"off", "light", "strong"},
-                                      {"off", "film", "cold", "warm", "bleach", "noir"}, {"off", "light", "strong"}, {"games", "soft", "dark", "slanted"}};
-const int kPostCounts[6] = {3, 3, 3, 6, 3, 4};   // ([5] v0.10.54: "slanted", the game's own shadow along the place's light)
+                                      {"off", "film", "cold", "warm", "bleach", "noir"}, {"off", "light", "strong"}, {"games", "improved"}};
+const int kPostCounts[6] = {3, 3, 3, 6, 3, 2};   // ([5] v0.10.57: the game's shadow, or improved: its edges soft; soft, dark and slanted are gone)
 }
 int post_effect_values(int which) { return which >= 0 && which < 6 ? kPostCounts[which] : 1; }
 const char *post_effect_value(int which, int value) {
@@ -1032,6 +1034,20 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("slow_watch is on or off, ignored");
             continue;
         }
+        if (name == "debugenv") {   // v0.10.57: switches read at the start (only PS2_ names, upper case, digits and _)
+            std::string names, part;
+            for (const char raw : value + ",") {
+                const char ch = static_cast<char>(std::toupper(static_cast<unsigned char>(raw)));
+                if (ch == ',' || ch == ' ' || ch == ';') {
+                    if (part.size() > 4 && part.rfind("PS2_", 0) == 0) names += (names.empty() ? "" : ",") + part;
+                    part.clear();
+                } else if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') {
+                    part += ch;
+                }
+            }
+            config.debug_env = names;
+            continue;
+        }
         if (name == "lowres") {   // v0.10.42: the debug's low resolution for quick tests
             const std::string v = squash(value);
             if (v == "on" || v == "1") config.low_res = 1;
@@ -1166,6 +1182,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
                 if (v == "on") found = 1;
                 if (which == 3 && (v == "bleachbypass")) found = 4;
                 if (which == 5 && (v == "off" || v == "game" || v == "thegames")) found = 0;   // v0.10.48: the characters' shadows (the game's own, theirs soft or dark)
+                if (which == 5 && (v == "soft" || v == "dark" || v == "slanted")) found = 1;   // (v0.10.57: the shapes left out; the game's, improved)
                 if (found >= 0) config.post[which] = found;
                 else bad(std::string(kPostLines[which]) + ": a value it does not know, ignored");
                 continue;
@@ -1288,11 +1305,11 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             (name == "hudafter" ? config.hud_after : config.live_map_after) = n;
             continue;
         }
-        if (name == "livemapcutscenes" || name == "livemapcar") {   // v0.10.29
+        if (name == "livemapcutscenes" || name == "livemapcar" || name == "livemapname") {   // v0.10.29 (live_map_name v0.10.57)
             const std::string v = squash(value);
             const int n = (v == "on" || v == "1" || v == "yes") ? 1 : (v == "off" || v == "0" || v == "no") ? 0 : -1;
-            if (n < 0) { bad(std::string(name == "livemapcar" ? "live_map_car" : "live_map_cutscenes") + " is on or off, ignored"); continue; }
-            (name == "livemapcar" ? config.live_map_car : config.live_map_events) = n;
+            if (n < 0) { bad(std::string(name == "livemapcar" ? "live_map_car" : name == "livemapname" ? "live_map_name" : "live_map_cutscenes") + " is on or off, ignored"); continue; }
+            (name == "livemapcar" ? config.live_map_car : name == "livemapname" ? config.live_map_name : config.live_map_events) = n;
             continue;
         }
         if (name == "livemapshow") {   // v0.10.28

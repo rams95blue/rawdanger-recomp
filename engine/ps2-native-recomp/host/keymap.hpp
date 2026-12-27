@@ -80,7 +80,7 @@ struct Config {
     // v0.10.36: the picture's effects (keys.ini bloom, depth_of_field, motion_blur, colour_grade, contact_shadows; order of
     // ps2::set_post_effect): bloom off/soft/strong, depth of field off/scenes/always, motion blur off/light/strong, colour grade
     // off/film/cold/warm/bleach/noir, contact shadows off/light/strong
-    int post[6] = {0, 0, 0, 0, 0, 3};   // (v0.10.37: depth of field off by default, was "in scenes"; [5] v0.10.38: the hero's shadow, soft; v0.10.54: slanted)
+    int post[6] = {0, 0, 0, 0, 0, 0};   // (v0.10.37: depth of field off by default, was "in scenes"; [5] the characters' shadows: v0.10.57 the game's by default, or improved)
     int popup_size = 1;        // rawdanger-recomp: pop-ups (achievements, notes, the keys on screen): 0 small, 1 normal, 2 large, 3 huge
     int keys_on_screen = 0;    // rawdanger-recomp: the list of the player's keys stays on the screen while playing (F10)
     int pause_unfocused = 0;   // rawdanger-recomp: the quick menu opens (the game waits) when the window goes to the background (v0.10.3: off by default)
@@ -93,13 +93,15 @@ struct Config {
     int ai_voices = 1;         // rawdanger-recomp v0.10.28: Extra voices on (keys.ini extra_voices, ai_voices before v0.10.29; the launcher reads it at a build)
     int overscan = 0;          // rawdanger-recomp v0.10.29: upstream's overscan crop (keys.ini overscan: off, 3, 5, 7 or 10 per cent)
     int slow_watch = 1;        // v0.10.43: Settings > Debug "Slow watchdog" (keys.ini slow_watch): a report when the game runs slow
+    std::string debug_env;     // v0.10.57: Settings > Debug "from the next start" switches (keys.ini debug_env = PS2_HUD_LOG, ...): set to 1 at the start
     int low_res = 0;           // v0.10.42: Settings > Debug "Low resolution for quick tests" (keys.ini low_res): 1x from the start, the heavy effects off
     int record_ask = 1;        // rawdanger-recomp v0.10.28: F9 asks what is tested before it records (keys.ini record_note)
     int record_pictures = 1;   // rawdanger-recomp v0.10.28: F9 recordings keep the pictures (keys.ini record_pictures; off: a few MB)
     int texture_packs = 1;     // rawdanger-recomp v0.10.28: the texture packs in textures\ (keys.ini texture_packs)
     // rawdanger-recomp v0.10.28: the live map in a corner while playing (keys.ini live_map = off / small / medium / large,
     // live_map_zoom = 1 to 3 (1 the map screen's own scale, 2 three quarters, 3 half), live_map_corner = top right / top left / bottom right / bottom left, live_map_opacity = 40 to 100)
-    int live_map = 2, live_map_zoom = 1, live_map_corner = 0, live_map_opacity = 100;
+    int live_map = 2, live_map_zoom = 1, live_map_corner = 1, live_map_opacity = 100;   // (v0.10.57: top left by default)
+    int live_map_name = 1;   // v0.10.57: keys.ini live_map_name = on / off: the floor's name in its bar along the live map's top
     int live_map_turn = 1;   // keys.ini live_map_turn = player (the drawing turns, where he faces is up) / north
     int tile_thread = 0;     // v0.10.29: keys.ini tile_thread = auto / on / off (0 / 1 / 2): the GPU's tile lists built on a helper thread, from the next start
     int fog = 0;             // v0.10.29: keys.ini fog = game / light / off (the GS's distance fog)
@@ -199,6 +201,7 @@ std::string with_char_light(const std::string &file_text, int soft);   // v0.10.
 std::string with_overscan(const std::string &file_text, int preset);  // the 'overscan' line (off, 3, 5, 7, 10)
 std::string with_record_ask(const std::string &file_text, int on);
 std::string with_low_res(const std::string &file_text, int on);   // v0.10.42
+std::string with_debug_env(const std::string &file_text, const std::string &names);   // v0.10.57
 std::string with_slow_watch(const std::string &file_text, int on);   // v0.10.43
 std::string with_record_pictures(const std::string &file_text, int on);
 std::string with_texture_packs(const std::string &file_text, int on);

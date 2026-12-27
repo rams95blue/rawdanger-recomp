@@ -762,7 +762,7 @@ std::atomic<std::uint64_t> g_sheened{0};
 namespace meshshadow {
 // the mode: PS2_MESH_SHADOW (0 the game's, 1 soft, 2 dark), else Settings > Picture > Characters' shadows (keys.ini hero_shadow)
 const int g_env_mode = [] { const char *v = std::getenv("PS2_MESH_SHADOW"); return v && *v ? std::clamp(std::atoi(v), 0, 2) : -1; }();
-inline int mode() { if (g_env_mode >= 0) return g_env_mode; const int m = ps2::post_effect(5); return m == 3 ? 0 : std::clamp(m, 0, 2); }   // (3: slanted, the game's own shadow)
+inline int mode() { return g_env_mode >= 0 ? g_env_mode : 0; }   // (v0.10.57: soft and dark left the settings, PS2_MESH_SHADOW only; setting 1 is "improved", the game's)
 const int g_env_alpha = [] { const char *v = std::getenv("PS2_MESH_SHADOW_ALPHA"); return v && *v ? std::clamp(std::atoi(v), 8, 128) : -1; }();
 float g_light[3] = {0.35f, 1.0f, 0.25f};   // the light's direction, y down (normalised on first use; PS2_MESH_SHADOW_LIGHT="x,z")
 std::atomic<std::uint64_t> g_drawn{0}, g_skipped{0}, g_runs{0};
@@ -911,7 +911,7 @@ void slant_slope(float &kx, float &kz) {
 }
 int slant_mode() {
     static const int env = [] { const char *v = std::getenv("PS2_SHADOW_SLANT"); return v && *v ? std::atoi(v) : -1; }();
-    return env >= 0 ? env : (ps2::post_effect(5) == 3 ? 1 : 0);
+    return env >= 0 ? env : 0;   // (v0.10.57: slanted left the settings: PS2_SHADOW_SLANT only)
 }
 void prepare(Unit &u, std::uint32_t first) {
     const std::uint32_t Q = u.data_qwords;

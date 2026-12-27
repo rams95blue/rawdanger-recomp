@@ -4018,7 +4018,7 @@ void update_wet_look(std::uint32_t head) {
     const HeroWet &h = hero_wet_setup();
     if (!h.set) return;
     const std::uint32_t pid = ld32(g_head.player);
-    if (post_effect(5) > 0) {   // v0.10.38: the hero's shadow
+    if (static const bool reshape = std::getenv("PS2_SHADOW_RESHAPE") != nullptr; reshape || mesh_shadow_mode() > 0) {   // v0.10.38: the hero's shadow (v0.10.57: tests)
         std::uint32_t sb[48] = {};
         if (model_bones(ld32(g_head.table + 4u * pid), sb) && sb[g_head.index < 48 ? g_head.index : 0] == head) update_hero_shadow(sb);
     }
@@ -5930,10 +5930,12 @@ void soft_step_inner(float dt) {
                 std::lock_guard<std::mutex> hold(g_soft_status_lock);
                 g_soft_status += line;
             }
-            if (test && !shake) {   // (PS2_SOFT_TEST: the region pushed up by 8 cm, and a bust's also forward, to see which vertices move)
+            if (test && !shake) {   // (PS2_SOFT_TEST: the region pushed up, and a bust's also forward, to see which vertices move)
+                // v0.10.57 (a note: "can't test soft regions"): 8 cm was a few pixels from the play camera (a party test: 11 pixels
+                // changed); 20 cm up and 12 forward, on and off every half second, reads from anywhere
                 const float swing = std::sin(static_cast<float>(now) * 0.2f) > 0.0f ? 1.0f : 0.0f;
-                off[0] = 0.0f, off[1] = -0.08f * swing, off[2] = r.kind == 0 ? -0.04f * swing : 0.0f;
-                if (g_soft_test_still) off[1] = -0.08f, off[2] = r.kind == 0 ? -0.04f : 0.0f;
+                off[0] = 0.0f, off[1] = -0.2f * swing, off[2] = r.kind == 0 ? -0.12f * swing : 0.0f;
+                if (g_soft_test_still) off[1] = -0.2f, off[2] = r.kind == 0 ? -0.12f : 0.0f;
             }
             for (const SoftVert &v : r.verts)
                 for (int k = 0; k < 3; ++k) {

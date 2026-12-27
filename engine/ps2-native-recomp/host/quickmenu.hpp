@@ -153,7 +153,8 @@ struct Values {
         std::string label, state;  // "Widescreen 16:9", "on" / "off" / "built in"
         bool live = false;
         const Icon *icon = nullptr;  // achievements page: its badge (in colour when unlocked, grey while locked)
-        std::string detail;          // achievements page: what it asks for, shown for the highlighted line
+        std::string detail;          // achievements page: what it asks for, shown for the highlighted line (v0.10.57: Debug too)
+        bool heading = false;        // v0.10.57: Settings > Debug: a group's title, not a switch (the cursor passes over it)
     };
     std::vector<RecompRow> recomp_rows;
     std::string recomp_note;
@@ -204,6 +205,8 @@ public:
     bool on_graphics_page() const { return page_ == Page::graphics; }
     void show_achievements() { main_selected_ = 5; page_ = Page::achievements; selected_ = 0; top_ = 0; }
     void set_recomp_rows(int count) { recomp_rows_ = count; }
+    // v0.10.57: which rows are a group's title (Settings > Debug); the cursor leaves one it lands on
+    void set_recomp_headings(std::vector<char> headings);
     int recomp_row() const { return selected_; }
     void show_recomp() { main_selected_ = 3; page_ = Page::graphics; tab_ = kGameTab; selected_ = 0; top_ = 0; }  // F3: Settings > Game
     // rawdanger-recomp: Settings is one page with tabs (Display, Picture, Sound, Controls, Game, Debug); Tab / Q / E / Page Up / Page Down
@@ -268,6 +271,7 @@ private:
     bool native_ = false;   // the Settings panel's last size, so the Game tab has the same panel
     void draw_list(int window_width, int window_height, const Values &values, Picture &out);
     int recomp_rows_ = 0;
+    std::vector<char> heading_;   // v0.10.57: set_recomp_headings
     void draw_recomp(int window_width, int window_height, const Values &values, Picture &out);
     int main_selected_ = 0;    // the main page's highlight while the keys page is shown
     int key_rows_ = 0, top_ = 0;  // keys page: number of lines, first line shown

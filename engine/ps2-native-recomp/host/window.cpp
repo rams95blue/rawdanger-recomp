@@ -391,7 +391,34 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kWarpRow = static_cast<std::size_t>(-61),        // v0.10.42: warp to a map (the game's own map loader): the map
                       kWarpGateRow = static_cast<std::size_t>(-62),    //   its gate
                       kWarpGoRow = static_cast<std::size_t>(-63),      //   go
-                      kSlowWatchRow = static_cast<std::size_t>(-64);   // v0.10.43: the slow watchdog
+                      kSlowWatchRow = static_cast<std::size_t>(-64),   // v0.10.43: the slow watchdog
+                      kHeadingRow = static_cast<std::size_t>(-200),    // v0.10.57: a group's title (nothing to switch)
+                      kHiddenRow0 = static_cast<std::size_t>(-210);    // v0.10.57: kHiddenRow0 - n is kHiddenSwitches[n]
+// v0.10.57: Settings > Debug "From the next start": the project's switches read once at the start (environment variables, docs/DEBUG.md),
+// kept in keys.ini debug_env and set to 1 when the game starts again (a variable already set by hand is left as it is)
+struct HiddenSwitch { const char *env, *label, *detail; };
+constexpr HiddenSwitch kHiddenSwitches[] = {
+    {"PS2_HUD_LOG", "Log: HUD pieces", "Each piece of the HUD found in a bottom corner, its texture and place, twice a second"},
+    {"PS2_LIVEMAP_LOG", "Log: live map pages", "The live map: the game's page for the floor, and each page looked at when the hero is off it"},
+    {"PS2_SHADOW_LOG", "Log: characters' shadows", "The game's round shadow under the hero and the hips' point"},
+    {"PS2_SHADOW_FIT_LOG", "Log: the shadow's fit", "The shadow picture's fit round its casters (host call 209)"},
+    {"PS2_SHADOW_PASS_DIAG", "Shadow pass from above", "The shadow pass's batches drawn from far above (to see what casts a shadow)"},
+    {"PS2_CULL_CHECK", "Culling: checked", "The culling rules here checked against the game's own answer for each box, counts in the log"},
+    {"PS2_POST_LOG", "Log: picture effects", "Bloom, depth of field, motion blur, grade and contact shadows: what each pass did"},
+    {"PS2_RT_LOG", "Log: pictures drawn into", "Every picture the game draws into, each 120th frame (its place, size and format)"},
+    {"PS2_FILTER_LOG", "Log: the PS2 filter", "The game's colour filter pass (its tint and haze) each time it is set up"},
+    {"PS2_WET_LOG", "Log: wetness", "The hero's wetness, each thing worn and the wet look's amounts"},
+    {"PS2_TALK_LOG", "Log: who speaks", "Who speaks a line (the lips and the listeners' heads)"},
+    {"PS2_HERO_BONES_LOG", "Log: the hero's bones", "The hero's bones each frame (heavy)"},
+    {"PS2_MESH_SHADOW_LOG", "Log: shadow batches", "The vector batches the shadows are read from"},
+    {"PS2_PROMPT_DIAG", "Log: key prompt font", "How the font page the key names are written with is found"},
+    {"PS2_SPU2_COUNT", "Log: sound chip", "The sound chip's voices playing, a second at a time"},
+    {"PS2_TRAP_UNMAPPED", "Trap bad memory reads", "The first reads of an address that is not memory, with the registers and the calls that led there (crash hunting)"},
+};
+bool debug_env_has(const std::string &env) {
+    const std::string list = "," + g_keys.debug_env + ",";
+    return list.find("," + env + ",") != std::string::npos;
+}
 std::size_t g_warp_pick = 0;   // v0.10.42: the Debug page's warp: the map (an index in ps2::warp_maps()) and the gate
 int g_warp_gate = 0;
 // (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
@@ -1387,8 +1414,38 @@ std::string g_title_tex_for;
 bool game_font(const std::string &text, Tex &out) {
     std::uint32_t psm = 0, w = 0, h = 0, ppsm = 0, pw = 0, ph = 0;
     std::vector<std::uint32_t> sheet, pal;
-    if (!ps2::kept_upload(0x370Fu, 8, psm, w, h, sheet) || psm != 0x14 || w < 384 || h < 384) return false;
-    if (!ps2::kept_upload(0x390Fu, 1, ppsm, pw, ph, pal) || ppsm != 0 || pw < 8 || ph < 2) return false;
+    // v0.10.57 (a note: "fix possible corruption with the map name"): the last uploads at those blocks are not always the font (the
+    // game moves its texts' sheet, a TV report's pictures land there): a sheet is taken only when it reads as the font (the space's
+    // cell empty, the capitals' cells inked and wider than the full stop's), and the last one that did is kept for later
+    static std::vector<std::uint32_t> good_sheet, good_pal;
+    static std::uint32_t good_w = 0, good_pw = 0;
+    const bool got = ps2::kept_upload(0x370Fu, 8, psm, w, h, sheet) && psm == 0x14 && w >= 384 && h >= 384 &&
+                     ps2::kept_upload(0x390Fu, 1, ppsm, pw, ph, pal) && ppsm == 0 && pw >= 8 && ph >= 2;
+    const auto reads_as_font = [&] {
+        const auto ink = [&](int ch) {
+            int left = 24, right = -1;
+            for (int y = 0; y < 24; ++y)
+                for (int x = 0; x < 24; ++x) {
+                    const std::uint32_t i = sheet[static_cast<std::size_t>((ch / 16) * 24 + y) * w + (ch % 16) * 24 + x] & 15u;
+                    if ((pal[static_cast<std::size_t>(i / 8) * pw + i % 8] >> 24) > 40) left = std::min(left, x), right = std::max(right, x);
+                }
+            return right < 0 ? 0 : right - left + 1;
+        };
+        if (ink(' ') != 0 || ink('.') == 0) return false;
+        for (const char ch : {'A', 'E', 'M', 'W', 'a', 'o', '0', '7'})
+            if (ink(ch) < 4 || ink(ch) <= ink('.')) return false;
+        return true;
+    };
+    if (got && reads_as_font()) {
+        good_sheet = sheet, good_pal = pal, good_w = w, good_pw = pw;
+    } else {
+        if (good_sheet.empty()) return false;
+        if (got) {
+            static bool told = false;
+            if (!told) told = true, std::fprintf(stderr, "[live map] the game's font blocks hold something else now: the floor's name from the last font seen\n");
+        }
+        sheet = good_sheet, pal = good_pal, w = good_w, pw = good_pw;
+    }
     std::uint32_t colours[16];
     for (int i = 0; i < 16; ++i) {
         const std::uint32_t c = pal[static_cast<std::size_t>(i / 8) * pw + i % 8];
@@ -1530,7 +1587,8 @@ bool frame() {
     const bool changed = g_showing != visible || file != g_key || std::fabs(x - g_last_x) > 0.25f || std::fabs(y - g_last_y) > 0.25f || rebuilt ||
                          std::fabs(std::remainder(g_angle - g_view.angle, 6.2831853f)) > 0.01f ||
                          std::fabs(std::remainder(face - g_view.face, 6.2831853f)) > 0.03f || std::fabs(g_fade - g_fade_shown) > 0.02f ||
-                         g_view.size != g_keys.live_map || g_view.zoom != g_keys.live_map_zoom || g_view.corner != g_keys.live_map_corner;
+                         g_view.size != g_keys.live_map || g_view.zoom != g_keys.live_map_zoom || g_view.corner != g_keys.live_map_corner ||
+                         g_view.opacity != static_cast<int>(g_keys.live_map_opacity * g_fade) || g_view.title.empty() == (g_keys.live_map_name && !g_title.empty());   // (v0.10.57: the opacity and the name's bar changed while it stood still)
     g_showing = visible;
     if (!changed) return false;
     if (visible && ++g_paint_wait < 2 && file == g_key && !rebuilt && std::fabs(g_fade - g_fade_shown) < 0.2f) return false;   // (every second frame)
@@ -1544,7 +1602,7 @@ bool frame() {
     g_view.size = g_keys.live_map, g_view.zoom = g_keys.live_map_zoom, g_view.corner = g_keys.live_map_corner;
     g_view.opacity = static_cast<int>(g_keys.live_map_opacity * g_fade);
     if (file != g_view_key) g_view_key = file, g_title = page_title(entry);
-    g_view.title = g_title;
+    g_view.title = g_keys.live_map_name ? g_title : std::string();   // (v0.10.57: Settings: the bar with the floor's name left out)
     static std::uint64_t font_tried = 0;
     // (until the game has uploaded its font, the window's own; asked again once a second)
     if (g_title != g_title_tex_for || (g_title_tex.px.empty() && now >= font_tried + 60)) {
@@ -3275,169 +3333,200 @@ void menu_paint(bool show_again) {
                 v.recomp_rows.push_back(row);
             }
             // v0.9.5: the test switches live on their own tab (Settings > Debug), kept in every build for reports and tests
-            const auto debug_row = [&](std::size_t kind, const std::string &label, const std::string &state) {
+            const auto debug_row = [&](std::size_t kind, const std::string &label, const std::string &state, const std::string &detail = std::string()) {
                 g_recomp_row_section.push_back(kind);
                 quickmenu::Values::RecompRow row;
                 row.label = label;
                 row.live = true;
                 row.state = state;
+                row.detail = detail;   // (v0.10.57: shown under the list for the highlighted line)
                 v.recomp_rows.push_back(row);
             };
             if (g_menu.on_debug_tab()) {
+                // v0.10.57 (a note: "re-arrange debug toggles, it's not tidy"): in groups under a title each, a short name per line and
+                // its whole description under the list for the highlighted line; the live map's settings went to Settings (the
+                // game's Options), and the project's switches read at the start (PS2_..._LOG and the like) are here, for the next start
                 v.recomp_rows.clear();
                 g_recomp_row_section.clear();
+                const auto on_off = [](bool on) { return std::string(on ? "<  on  >" : "<  off >"); };
+                const auto group = [&](const std::string &title) {
+                    g_recomp_row_section.push_back(kHeadingRow);
+                    quickmenu::Values::RecompRow row;
+                    row.label = title;
+                    row.heading = true;
+                    v.recomp_rows.push_back(row);
+                };
+                // -- what is on the screen, and reports
+                group("SCREEN AND REPORTS");
                 static const char *const kViews[] = {"<  the game's  >", "<  AO alone  >", "<  depth  >", "<  the hero's capsules  >"};
-                debug_row(kViewRow, "Picture shown", kViews[std::clamp(ps2::debug_view(), 0, 3)]);
-                debug_row(kStatsRow, "Stats on screen (FPS, CPU, GPU, scene)", g_stats_on ? "<  on  >" : "<  off >");
-                {
-                    static const char *const kFrameViews[] = {"<  the picture  >", "<  gaps (magenta, cyan)  >", "<  depth moved  >", "<  bones (a colour each)  >",
-                                                              "<  moving things (a colour each)  >", "<  the HUD kept (green)  >"};
-                    debug_row(kFrameViewRow, "Frame generation: what the made pictures show", kFrameViews[std::clamp(ps2::frame_generation_view(), 0, 5)]);
-                    debug_row(kFrameLogRow, "Frame generation: each step in the log", ps2::frame_generation_log() ? "<  on  >" : "<  off >");
-                    debug_row(kFrameHudRow, "Frame generation: the HUD's boxes", ps2::frame_generation_hud_mask() ? "<  only its own pixels stay  >" : "<  kept whole  >");
-                    debug_row(kFrameFillRow, "Frame generation: the gaps behind what moved aside", ps2::frame_generation_fill_before() ? "<  from the step before  >" : "<  stretched from beside  >");
-                    debug_row(kFrameObjectsRow, "Frame generation: move the things that moved (not characters)", ps2::frame_generation_objects() ? "<  on  >" : "<  off >");
-                    debug_row(kFrameObjectsListRow, "Frame generation: each moved thing in the log", ps2::frame_generation_objects_list() ? "<  on  >" : "<  off >");
-                    debug_row(kSavePicturesRow, "Save the next 6 pictures as shown (with SMAA's and frame generation's maps; for reports)", "now");
-                }
-                if (debug_info().set) debug_row(kInfoRow, "Where am I (scene, camera, place, wetness: for reports)", "show");
+                debug_row(kViewRow, "Picture shown", kViews[std::clamp(ps2::debug_view(), 0, 3)], "Picture shown: the game's, the ambient occlusion alone, the depth, or the wet look's capsules");
+                debug_row(kStatsRow, "Stats on screen", on_off(g_stats_on), "Stats on screen: pictures a second, CPU, GPU and the scene");
+                if (debug_info().set) debug_row(kInfoRow, "Where am I", "show", "Where am I: the scene, camera, place and wetness, on the screen and in the log (for reports)");
+                debug_row(kRecordAskRow, "F9: ask what is tested", on_off(g_keys.record_ask != 0), "F9 recordings: ask what is tested first (notes.txt)");
+                debug_row(kRecordPicturesRow, "F9: keep the pictures", on_off(g_keys.record_pictures != 0), "F9 recordings: keep the pictures (off: a few MB, data and states only)");
+                debug_row(kSlowWatchRow, "Slow watchdog", on_off(g_keys.slow_watch != 0),
+                          "Slow watchdog: four slow seconds write a report (the state, slow.txt with the numbers and the map, a 5 s profile)");
+                debug_row(kLowResRow, "Low resolution (tests)", on_off(g_keys.low_res != 0),
+                          std::string("Low resolution for quick tests: 1x from the next start (now ") + std::to_string(g_scale_now == keymap::kScaleAuto ? 0 : g_scale_now) +
+                              "x), the occlusion, effects and frame generation off at once");
+                debug_row(kSavePicturesRow, "Save the next 6 pictures", "now", "Save the next 6 pictures as shown (with SMAA's and frame generation's maps; for reports)");
+                // -- the hero
+                if (debug_hero().set || ps2::hero_wetness() >= 0.0f || ps2::head_follow_available() || debug_steps().set) group("THE HERO");
                 if (debug_hero().set && noclip_config().set)
-                    debug_row(kNoclipRow, "Noclip: fly through walls (Ctrl+N; left stick along the camera, Space / R1 up, Left Ctrl / X / L1 down, L2 faster, R2 slower, PageUp / PageDown the speed)", g_noclip.load() ? "<  on  >" : "<  off >");
+                    debug_row(kNoclipRow, "Noclip", on_off(g_noclip.load()),
+                              "Noclip: fly through walls (Ctrl+N; left stick along the camera, Space / R1 up, Left Ctrl / X / L1 down, L2 faster, R2 slower, PageUp / PageDown the speed)");
                 if (debug_hero().set) {
-                    debug_row(kHealRow, "Heal, warm and dry the hero", "now");
-                    debug_row(kKeepRow, "Keep the hero healthy and warm", g_keep_hero ? "<  on  >" : "<  off >");
-                    if (debug_text_config().set)   // v0.10.29
-                        debug_row(kDebugTextRow, "Developers' debug text: the camera's direction, the rail walkers' nodes and speed, as the game prints them",
-                                  g_debug_text ? "<  on  >" : "<  off >");
-                    if (debug_models_config().set)   // v0.10.29
-                        debug_row(kDebugModelsRow, "Developers' debug models: the map's collision, water and event triggers drawn over the world",
-                                  g_debug_models ? "<  on  >" : "<  off >");
+                    debug_row(kHealRow, "Heal, warm and dry him", "now", "Heal, warm and dry the hero");
+                    debug_row(kKeepRow, "Keep him healthy and warm", on_off(g_keep_hero), "Keep the hero healthy and warm");
                 }
                 if (ps2::hero_wetness() >= 0.0f || ps2::head_follow_available()) {
-                    debug_row(kDryRow, "Dry the hero's clothes", "now");
-                    debug_row(kSoakRow, "Soak the hero's clothes", "now");
+                    debug_row(kDryRow, "Dry his clothes", "now", "Dry the hero's clothes");
+                    debug_row(kSoakRow, "Soak his clothes", "now", "Soak the hero's clothes");
                 }
                 if (ps2::head_follow_available()) {
                     const float f = ps2::wet_force();
-                    debug_row(kWetForceRow, "Wet look: wetness shown", f < 0.0f ? "<  the game's  >" : "<  " + std::to_string(static_cast<int>(f * 100.0f + 0.5f)) + " %  >");
-                    debug_row(kWetShowRow, "Wet look: show the hero's capsules", ps2::wet_show() ? "<  on  >" : "<  off >");
-                    const float t = ps2::head_test();
-                    debug_row(kAnimGainRow, "Body language: the layers' size", ps2::anim_gain() > 1.5f ? "<  x4 (to see them)  >" : "<  as made  >");
-                    debug_row(kHeadTestRow, "Head follows camera: a fixed turn", t == 0.0f ? "<  off  >" : "<  " + std::to_string(static_cast<int>(std::lround(t * 57.29578f))) + " deg  >");
-                    static const char *const kSoftModes[] = {"<  off  >", "<  on  >", "<  the nearest held up (to see it)  >", "<  everyone's held up  >",
-                                                             "<  the nearest shaken (a test of the springs)  >"};
-                    debug_row(kSoftRow, "Soft regions (a bust's sides, long hair; with Body language)", kSoftModes[std::clamp(ps2::soft_mode(), 0, 4)]);
-                    debug_row(kSoftMarkRow, "Soft regions: give the nearest character's model a bust (again: take it away)", "now");
-                    debug_row(kSoftLogRow, "Soft regions: each model, region and swing in the log", ps2::soft_log() ? "<  on  >" : "<  off >");
-                    debug_row(kRecordAskRow, "F9 recordings: ask what is tested first (notes.txt)", g_keys.record_ask ? "<  on  >" : "<  off >");
-                    debug_row(kRecordPicturesRow, "F9 recordings: keep the pictures (off: a few MB, data and states only)", g_keys.record_pictures ? "<  on  >" : "<  off >");
-                    debug_row(kGameMessageRow, "Messages: show one in the game's own window (" + std::to_string(ps2::game_messages_shown()) + " shown" +
-                                  (ps2::game_messages_waiting() ? ", " + std::to_string(ps2::game_messages_waiting()) + " waiting for the window" : std::string()) + ")", "< show >");
-                    {
-                        unsigned long long shown = 0, skipped = 0;
-                        ps2::present_skip_counts(shown, skipped);
-                        debug_row(kPresentSkipRow, "Skip pictures the game did not change (" + std::to_string(skipped) + " skipped, " + std::to_string(shown) + " shown)",
-                                  ps2::present_skip() ? "<  on  >" : "<  off >");
-                    }
-                    for (int n = 0; n < 4; ++n)
-                        debug_row(kGpuSwitchRow0 - static_cast<std::size_t>(n), kGpuSwitchText[n],
-                                  !ps2::gpu_switch_applies(n) ? "  n/a  " : ps2::gpu_switch(n) ? "<  on  >" : "<  off >");
-                    debug_row(kPreOrderRow, "GPU: palette loads after the uploads (fewer dispatches; off: in the game's order)", ps2::gpu_switch(4) ? "<  on  >" : "<  off >");
+                    debug_row(kWetForceRow, "Wet look: wetness", f < 0.0f ? "<  the game's  >" : "<  " + std::to_string(static_cast<int>(f * 100.0f + 0.5f)) + " %  >",
+                              "Wet look: the wetness shown (the game's, or fixed to test)");
+                    debug_row(kWetShowRow, "Wet look: capsules", on_off(ps2::wet_show()), "Wet look: show the hero's capsules (in blue)");
                 }
+                if (debug_steps().set)
+                    debug_row(kStepsRow, "Game steps a second", g_force_vblanks == 0 ? "<  the build's  >" : "<  " + std::to_string(60 / g_force_vblanks) + "  >",
+                              "Game steps a second (a test: forces the pace, the game's timings stay)");
+                // -- the characters' bodies
+                if (ps2::head_follow_available()) {
+                    group("BODIES");
+                    const float t = ps2::head_test();
+                    debug_row(kAnimGainRow, "Body language: size", ps2::anim_gain() > 1.5f ? "<  x4  >" : "<  as made  >", "Body language: the layers' size (x4 to see them)");
+                    debug_row(kHeadTestRow, "Head follows: fixed turn", t == 0.0f ? "<  off  >" : "<  " + std::to_string(static_cast<int>(std::lround(t * 57.29578f))) + " deg  >",
+                              "Head follows camera: the head held at a fixed turn (a test)");
+                    static const char *const kSoftModes[] = {"<  off  >", "<  on  >", "<  nearest held up  >", "<  everyone held up  >", "<  nearest shaken  >"};
+                    debug_row(kSoftRow, "Soft regions", kSoftModes[std::clamp(ps2::soft_mode(), 0, 4)],
+                              "Soft regions (a bust's sides, long hair; with Body language on): held up flicks the regions 20 cm up every half second, shaken kicks the springs");
+                    debug_row(kSoftMarkRow, "Soft regions: give a bust", "now", "Soft regions: give the nearest character's model a bust (again: take it away)");
+                    debug_row(kSoftLogRow, "Soft regions: log", on_off(ps2::soft_log()), "Soft regions: each model, region and swing in the log");
+                }
+                // -- places
+                group("PLACES");
                 if (ps2::warp_available()) {   // v0.10.42: the warp (system.cpp warp)
                     const std::vector<ps2::WarpMap> maps = ps2::warp_maps();
                     if (!maps.empty()) {
                         g_warp_pick = std::min(g_warp_pick, maps.size() - 1);
                         const ps2::WarpMap &m = maps[g_warp_pick];
-                        debug_row(kWarpRow, "Warp: the map (" + std::to_string(g_warp_pick + 1) + " of " + std::to_string(maps.size()) + ", the game's own table)",
-                                  "< " + m.name + " >");
-                        debug_row(kWarpGateRow, "Warp: the gate (where in the map; 0 the first, -1 the map's own start)", "< " + std::to_string(g_warp_gate) + " >");
+                        debug_row(kWarpRow, "Warp: map " + std::to_string(g_warp_pick + 1) + " of " + std::to_string(maps.size()), "< " + m.name + " >",
+                                  "Warp: the map (" + std::to_string(g_warp_pick + 1) + " of " + std::to_string(maps.size()) + ", the game's own table)");
+                        debug_row(kWarpGateRow, "Warp: gate", "< " + std::to_string(g_warp_gate) + " >", "Warp: the gate (where in the map; 0 the first, -1 the map's own start)");
                         const int st = ps2::warp_state();
-                        debug_row(kWarpGoRow, std::string("Warp: go (from the game itself; the map loads as from the developers' map select)") +
-                                                  (st >= 1 && st <= 4 ? "  ...under way" : st == 9 ? "  (last: not from the game)" : st == 8 ? "  (last: the map select did not come)" : ""),
-                                  "go");
+                        debug_row(kWarpGoRow, std::string("Warp: go") + (st >= 1 && st <= 4 ? " (under way)" : st == 9 ? " (last: not from the game)" : st == 8 ? " (last: no map select)" : ""), "go",
+                                  "Warp: go (from the game itself; the map loads as from the developers' map select)");
                     }
                 }
-                debug_row(kSlowWatchRow, "Slow watchdog: four slow seconds write a report (the state, slow.txt with the numbers and the map, a 5 s profile)",
-                          g_keys.slow_watch ? "<  on  >" : "<  off >");
-                debug_row(kLowResRow, std::string("Low resolution for quick tests: 1x from the next start (now ") + std::to_string(g_scale_now == keymap::kScaleAuto ? 0 : g_scale_now) +
-                                          "x), the occlusion, effects and frame generation off at once", g_keys.low_res ? "<  on  >" : "<  off >");
+                if (debug_scenes().set) {
+                    if (debug_scenes().mapsel) debug_row(kMapSelRow, "Developers' map select", "open", "Developers' map select (on the disc; F7)");
+                    if (debug_scenes().debug) debug_row(kDebugRow, "Developers' debug menu", "open", "Developers' debug menu (on the disc; Shift+F7)");
+                }
+                if (debug_hero().set && debug_text_config().set)   // v0.10.29
+                    debug_row(kDebugTextRow, "Developers' debug text", on_off(g_debug_text), "Developers' debug text: the camera's direction, the rail walkers' nodes and speed, as the game prints them");
+                if (debug_hero().set && debug_models_config().set)   // v0.10.29
+                    debug_row(kDebugModelsRow, "Developers' debug models", on_off(g_debug_models), "Developers' debug models: the map's collision, water and event triggers drawn over the world");
                 {   // v0.10.41: the game's culling (docs/GRAPHICS.md "How the game culls")
                     std::uint64_t tests = 0, hidden = 0;
                     ps2::cull_counts(tests, hidden);
                     static const char *const kCullWords[4] = {"<  the game's  >", "<  generous  >", "<  edges kept  >", "<  nothing in front  >"};
-                    debug_row(kCullRow, "Culling: boxes left out " + std::to_string(hidden) + " of " + std::to_string(tests) +
-                                            " tests (edges kept: the characters never at the screen's sides; nothing in front: a test, no box in front of the camera left out)",
-                              kCullWords[std::clamp(ps2::cull_mode(), 0, 3)]);
+                    debug_row(kCullRow, "Culling", kCullWords[std::clamp(ps2::cull_mode(), 0, 3)],
+                              "Culling: boxes left out " + std::to_string(hidden) + " of " + std::to_string(tests) +
+                                  " tests (edges kept: the characters never at the screen's sides; nothing in front: a test, no box in front of the camera left out)");
                 }
+                // -- light and HUD
+                group("LIGHT AND HUD");
                 {
-                    std::size_t kept = 0;
-                    std::error_code ec;
-                    kept = livemap::g_pages.size();
-                    debug_row(kLiveMapAllRow, "Live map: every part of a floor (off: the parts found, as the game's map screen)", livemap::g_all ? "<  on  >" : "<  off >");
-                    debug_row(kLiveMapRow, "Live map (the floor's map built from the disc like the map screen; " + std::to_string(kept) + " floors so far)",
-                              std::string("< ") + keymap::live_map_size_word(g_keys.live_map) + " >");
-                    debug_row(kLiveMapZoomRow, "Live map: scale (1 is the map screen's own, 2 three quarters, 3 half)", "< " + std::to_string(g_keys.live_map_zoom) + " >");
-                    debug_row(kLiveMapCornerRow, "Live map: corner", std::string("< ") + keymap::live_map_corner_word(g_keys.live_map_corner) + " >");
-                    debug_row(kLiveMapOpacityRow, "Live map: opacity", "< " + std::to_string(g_keys.live_map_opacity) + " % >");
-                    {
-                        unsigned long long lit = 0, other = 0;
-                        ps2::char_light_counts(lit, other);
-                        debug_row(kCharLightRow, "Character light: the skinned characters lit again, gentler into the shade (" + std::to_string(lit) +
-                                                     " batches lit, " + std::to_string(other) + " checked and left)",
-                                  g_keys.char_light ? "<  soft  >" : "<  game  >");
-                        debug_row(kRimLightRow, "Rim light: the characters' edges lit by the room from behind and the side (" + std::to_string(ps2::rim_light_count()) +
-                                                    " batches)",
-                                  std::string("<  ") + (g_keys.rim_light == 2 ? "strong" : g_keys.rim_light == 1 ? "soft" : "off") + "  >");
-                        debug_row(kWetSheenRow, "Wet sheen: the player's clothes glisten as they get wet (with the wet look; " + std::to_string(ps2::wet_sheen_count()) +
-                                                    " of his batches given it)",
-                                  g_keys.wet_sheen ? "<  on  >" : "<  off  >");
-                        debug_row(kTileThreadRow, std::string("GPU: build the tile lists on a helper thread, from the next start (auto: on with Linux, off with Windows; now ") +
-                                                      (g_tile_thread_started ? g_tile_thread_started : "auto") + ")",
-                                  std::string("<  ") + (g_keys.tile_thread == 1 ? "on" : g_keys.tile_thread == 2 ? "off" : "auto") + "  >");
-                    }
-                    if (ps2::hud_fade_known())
-                        debug_row(kHudRow, "Dynamic HUD: the game's HUD fades while the hero stands still, dry and warm (now " +
-                                               std::to_string(static_cast<int>(dynhud::g_fade * 100.0f + 0.5f)) + " %; a scene plays: " +
-                                               (dynhud::scene_playing() ? "yes" : "no") + ", driving: " + (dynhud::driving() ? "yes" : "no") + ")",
-                                  std::string("< ") + keymap::hud_word(g_keys.hud_show) + " >");
-                    if (ps2::hud_fade_known())
-                        debug_row(kHudShapeRow, std::string("HUD shape: in widescreen the HUD's pieces narrowed to 3/4 towards their edge (") +
-                                                    (ps2::g_options.widescreen ? "the picture is 16:9 now" : "the picture is 4:3 now: nothing to do") + ")",
-                                  g_keys.hud_shape ? "<  4:3  >" : "< stretched >");
-                    debug_row(kLiveMapShowRow, "Live map: shown while the hero moves, turns or reaches a floor (then it fades), or always",
-                              g_keys.live_map_show ? "< moving >" : "< always >");
-                    debug_row(kLiveMapTurnRow, "Live map: the drawing turns with the hero (the sheet stays), or north up", g_keys.live_map_turn ? "< player >" : "< north >");
+                    unsigned long long lit = 0, other = 0;
+                    ps2::char_light_counts(lit, other);
+                    debug_row(kCharLightRow, "Character light", g_keys.char_light ? "<  soft  >" : "<  game  >",
+                              "Character light: the skinned characters lit again, gentler into the shade (" + std::to_string(lit) + " batches lit, " + std::to_string(other) + " checked and left)");
+                    debug_row(kRimLightRow, "Rim light", std::string("<  ") + (g_keys.rim_light == 2 ? "strong" : g_keys.rim_light == 1 ? "soft" : "off") + "  >",
+                              "Rim light: the characters' edges lit by the room from behind and the side (" + std::to_string(ps2::rim_light_count()) + " batches)");
+                    debug_row(kWetSheenRow, "Wet sheen", on_off(g_keys.wet_sheen != 0),
+                              "Wet sheen: the player's clothes glisten as they get wet (with the wet look; " + std::to_string(ps2::wet_sheen_count()) + " of his batches given it)");
                 }
+                if (ps2::hud_fade_known()) {
+                    debug_row(kHudRow, "Dynamic HUD", std::string("< ") + keymap::hud_word(g_keys.hud_show) + " >",
+                              "Dynamic HUD: the game's HUD fades while the hero stands still, dry and warm (now " + std::to_string(static_cast<int>(dynhud::g_fade * 100.0f + 0.5f)) +
+                                  " %; a scene plays: " + (dynhud::scene_playing() ? "yes" : "no") + ", driving: " + (dynhud::driving() ? "yes" : "no") + ")");
+                    debug_row(kHudShapeRow, "HUD shape", g_keys.hud_shape ? "<  4:3  >" : "< stretched >",
+                              std::string("HUD shape: in widescreen the HUD's pieces narrowed to 3/4 towards their edge (") +
+                                  (ps2::g_options.widescreen ? "the picture is 16:9 now" : "the picture is 4:3 now: nothing to do") + ")");
+                }
+                // -- frame generation
+                group("FRAME GENERATION");
+                {
+                    static const char *const kFrameViews[] = {"<  the picture  >", "<  gaps  >", "<  depth moved  >", "<  bones  >", "<  moving things  >", "<  the HUD kept  >"};
+                    debug_row(kFrameViewRow, "Made pictures show", kFrameViews[std::clamp(ps2::frame_generation_view(), 0, 5)],
+                              "Frame generation: what the made pictures show (the picture; gaps in magenta and cyan; depth moved; bones, a colour each; moving things; the HUD kept, green)");
+                    debug_row(kFrameLogRow, "Each step in the log", on_off(ps2::frame_generation_log()), "Frame generation: each step in the log");
+                    debug_row(kFrameHudRow, "The HUD's boxes", ps2::frame_generation_hud_mask() ? "<  own pixels  >" : "<  kept whole  >",
+                              "Frame generation: the HUD's boxes (only its own pixels stay, or kept whole)");
+                    debug_row(kFrameFillRow, "Gaps behind moved things", ps2::frame_generation_fill_before() ? "<  step before  >" : "<  from beside  >",
+                              "Frame generation: the gaps behind what moved aside (from the step before, or stretched from beside)");
+                    debug_row(kFrameObjectsRow, "Move moved things", on_off(ps2::frame_generation_objects()), "Frame generation: move the things that moved (not characters)");
+                    debug_row(kFrameObjectsListRow, "Moved things in the log", on_off(ps2::frame_generation_objects_list()), "Frame generation: each moved thing in the log");
+                }
+                // -- the graphics card
+                group("GPU");
+                {
+                    unsigned long long shown = 0, skipped = 0;
+                    ps2::present_skip_counts(shown, skipped);
+                    debug_row(kPresentSkipRow, "Skip unchanged pictures", on_off(ps2::present_skip()),
+                              "Skip pictures the game did not change (" + std::to_string(skipped) + " skipped, " + std::to_string(shown) + " shown)");
+                }
+                for (int n = 0; n < 4; ++n) {
+                    static const char *const kShort[4] = {"Uploads in 8 x 8 squares", "Snapshot cut to pages read", "DXC sums as fma()", "2D edge clamp, upscaled"};
+                    debug_row(kGpuSwitchRow0 - static_cast<std::size_t>(n), kShort[n], !ps2::gpu_switch_applies(n) ? "  n/a  " : on_off(ps2::gpu_switch(n)), kGpuSwitchText[n]);
+                }
+                debug_row(kPreOrderRow, "Palettes after uploads", on_off(ps2::gpu_switch(4)), "GPU: palette loads after the uploads (fewer dispatches; off: in the game's order)");
+                debug_row(kTileThreadRow, "Tile lists on a helper", std::string("<  ") + (g_keys.tile_thread == 1 ? "on" : g_keys.tile_thread == 2 ? "off" : "auto") + "  >",
+                          std::string("GPU: build the tile lists on a helper thread, from the next start (auto: on with Linux, off with Windows; now ") +
+                              (g_tile_thread_started ? g_tile_thread_started : "auto") + ")");
 #ifdef PS2_GPU
-                if (g_gpu_present) debug_row(kBenchRow, "GPU: measure one frame's work (by kind and per draw, into the log)", "measure");
+                if (g_gpu_present) debug_row(kBenchRow, "Measure one frame", "measure", "GPU: measure one frame's work (by kind and per draw, into the log)");
                 if (g_gpu_present && ps2::texture_replacing()) {
                     unsigned packs = 0, pictures = 0, dumped = 0, streamed = 0;
                     ps2::texture_counts(packs, pictures, dumped, streamed);
-                    debug_row(kTexPackRow, "Texture packs (" + std::to_string(packs) + " packs, " + std::to_string(pictures) + " pictures, " + std::to_string(streamed) + " loaded)",
-                              ps2::texture_packs() ? "<  on  >" : "<  off >");
-                    debug_row(kTexReloadRow, "Texture packs: read the folder again (a pack added or changed)", "now");
-                    debug_row(kTexDumpRow, "Dump the textures the game draws, to make a pack (" + std::to_string(dumped) + " so far)", ps2::texture_dump() ? "<  on  >" : "<  off >");
+                    group("TEXTURES");
+                    debug_row(kTexPackRow, "Texture packs", on_off(ps2::texture_packs()),
+                              "Texture packs (" + std::to_string(packs) + " packs, " + std::to_string(pictures) + " pictures, " + std::to_string(streamed) + " loaded)");
+                    debug_row(kTexReloadRow, "Read the packs again", "now", "Texture packs: read the folder again (a pack added or changed)");
+                    debug_row(kTexDumpRow, "Dump textures", on_off(ps2::texture_dump()), "Dump the textures the game draws, to make a pack (" + std::to_string(dumped) + " so far)");
                 }
 #endif
+                // -- texts and voices
+                group("TEXTS AND VOICES");
+                debug_row(kGameMessageRow, "Show a message", "< show >",
+                          "Messages: show one in the game's own window (" + std::to_string(ps2::game_messages_shown()) + " shown" +
+                              (ps2::game_messages_waiting() ? ", " + std::to_string(ps2::game_messages_waiting()) + " waiting for the window" : std::string()) + ")");
                 if (text_voice::available()) {
-                    debug_row(kTextVoiceRow, "Dub of unvoiced lines (dub\\final_text: " + std::to_string(text_voice::played()) + " played, " +
-                                                 std::to_string(text_voice::missing()) + " with no dub yet)", text_voice::on() ? "<  on  >" : "<  off >");
-                    debug_row(kTextVoiceLogRow, "Dub of unvoiced lines: each line's key in the log", text_voice::log() ? "<  on  >" : "<  off >");
+                    debug_row(kTextVoiceRow, "Dub of unvoiced lines", on_off(text_voice::on()),
+                              "Dub of unvoiced lines (dub\\final_text: " + std::to_string(text_voice::played()) + " played, " + std::to_string(text_voice::missing()) + " with no dub yet)");
+                    debug_row(kTextVoiceLogRow, "Dub: each key in the log", on_off(text_voice::log()), "Dub of unvoiced lines: each line's key in the log");
                 }
-                if (subtitles_jp::loaded()) {
-                    debug_row(kSubTestRow, "Subtitles: show a Japanese line for 6 s (each press the next)",
-                              g_sub_test ? subtitles_jp::name_at(g_sub_test - 1) : std::string("show"));
-                    debug_row(kSubLogRow, "Subtitles: each voiced line in the log", ps2::subtitle_log() ? "<  on  >" : "<  off >");
-                }
-                if (debug_steps().set)
-                    debug_row(kStepsRow, "Game steps a second (a test: forces the pace, the game's timings stay)", g_force_vblanks == 0 ? "<  the build's  >" : "<  " + std::to_string(60 / g_force_vblanks) + "  >");
-                if (debug_scenes().set) {
-                    if (debug_scenes().debug) debug_row(kDebugRow, "Developers' debug menu (on the disc; Shift+F7)", "open");
-                    if (debug_scenes().mapsel) debug_row(kMapSelRow, "Developers' map select (on the disc; F7)", "open");
+                if (subtitles_jp::loaded())
+                    debug_row(kSubTestRow, "Japanese subtitle test", g_sub_test ? subtitles_jp::name_at(g_sub_test - 1) : std::string("show"),
+                              "Subtitles: show a Japanese line for 6 s (each press the next)");
+                debug_row(kSubLogRow, "Subtitles in the log", on_off(ps2::subtitle_log()), "Subtitles: each line handed to a text box in the log (its voice's name, or none)");
+                // -- switches read at the start
+                group("FROM THE NEXT START");
+                for (std::size_t n = 0; n < std::size(kHiddenSwitches); ++n) {
+                    const bool on = debug_env_has(kHiddenSwitches[n].env);
+                    const bool now = ps2::os::env(kHiddenSwitches[n].env) != "";
+                    debug_row(kHiddenRow0 - n, kHiddenSwitches[n].label, on_off(on) + (on != now ? " *" : ""),
+                              std::string(kHiddenSwitches[n].detail) + " (" + kHiddenSwitches[n].env + (now ? ", on in this run" : ", off in this run") + ")");
                 }
             }
             g_menu.set_recomp_rows(static_cast<int>(v.recomp_rows.size()));
+            {
+                std::vector<char> headings;
+                for (const quickmenu::Values::RecompRow &r : v.recomp_rows) headings.push_back(r.heading ? 1 : 0);
+                g_menu.set_recomp_headings(std::move(headings));
+            }
             v.recomp_note = g_recomp_note;
             if (g_menu.on_debug_tab() && g_recomp_note.empty())
                 v.recomp_note = v.recomp_rows.empty() ? "No test switches in this game" : "Test switches, kept in every build for reports";
@@ -4639,7 +4728,7 @@ void native_option_rows() {
         {
             static const char *const kNames[6][2] = {{"Bloom", "Bright lights glow"}, {"Depth of field", "Soft near and far, in scenes"},
                                                      {"Motion blur", "Smears as the camera turns"}, {"Colour grade", "A film look over the picture"},
-                                                     {"Contact shadows", "Dark contact under feet and legs"}, {"Characters' shadows", "Slanted along the place's light (on stairs too), or cast from their bodies"}};
+                                                     {"Contact shadows", "Dark contact under feet and legs"}, {"Characters' shadows", "The game's own, or improved: soft edges"}};
             static const Command kCommands[6] = {Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::contact_shadows, Command::hero_shadow};
             for (int k = 0; k < 6; ++k)
                 spin(kNames[k][0], kNames[k][1], [k] {
@@ -4686,6 +4775,16 @@ void native_option_rows() {
              [](int d) { set_live_map(5, d); });
         spin("Live map corner", "Where the live map is", [] { return nopt::upper(keymap::live_map_corner_word(g_keys.live_map_corner)); },
              [](int d) { set_live_map(2, d); });
+        // v0.10.57: the rest of the live map's settings, out of Settings > Debug
+        spin("Live map opacity", "How see-through the live map is", [] { return std::to_string(g_keys.live_map_opacity) + " %"; },
+             [](int d) { set_live_map(3, d); });
+        spin("Live map name", "The floor's name in a bar along its top", [] { return std::string(g_keys.live_map_name ? "ON" : "OFF"); },
+             [](int d) { set_live_map(10, d); });
+        spin("Live map floor parts", "Every part of the floor, or the parts found (as the game's map screen)", [] { return std::string(livemap::g_all ? "EVERY PART" : "FOUND"); },
+             [](int) {
+                 livemap::g_all = !livemap::g_all;
+                 set_notice(livemap::g_all ? "Live map: every part of each floor" : "Live map: the parts found, as the game's map screen");
+             });
 #ifdef PS2_GPU
         unsigned packs = 0, pictures = 0, dumped = 0, streamed = 0;
         if (g_gpu_present && ps2::texture_replacing()) ps2::texture_counts(packs, pictures, dumped, streamed);
@@ -4795,14 +4894,15 @@ void set_hud_after(int d) {
 void set_live_map(int what, int d) {
     keymap::Config &k = g_keys;
     if (what == 4 || what == 0) k.live_map = (k.live_map + d + 4) % 4;
-    else if (what == 1) k.live_map_zoom = std::clamp(k.live_map_zoom + d, 1, 3);
+    else if (what == 1) k.live_map_zoom = (k.live_map_zoom - 1 + d + 3) % 3 + 1;   // (v0.10.57: wraps round: Enter alone was stuck at 3)
     else if (what == 2) k.live_map_corner = (k.live_map_corner + d + 4) % 4;
     else if (what == 5) k.live_map_turn = !k.live_map_turn;
     else if (what == 6) k.live_map_show = !k.live_map_show;
     else if (what == 7) k.live_map_after = next_stay(k.live_map_after, d);   // v0.10.29
     else if (what == 8) k.live_map_events = !k.live_map_events;
     else if (what == 9) k.live_map_car = !k.live_map_car;
-    else k.live_map_opacity = std::clamp(k.live_map_opacity + 10 * d, 40, 100);
+    else if (what == 10) k.live_map_name = !k.live_map_name;   // v0.10.57
+    else k.live_map_opacity = 40 + ((std::clamp(k.live_map_opacity, 40, 100) - 40) / 10 + d + 7) % 7 * 10;   // (v0.10.57: 40 to 100, wraps round: Enter alone was stuck at 100)
     rewrite_keys_file([](const std::string &t) { return keymap::with_live_map(t, g_keys); }, "live map");
     g_recomp_note = std::string("Live map: ") + keymap::live_map_size_word(k.live_map) + ", zoom " + std::to_string(k.live_map_zoom) + ", " +
                     keymap::live_map_corner_word(k.live_map_corner) + ", " + std::to_string(k.live_map_opacity) + " %";
@@ -5178,6 +5278,19 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::recomp_toggle: {
         const bool wide = ps2::g_options.widescreen;
         const std::size_t row = static_cast<std::size_t>(g_menu.recomp_row());
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kHeadingRow) break;   // v0.10.57: a group's title
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] <= kHiddenRow0 && g_recomp_row_section[row] > kHiddenRow0 - std::size(kHiddenSwitches)) {
+            const HiddenSwitch &h = kHiddenSwitches[kHiddenRow0 - g_recomp_row_section[row]];   // v0.10.57: from the next start
+            const bool on = !debug_env_has(h.env);
+            std::string list;
+            for (const HiddenSwitch &k : kHiddenSwitches)
+                if (k.env == h.env ? on : debug_env_has(k.env)) list += (list.empty() ? "" : ",") + std::string(k.env);
+            g_keys.debug_env = list;
+            rewrite_keys_file([list](const std::string &t) { return keymap::with_debug_env(t, list); }, "debug_env");
+            g_recomp_note = std::string(h.label) + (on ? ": on from the next start" : ": off from the next start");
+            std::fprintf(stderr, "[debug] %s %s from the next start (keys.ini debug_env = %s)\n", h.env, on ? "on" : "off", list.c_str());
+            break;
+        }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kHealRow) {
             g_recomp_note = heal_hero() ? "The hero's health and body temperature are full" : "No hero to heal here (only while playing)";
             break;
@@ -6721,7 +6834,10 @@ void slow_watchdog(double window_fps, const std::string &cpu_gpu) {
     g_slow_history.push_back(line);
     while (g_slow_history.size() > 20) g_slow_history.pop_front();
     if (!g_keys.slow_watch) return;
-    const bool slow = vblanks < 59.94 * 0.9 || (want_steps > 0.0 && step_rate < want_steps * 0.9);
+    // v0.10.57 (a report: "the game made 0 of its 60 steps", 57 console frames a second): no steps at all at full speed is the game
+    // paused or waiting (its own pause, a load, a scene that holds the hero), not a slow moment
+    const bool waiting = step_rate < 1.0 && vblanks >= 59.94 * 0.9;
+    const bool slow = !waiting && (vblanks < 59.94 * 0.9 || (want_steps > 0.0 && step_rate < want_steps * 0.9));
     slow_run = slow ? slow_run + 1 : 0;
     if (slow_run < 4 || static_cast<Sint32>(now - settle_until) < 0 || (last_report && now - last_report < 180000) || reports >= 3) return;
     ++reports, last_report = now, slow_run = 0;
@@ -7239,6 +7355,14 @@ bool open_window(bool fullscreen) {
         if (!g_look_forced) std::fprintf(stderr, "[video] PS2_LOOK=%s is not crisp, crisp_edges, soft, soft_edges, sharp, sharp_edges, fsr, fsr_edges or 0 to 7, ignored\n", word.c_str());
     }
     load_keys();
+    // v0.10.57: Settings > Debug "From the next start": keys.ini debug_env's switches set to 1 (one set by hand is left as it is)
+    for (std::size_t from = 0; from < g_keys.debug_env.size();) {
+        const std::size_t comma = g_keys.debug_env.find(',', from);
+        const std::string env = g_keys.debug_env.substr(from, comma == std::string::npos ? std::string::npos : comma - from);
+        if (!env.empty() && ps2::os::env(env.c_str()).empty() && ps2::os::set_env(env.c_str(), "1")) std::fprintf(stderr, "[debug] %s=1 (keys.ini debug_env)\n", env.c_str());
+        if (comma == std::string::npos) break;
+        from = comma + 1;
+    }
     // Widescreen: the 'widescreen' line of keys.ini (the quick menu writes it) wins over --widescreen, so the player's last choice stays.
     if (g_keys.widescreen >= 0 && ps2::g_options.widescreen_built) {
         std::fprintf(stderr, "[video] widescreen = %s in %s is ignored: this game's 16:9 patch is built in\n", g_keys.widescreen ? "on" : "off", g_keys_path.c_str());

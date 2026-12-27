@@ -73,7 +73,7 @@ index 2a7b6c7..e63745d 100644
          target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2 Threads::Threads)
          if(PS2_NETPLAY)
 diff --git a/host/keymap.cpp b/host/keymap.cpp
-index 968acc6..34d53f8 100644
+index 968acc6..2d98364 100644
 --- a/host/keymap.cpp
 +++ b/host/keymap.cpp
 @@ -8,6 +8,7 @@
@@ -120,7 +120,7 @@ index 968acc6..34d53f8 100644
      return words[look < 0 || look >= kLookCount ? 0 : look];
  }
  
-@@ -159,7 +161,242 @@ std::string with_line(const std::string &file_text, const std::string &name, con
+@@ -159,7 +161,244 @@ std::string with_line(const std::string &file_text, const std::string &name, con
  
  std::string with_look(const std::string &file_text, int look) { return with_line(file_text, "look", std::string("look = ") + look_word(look)); }
  
@@ -269,6 +269,7 @@ index 968acc6..34d53f8 100644
 +    return out;
 +}
 +std::string with_slow_watch(const std::string &file_text, int on) { return with_line(file_text, "slowwatch", std::string("slow_watch = ") + (on ? "on" : "off")); }
++std::string with_debug_env(const std::string &file_text, const std::string &names) { return with_line(file_text, "debugenv", "debug_env = " + names); }
 +std::string with_low_res(const std::string &file_text, int on) { return with_line(file_text, "lowres", std::string("low_res = ") + (on ? "on" : "off")); }
 +std::string with_record_ask(const std::string &file_text, int on) { return with_line(file_text, "recordnote", std::string("record_note = ") + (on ? "on" : "off")); }
 +std::string with_record_pictures(const std::string &file_text, int on) { return with_line(file_text, "recordpictures", std::string("record_pictures = ") + (on ? "on" : "off")); }
@@ -290,6 +291,7 @@ index 968acc6..34d53f8 100644
 +    t = with_line(t, "livemapafter", "live_map_after = " + std::to_string(c.live_map_after));
 +    t = with_line(t, "livemapcutscenes", std::string("live_map_cutscenes = ") + (c.live_map_events ? "on" : "off"));
 +    t = with_line(t, "livemapcar", std::string("live_map_car = ") + (c.live_map_car ? "on" : "off"));
++    t = with_line(t, "livemapname", std::string("live_map_name = ") + (c.live_map_name ? "on" : "off"));
 +    return with_line(t, "livemapopacity", "live_map_opacity = " + std::to_string(c.live_map_opacity));
 +}
 +std::string with_tile_thread(const std::string &file_text, int mode) {
@@ -364,7 +366,7 @@ index 968acc6..34d53f8 100644
  
  const char *renderer_word(int renderer) { return renderer == 1 ? "pcsx2" : "classic"; }
  
-@@ -170,6 +407,44 @@ const char *sharp_2d_word(int sharp) {
+@@ -170,6 +409,44 @@ const char *sharp_2d_word(int sharp) {
      return kWords[sharp >= 0 && sharp <= 2 ? sharp : 1];
  }
  
@@ -387,8 +389,8 @@ index 968acc6..34d53f8 100644
 +const char *const kPostKeys[6] = {"bloom", "depthoffield", "motionblur", "colourgrade", "contactshadows", "heroshadow"};
 +const char *const kPostLines[6] = {"bloom", "depth_of_field", "motion_blur", "colour_grade", "contact_shadows", "hero_shadow"};
 +const char *const kPostWords[6][6] = {{"off", "soft", "strong"}, {"off", "scenes", "always"}, {"off", "light", "strong"},
-+                                      {"off", "film", "cold", "warm", "bleach", "noir"}, {"off", "light", "strong"}, {"games", "soft", "dark", "slanted"}};
-+const int kPostCounts[6] = {3, 3, 3, 6, 3, 4};   // ([5] v0.10.54: "slanted", the game's own shadow along the place's light)
++                                      {"off", "film", "cold", "warm", "bleach", "noir"}, {"off", "light", "strong"}, {"games", "improved"}};
++const int kPostCounts[6] = {3, 3, 3, 6, 3, 2};   // ([5] v0.10.57: the game's shadow, or improved: its edges soft; soft, dark and slanted are gone)
 +}
 +int post_effect_values(int which) { return which >= 0 && which < 6 ? kPostCounts[which] : 1; }
 +const char *post_effect_value(int which, int value) {
@@ -409,7 +411,7 @@ index 968acc6..34d53f8 100644
  std::string with_sharp_2d(const std::string &file_text, int sharp) { return with_line(file_text, "sharp2d", std::string("sharp_2d = ") + sharp_2d_word(sharp)); }
  
  std::string with_widescreen(const std::string &file_text, bool on) { return with_line(file_text, "widescreen", std::string("widescreen = ") + (on ? "on" : "off")); }
-@@ -369,7 +644,9 @@ void restore_default_pad_inputs(Config &config, std::vector<int> &changed) {
+@@ -369,7 +646,9 @@ void restore_default_pad_inputs(Config &config, std::vector<int> &changed) {
  }
  
  bool is_reserved(int input) {
@@ -420,7 +422,7 @@ index 968acc6..34d53f8 100644
  }
  
  Config defaults() {
-@@ -378,20 +655,36 @@ Config defaults() {
+@@ -378,20 +657,36 @@ Config defaults() {
      set(DpadUp, {SDL_SCANCODE_UP}), set(DpadDown, {SDL_SCANCODE_DOWN}), set(DpadLeft, {SDL_SCANCODE_LEFT}), set(DpadRight, {SDL_SCANCODE_RIGHT});
      set(LeftUp, {SDL_SCANCODE_W}), set(LeftDown, {SDL_SCANCODE_S}), set(LeftLeft, {SDL_SCANCODE_A}), set(LeftRight, {SDL_SCANCODE_D});
      set(RightUp, {SDL_SCANCODE_I}), set(RightDown, {SDL_SCANCODE_K}), set(RightLeft, {SDL_SCANCODE_J}), set(RightRight, {SDL_SCANCODE_L});
@@ -467,7 +469,7 @@ index 968acc6..34d53f8 100644
      set(Help, {});  // H used to be the key card; it was easy to hit by mistake, F1 opens the quick menu now
      set(Menu, {});
      const auto set_pad_btn = [&](Action a, SDL_GameControllerButton b) {
-@@ -440,6 +733,10 @@ std::string input_name(int input) {
+@@ -440,6 +735,10 @@ std::string input_name(int input) {
      return "key " + std::to_string(input);
  }
  
@@ -478,7 +480,7 @@ index 968acc6..34d53f8 100644
  void parse(const std::string &text, Config &config, std::vector<std::string> &problems) {
      std::map<std::string, int> actions;
      for (int a = 0; a < ActionCount; ++a) actions[kInfo[a].name] = a;
-@@ -502,8 +799,9 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+@@ -502,8 +801,9 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
          }
          if (name == "scale") {
              const std::string v = squash(value);
@@ -490,7 +492,7 @@ index 968acc6..34d53f8 100644
              continue;
          }
          if (name == "renderer") {
-@@ -606,6 +904,456 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+@@ -606,6 +906,471 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
              else bad("pace is 30, 20, 15, 60 or off (30 copy, 60 copy for a game with one shown buffer), ignored");
              continue;
          }
@@ -620,6 +622,20 @@ index 968acc6..34d53f8 100644
 +            if (v == "on" || v == "1") config.slow_watch = 1;
 +            else if (v == "off" || v == "0") config.slow_watch = 0;
 +            else bad("slow_watch is on or off, ignored");
++            continue;
++        }
++        if (name == "debugenv") {   // v0.10.57: switches read at the start (only PS2_ names, upper case, digits and _)
++            std::string names, part;
++            for (const char raw : value + ",") {
++                const char ch = static_cast<char>(std::toupper(static_cast<unsigned char>(raw)));
++                if (ch == ',' || ch == ' ' || ch == ';') {
++                    if (part.size() > 4 && part.rfind("PS2_", 0) == 0) names += (names.empty() ? "" : ",") + part;
++                    part.clear();
++                } else if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') {
++                    part += ch;
++                }
++            }
++            config.debug_env = names;
 +            continue;
 +        }
 +        if (name == "lowres") {   // v0.10.42: the debug's low resolution for quick tests
@@ -756,6 +772,7 @@ index 968acc6..34d53f8 100644
 +                if (v == "on") found = 1;
 +                if (which == 3 && (v == "bleachbypass")) found = 4;
 +                if (which == 5 && (v == "off" || v == "game" || v == "thegames")) found = 0;   // v0.10.48: the characters' shadows (the game's own, theirs soft or dark)
++                if (which == 5 && (v == "soft" || v == "dark" || v == "slanted")) found = 1;   // (v0.10.57: the shapes left out; the game's, improved)
 +                if (found >= 0) config.post[which] = found;
 +                else bad(std::string(kPostLines[which]) + ": a value it does not know, ignored");
 +                continue;
@@ -878,11 +895,11 @@ index 968acc6..34d53f8 100644
 +            (name == "hudafter" ? config.hud_after : config.live_map_after) = n;
 +            continue;
 +        }
-+        if (name == "livemapcutscenes" || name == "livemapcar") {   // v0.10.29
++        if (name == "livemapcutscenes" || name == "livemapcar" || name == "livemapname") {   // v0.10.29 (live_map_name v0.10.57)
 +            const std::string v = squash(value);
 +            const int n = (v == "on" || v == "1" || v == "yes") ? 1 : (v == "off" || v == "0" || v == "no") ? 0 : -1;
-+            if (n < 0) { bad(std::string(name == "livemapcar" ? "live_map_car" : "live_map_cutscenes") + " is on or off, ignored"); continue; }
-+            (name == "livemapcar" ? config.live_map_car : config.live_map_events) = n;
++            if (n < 0) { bad(std::string(name == "livemapcar" ? "live_map_car" : name == "livemapname" ? "live_map_name" : "live_map_cutscenes") + " is on or off, ignored"); continue; }
++            (name == "livemapcar" ? config.live_map_car : name == "livemapname" ? config.live_map_name : config.live_map_events) = n;
 +            continue;
 +        }
 +        if (name == "livemapshow") {   // v0.10.28
@@ -947,7 +964,7 @@ index 968acc6..34d53f8 100644
          if (name == "mousespeed") {
              char *tail = nullptr;
              const double v = std::strtod(value.c_str(), &tail);
-@@ -671,8 +1419,8 @@ std::string default_file_text() {
+@@ -671,8 +1436,8 @@ std::string default_file_text() {
          "# Keys are written the English way: Space, Enter, Esc, Tab, Left Shift, Left Ctrl, Backspace, Up, Down, A, B, 1, 2, ...\n"
          "# and mean the place on the keyboard, whatever is printed there: on a German keyboard 'Z' is the key labelled Y.\n"
          "# Mouse: Left Mouse, Right Mouse, Middle Mouse, Mouse X1 and Mouse X2 (the two side buttons), Wheel Up, Wheel Down.\n"
@@ -958,7 +975,7 @@ index 968acc6..34d53f8 100644
          "# A line that cannot be read is ignored and written to the log (logs folder); the rest still works.\n"
          "\n";
      for (int a = 0; a < ActionCount; ++a) {
-@@ -680,6 +1428,11 @@ std::string default_file_text() {
+@@ -680,6 +1445,11 @@ std::string default_file_text() {
          t += std::string(kInfo[a].name) + std::string(12 - std::min<std::size_t>(11, std::strlen(kInfo[a].name)), ' ') + "= " + list(c, a) + "\n";
      }
      t +=
@@ -970,7 +987,7 @@ index 968acc6..34d53f8 100644
          "\n# The mouse can also push a stick (off, left or right). Off: the mouse only clicks. On: the pointer is locked in the window\n"
          "# and moving the mouse pushes that stick; mouse_speed is how far (1 is a good start). mouse_invert turns a direction\n"
          "# round: off, x (left and right), y (up and down) or both. mouse_deadzone (0 to 90 percent) pushes the stick that far\n"
-@@ -703,7 +1456,7 @@ std::string default_file_text() {
+@@ -703,7 +1473,7 @@ std::string default_file_text() {
          "# bilinear = auto\n"
          "\n# The inner resolution: 1, 2, 3 or 4 times the console's (sharper, and more work for the graphics chip), up to 8 with the pcsx2\n"
          "# renderer. Used when the game starts; the quick menu (F1) writes it here. PS2_SCALE, when it is set, wins over this line.\n"
@@ -979,7 +996,7 @@ index 968acc6..34d53f8 100644
          "\n# Who draws the picture: classic (our own, the default) or pcsx2 (PCSX2's, in programs built with it). Used when the game starts;\n"
          "# the quick menu (F1) changes it while the game runs and writes it here. PS2_GS, when it is set, wins over this line.\n"
          "# renderer = classic\n"
-@@ -736,7 +1489,9 @@ std::string default_file_text() {
+@@ -736,7 +1506,9 @@ std::string default_file_text() {
          "# controller works it, for example a, b, x, y, back, start, leftshoulder, rightshoulder, leftstick, rightstick, dpup, dpdown,\n"
          "# dpleft, dpright, axis:lefttrigger+, axis:righttrigger+, or none.\n"
          "# input_mode = keyboard_mouse\n"
@@ -990,7 +1007,7 @@ index 968acc6..34d53f8 100644
      return t;
  }
  
-@@ -746,16 +1501,17 @@ std::string card_text(const Config &c) {
+@@ -746,16 +1518,17 @@ std::string card_text(const Config &c) {
      line("Walk (up, left, down, right)", list(c, LeftUp) + ", " + list(c, LeftLeft) + ", " + list(c, LeftDown) + ", " + list(c, LeftRight));
      std::string roll;
      for (int input : c.inputs[Roll]) roll += (roll.empty() ? "" : " or ") + input_name(input);
@@ -1018,7 +1035,7 @@ index 968acc6..34d53f8 100644
      line("Start (pause, press start)", list(c, Start));
      line("Select", list(c, Select));
      line("D-pad (menus)", list(c, DpadUp) + ", " + list(c, DpadDown) + ", " + list(c, DpadLeft) + ", " + list(c, DpadRight));
-@@ -763,18 +1519,52 @@ std::string card_text(const Config &c) {
+@@ -763,18 +1536,52 @@ std::string card_text(const Config &c) {
      t += "\nF1: the quick menu (save, load, picture look, resolution, full screen, sound, show or change keys, quit)";
      if (!c.inputs[Menu].empty()) t += "; also " + list(c, Menu);
      t += "\nOn a controller: hold Select, then press Start (or press the Guide button)\n";
@@ -1075,7 +1092,7 @@ index 968acc6..34d53f8 100644
      return action >= 0 && action < kChangeableCount ? labels[action] : action_name(action);
  }
  
-@@ -837,6 +1627,133 @@ bool assign_input(Config &config, int action, int input, std::vector<int> &chang
+@@ -837,6 +1644,133 @@ bool assign_input(Config &config, int action, int input, std::vector<int> &chang
      return true;
  }
  
@@ -1210,7 +1227,7 @@ index 968acc6..34d53f8 100644
      changed.clear();
      const Config d = defaults();
 diff --git a/host/keymap.hpp b/host/keymap.hpp
-index 62d2f26..c995061 100644
+index 62d2f26..5982191 100644
 --- a/host/keymap.hpp
 +++ b/host/keymap.hpp
 @@ -3,6 +3,7 @@
@@ -1251,7 +1268,7 @@ index 62d2f26..c995061 100644
      InputMode input_mode = InputMode::KeyboardMouse;
      std::string controller_port1_guid;
      std::string controller_port1_name;
-@@ -57,10 +67,77 @@ struct Config {
+@@ -57,10 +67,79 @@ struct Config {
      int mouse_invert = 0;      // 0 none, 1 left-right, 2 up-down, 3 both
      double mouse_deadzone = 0; // 0 to 0.9: how far the stick jumps out as soon as the mouse moves
      int look = -1;             // the picture look (F2) written in keys.ini, -1 when the file has no 'look' line
@@ -1269,7 +1286,7 @@ index 62d2f26..c995061 100644
 +    // v0.10.36: the picture's effects (keys.ini bloom, depth_of_field, motion_blur, colour_grade, contact_shadows; order of
 +    // ps2::set_post_effect): bloom off/soft/strong, depth of field off/scenes/always, motion blur off/light/strong, colour grade
 +    // off/film/cold/warm/bleach/noir, contact shadows off/light/strong
-+    int post[6] = {0, 0, 0, 0, 0, 3};   // (v0.10.37: depth of field off by default, was "in scenes"; [5] v0.10.38: the hero's shadow, soft; v0.10.54: slanted)
++    int post[6] = {0, 0, 0, 0, 0, 0};   // (v0.10.37: depth of field off by default, was "in scenes"; [5] the characters' shadows: v0.10.57 the game's by default, or improved)
 +    int popup_size = 1;        // rawdanger-recomp: pop-ups (achievements, notes, the keys on screen): 0 small, 1 normal, 2 large, 3 huge
 +    int keys_on_screen = 0;    // rawdanger-recomp: the list of the player's keys stays on the screen while playing (F10)
 +    int pause_unfocused = 0;   // rawdanger-recomp: the quick menu opens (the game waits) when the window goes to the background (v0.10.3: off by default)
@@ -1282,13 +1299,15 @@ index 62d2f26..c995061 100644
 +    int ai_voices = 1;         // rawdanger-recomp v0.10.28: Extra voices on (keys.ini extra_voices, ai_voices before v0.10.29; the launcher reads it at a build)
 +    int overscan = 0;          // rawdanger-recomp v0.10.29: upstream's overscan crop (keys.ini overscan: off, 3, 5, 7 or 10 per cent)
 +    int slow_watch = 1;        // v0.10.43: Settings > Debug "Slow watchdog" (keys.ini slow_watch): a report when the game runs slow
++    std::string debug_env;     // v0.10.57: Settings > Debug "from the next start" switches (keys.ini debug_env = PS2_HUD_LOG, ...): set to 1 at the start
 +    int low_res = 0;           // v0.10.42: Settings > Debug "Low resolution for quick tests" (keys.ini low_res): 1x from the start, the heavy effects off
 +    int record_ask = 1;        // rawdanger-recomp v0.10.28: F9 asks what is tested before it records (keys.ini record_note)
 +    int record_pictures = 1;   // rawdanger-recomp v0.10.28: F9 recordings keep the pictures (keys.ini record_pictures; off: a few MB)
 +    int texture_packs = 1;     // rawdanger-recomp v0.10.28: the texture packs in textures\ (keys.ini texture_packs)
 +    // rawdanger-recomp v0.10.28: the live map in a corner while playing (keys.ini live_map = off / small / medium / large,
 +    // live_map_zoom = 1 to 3 (1 the map screen's own scale, 2 three quarters, 3 half), live_map_corner = top right / top left / bottom right / bottom left, live_map_opacity = 40 to 100)
-+    int live_map = 2, live_map_zoom = 1, live_map_corner = 0, live_map_opacity = 100;
++    int live_map = 2, live_map_zoom = 1, live_map_corner = 1, live_map_opacity = 100;   // (v0.10.57: top left by default)
++    int live_map_name = 1;   // v0.10.57: keys.ini live_map_name = on / off: the floor's name in its bar along the live map's top
 +    int live_map_turn = 1;   // keys.ini live_map_turn = player (the drawing turns, where he faces is up) / north
 +    int tile_thread = 0;     // v0.10.29: keys.ini tile_thread = auto / on / off (0 / 1 / 2): the GPU's tile lists built on a helper thread, from the next start
 +    int fog = 0;             // v0.10.29: keys.ini fog = game / light / off (the GS's distance fog)
@@ -1330,7 +1349,7 @@ index 62d2f26..c995061 100644
      int widescreen = -1;       // the quick menu's widescreen switch: 1 on (16:9), 0 off (4:3), -1 when the file has no 'widescreen' line
      int deinterlace = 0;       // 0 auto (an interlaced picture's two fields blended), 1 off (the field alone), 2 blend (three lines of each picture)
      int bilinear = -1;         // the soft and crisp looks' filter: -1 auto (as the look says), 0 off (nearest), 1 smooth, 2 sharp
-@@ -73,8 +150,9 @@ struct Config {
+@@ -73,8 +152,9 @@ struct Config {
  };
  
  // The picture looks the F2 key goes through. The number is also the video option bits (ps2/video.hpp): bit 0 smooth edges, bit 1 soft, bit 2 sharp (look 4: cubic enlargement + light sharpening; look 5 = sharp + smooth edges).
@@ -1342,7 +1361,7 @@ index 62d2f26..c995061 100644
  const char *look_name(int look);           // "Soft + smooth edges", for the title and the key card
  const char *look_word(int look);           // the word written in keys.ini
  // keys.ini text with its 'look' line set to `look` (other lines untouched; the line is added at the end when missing)
-@@ -89,6 +167,79 @@ const char *renderer_word(int renderer);  // "classic", "pcsx2"
+@@ -89,6 +169,80 @@ const char *renderer_word(int renderer);  // "classic", "pcsx2"
  // the same for the 'sharp_2d' line (the quick menu's 2D art filter, used when the game starts the next time)
  std::string with_sharp_2d(const std::string &file_text, int sharp);
  const char *sharp_2d_word(int sharp);  // "soft", "sharp", "sharpest"
@@ -1378,6 +1397,7 @@ index 62d2f26..c995061 100644
 +std::string with_overscan(const std::string &file_text, int preset);  // the 'overscan' line (off, 3, 5, 7, 10)
 +std::string with_record_ask(const std::string &file_text, int on);
 +std::string with_low_res(const std::string &file_text, int on);   // v0.10.42
++std::string with_debug_env(const std::string &file_text, const std::string &names);   // v0.10.57
 +std::string with_slow_watch(const std::string &file_text, int on);   // v0.10.43
 +std::string with_record_pictures(const std::string &file_text, int on);
 +std::string with_texture_packs(const std::string &file_text, int on);
@@ -1422,7 +1442,7 @@ index 62d2f26..c995061 100644
  // the same for the 'widescreen' line (on / off; the quick menu writes it the moment it switches)
  std::string with_widescreen(const std::string &file_text, bool on);
  // the same for the 'deinterlace' line (auto / off / blend)
-@@ -123,7 +274,7 @@ const char *action_name(int action);  // the word used in keys.ini
+@@ -123,7 +277,7 @@ const char *action_name(int action);  // the word used in keys.ini
  
  // The quick menu's "Change keys" page (docs/keys.md): one line for every button of the controller and for roll and rage, in the order of
  // keys.ini (the actions 0 to kChangeableCount - 1; help and menu are left to the file).
@@ -1431,7 +1451,7 @@ index 62d2f26..c995061 100644
  const char *action_label(int action);                      // "Square", "Left stick Up", "Rage (L3 + R3)"
  std::string keys_text(const Config &config, int action);   // "Left Mouse", "Space, Enter, Keypad Enter", "none"
  // keys.ini text with the line of `action` set to the keys in `config` (other lines, comments included, untouched; the line is added at the end when missing)
-@@ -143,6 +294,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+@@ -143,6 +297,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
  std::string input_name(int input);              // "Left Shift", "Left Mouse"
  std::string default_file_text();                // keys.ini as written on the first start
  std::string card_text(const Config &config);    // the lines of the key card
@@ -1647,7 +1667,7 @@ index 25ac874..6470dfe 100644
  }
 +}  // namespace
 diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
-index aa19dae..31e1cff 100644
+index aa19dae..4664d2f 100644
 --- a/host/quickmenu.cpp
 +++ b/host/quickmenu.cpp
 @@ -1,6 +1,10 @@
@@ -1900,7 +1920,7 @@ index aa19dae..31e1cff 100644
          for (unsigned char c : line) {
              const char *glyph = kFont[(c >= 32 && c <= 126 ? c : '?') - 32];
              for (int row = 0; row < 8; ++row)
-@@ -148,444 +336,568 @@ struct Canvas {
+@@ -148,444 +336,580 @@ struct Canvas {
      }
  };
  
@@ -1989,6 +2009,67 @@ index aa19dae..31e1cff 100644
 +        kTape2 = rgba(18, 16, 10, 255);   kAlarm = rgba(214, 40, 30, 255);
 +    }
 +}
++
++int skin() { return g_skin; }
++
++namespace {
++int g_popup = 1;
++// a pop-up's size: its own size for the window (s, font pixels), times 3/4, 1, 3/2 or 2
++int popup_scale(int s) {
++    static const int kTimes4[] = {3, 4, 6, 8};
++    return std::max(1, (s * kTimes4[std::clamp(g_popup, 0, 3)] + 2) / 4);
++}
++}  // namespace
++void set_popup_size(int size) { g_popup = std::clamp(size, 0, 3); }
++int popup_size() { return g_popup; }
++
++namespace {
++
++// v0.10.33: what the highlighted Settings row does, on the line under the list (the labels stay short so their values show)
++const char *entry_hint(Command c) {
++    switch (c) {
++    case Command::scale: return "How sharp the 3D picture is drawn (used at the next start)";
++    case Command::frame_generation: return "Pictures made between the game's own, for a smoother picture";
++    case Command::fps_limit: return "How many pictures a second, with frame generation";
++    case Command::menu_game_runs: return "Off: the game waits while this menu is open";
++    case Command::pause_unfocused: return "The game waits while its window is in the background";
++    case Command::popup_size: return "Achievements, notes and the keys on screen";
++    case Command::look: return "How the picture is enlarged to the window (F2)";
++    case Command::sharp_2d: return "The filter of the game's 2D art and text";
++    case Command::game_blur: return "The game's own glow, tint and haze, as on the console";
++    case Command::filter_pass: return "How the PS2 filter is drawn: one fast pass, or the game's own draws to compare";
++    case Command::ambient_occlusion: return "Soft shading in creases and corners (high: finer, costs more)";
++    case Command::bloom: return "Bright lights and skies glow into what is round them";
++    case Command::depth_of_field: return "Near and far go soft round what the camera looks at";
++    case Command::motion_blur: return "The picture smears as the camera turns";
++    case Command::colour_grade: return "A film look laid over the whole picture";
++    case Command::contact_shadows: return "Dark contact where feet and legs meet floors and walls";
++    case Command::hero_shadow: return "The game's own shadow under each character; improved: the same shadow with soft edges instead of stair-stepped ones";
++    case Command::fog: return "The game's haze far away: as made, half, or none";
++    case Command::wet_look: return "The hero darkens when his clothes are soaked";
++    case Command::wet_sheen: return "Soaked clothes glisten in the light";
++    case Command::anim_layers: return "Breath, shivers, leans, glances and a softer swing on the hero";
++    case Command::black_bars: return "The cutscenes' black bars: how opaque";
++    case Command::lens_rain: return "Rain drops on the camera when it rains";
++    case Command::reverb: return "The echo of rooms and tunnels";
++    case Command::sound_quality: return "High: voices read on a curve (clearer); original: the PS2's straight line";
++    case Command::sound_space: return "Wide: wider for speakers; headphones: out of the head, with the room's echoes";
++    case Command::subtitles: return "The voiced lines' text (the Japanese ones come with the Enhanced Edition)";
++    case Command::ai_voices: return "Lines the game leaves silent (the launcher gets them with the Enhanced Edition)";
++    case Command::field_of_view: return "How wide the follow camera sees, in degrees across";
++    case Command::first_person_fov: return "How wide the first-person view is (Triangle / right mouse held)";
++    case Command::first_person_body: return "See the hero's own body and legs when looking down in first person";
++    case Command::free_camera: return "On: the game's fixed cameras in their places; off: your camera everywhere";
++    case Command::camera_orbit: return "Up / down circles the hero, or tilts as on the PS2";
++    case Command::head_follow: return "The hero's head turns toward where the camera looks";
++    case Command::mouse_look: return "The mouse turns the camera while playing";
++    case Command::drive_steer: return "Car: W is the gas, A / D turn from where the car points; PS2: the stick picks the way";
++    case Command::drive_back: return "While driving, the stick pulled back (S) brakes and backs the car up";
++    case Command::keys_on_screen: return "Your keys at the left of the screen while playing (F10)";
++    case Command::key_prompts: return "The game's texts show your keys or the PlayStation symbols";
++    default: return "";
++    }
++}
  
 -// The size of the letters depends on the window only, not on how many rows the page has at the moment. More rows first take more of the
 -// window's height, then stand closer together, then scroll (where the page can).
@@ -2028,67 +2109,6 @@ index aa19dae..31e1cff 100644
 -        return std::string(name) + ": not with this renderer";
 -    }
 -    switch (kCommands[i]) {
-+int skin() { return g_skin; }
-+
-+namespace {
-+int g_popup = 1;
-+// a pop-up's size: its own size for the window (s, font pixels), times 3/4, 1, 3/2 or 2
-+int popup_scale(int s) {
-+    static const int kTimes4[] = {3, 4, 6, 8};
-+    return std::max(1, (s * kTimes4[std::clamp(g_popup, 0, 3)] + 2) / 4);
-+}
-+}  // namespace
-+void set_popup_size(int size) { g_popup = std::clamp(size, 0, 3); }
-+int popup_size() { return g_popup; }
-+
-+namespace {
-+
-+// v0.10.33: what the highlighted Settings row does, on the line under the list (the labels stay short so their values show)
-+const char *entry_hint(Command c) {
-+    switch (c) {
-+    case Command::scale: return "How sharp the 3D picture is drawn (used at the next start)";
-+    case Command::frame_generation: return "Pictures made between the game's own, for a smoother picture";
-+    case Command::fps_limit: return "How many pictures a second, with frame generation";
-+    case Command::menu_game_runs: return "Off: the game waits while this menu is open";
-+    case Command::pause_unfocused: return "The game waits while its window is in the background";
-+    case Command::popup_size: return "Achievements, notes and the keys on screen";
-+    case Command::look: return "How the picture is enlarged to the window (F2)";
-+    case Command::sharp_2d: return "The filter of the game's 2D art and text";
-+    case Command::game_blur: return "The game's own glow, tint and haze, as on the console";
-+    case Command::filter_pass: return "How the PS2 filter is drawn: one fast pass, or the game's own draws to compare";
-+    case Command::ambient_occlusion: return "Soft shading in creases and corners (high: finer, costs more)";
-+    case Command::bloom: return "Bright lights and skies glow into what is round them";
-+    case Command::depth_of_field: return "Near and far go soft round what the camera looks at";
-+    case Command::motion_blur: return "The picture smears as the camera turns";
-+    case Command::colour_grade: return "A film look laid over the whole picture";
-+    case Command::contact_shadows: return "Dark contact where feet and legs meet floors and walls";
-+    case Command::hero_shadow: return "Slanted: the game's own shadow along the place's light, on stairs and slopes too; soft or dark: cast from each body onto a flat floor; the game's: from straight above";
-+    case Command::fog: return "The game's haze far away: as made, half, or none";
-+    case Command::wet_look: return "The hero darkens when his clothes are soaked";
-+    case Command::wet_sheen: return "Soaked clothes glisten in the light";
-+    case Command::anim_layers: return "Breath, shivers, leans, glances and a softer swing on the hero";
-+    case Command::black_bars: return "The cutscenes' black bars: how opaque";
-+    case Command::lens_rain: return "Rain drops on the camera when it rains";
-+    case Command::reverb: return "The echo of rooms and tunnels";
-+    case Command::sound_quality: return "High: voices read on a curve (clearer); original: the PS2's straight line";
-+    case Command::sound_space: return "Wide: wider for speakers; headphones: out of the head, with the room's echoes";
-+    case Command::subtitles: return "The voiced lines' text (the Japanese ones come with the Enhanced Edition)";
-+    case Command::ai_voices: return "Lines the game leaves silent (the launcher gets them with the Enhanced Edition)";
-+    case Command::field_of_view: return "How wide the follow camera sees, in degrees across";
-+    case Command::first_person_fov: return "How wide the first-person view is (Triangle / right mouse held)";
-+    case Command::first_person_body: return "See the hero's own body and legs when looking down in first person";
-+    case Command::free_camera: return "On: the game's fixed cameras in their places; off: your camera everywhere";
-+    case Command::camera_orbit: return "Up / down circles the hero, or tilts as on the PS2";
-+    case Command::head_follow: return "The hero's head turns toward where the camera looks";
-+    case Command::mouse_look: return "The mouse turns the camera while playing";
-+    case Command::drive_steer: return "Car: W is the gas, A / D turn from where the car points; PS2: the stick picks the way";
-+    case Command::drive_back: return "While driving, the stick pulled back (S) brakes and backs the car up";
-+    case Command::keys_on_screen: return "Your keys at the left of the screen while playing (F10)";
-+    case Command::key_prompts: return "The game's texts show your keys or the PlayStation symbols";
-+    default: return "";
-+    }
-+}
-+
 +std::string entry_text(Command c, const Values &v, bool quit_armed) {
 +    switch (c) {
      case Command::resume: return "Resume";
@@ -2233,12 +2253,12 @@ index aa19dae..31e1cff 100644
 -    case Command::deinterlace: {
 -        static const char *const kNames[] = {"auto", "off", "blend"};
 -        return std::string("Deinterlace:  < ") + kNames[std::clamp(v.deinterlace, 0, 2)] + " >";
--    }
++        return std::string("Text and menus:  < ") + name(v.sharp_next) + " >";
+     }
 -    case Command::bilinear: {
 -        static const char *const kNames[] = {"auto", "off", "smooth", "sharp"};
 -        return std::string("Bilinear filter:  < ") + kNames[std::clamp(v.bilinear, -1, 2) + 1] + " >";
-+        return std::string("Text and menus:  < ") + name(v.sharp_next) + " >";
-     }
+-    }
 -    case Command::overscan: {
 +    case Command::fullscreen: return std::string("Full screen:  < ") + (v.fullscreen ? "on" : "off") + " >";
 +    case Command::keys: return "Key card (all keys at a glance)";
@@ -2295,8 +2315,9 @@ index aa19dae..31e1cff 100644
 -void Menu::set_picture_entries(bool usable) {
 -    picture_entries_ = usable;
 -    if (page_ == Page::main && !visible(selected_)) selected_ = 0;
--}
--
++    xs[Menu::kTabs] = x;
+ }
+ 
 -void Menu::set_bilinear_entry(bool usable) {
 -    bilinear_entry_ = usable;
 -    if (page_ == Page::main && !this->usable(selected_)) selected_ = 0;
@@ -2311,9 +2332,8 @@ index aa19dae..31e1cff 100644
 -void Menu::set_tex_pack_row(bool shown) {
 -    tex_pack_row_ = shown;
 -    if (page_ == Page::main && !visible(selected_)) selected_ = 0;
-+    xs[Menu::kTabs] = x;
- }
- 
+-}
+-
 -bool Menu::visible(int entry) const {
 -#ifndef PS2_NETPLAY
 -    if (kCommands[entry] == Command::lobby) return false;
@@ -2370,6 +2390,7 @@ index aa19dae..31e1cff 100644
 +            std::string squeezed;
 +            for (char ch : state)
 +                if (!(ch == ' ' && !squeezed.empty() && squeezed.back() == ' ')) squeezed += ch;
++            if (r.heading) { out.push_back({"- " + r.label + " -", v.recomp_note}); continue; }
 +            out.push_back({r.label + (squeezed.empty() ? "" : "   " + squeezed), r.detail.empty() ? v.recomp_note : r.detail});
 +        }
 +        out.push_back({back_text, "Back to the page before"});
@@ -2409,6 +2430,11 @@ index aa19dae..31e1cff 100644
 -        stop_capture();
 -        timed_out = true;
 -        return true;
+-    }
+-    const int sec = std::clamp((rem_ms + 999) / 1000, 1, 3);
+-    if (sec != capture_.last_shown_sec) {
+-        capture_.last_shown_sec = sec;
+-        return true;
 +std::string Menu::title() const {
 +    switch (page_) {
 +    case Page::graphics: return std::string("SETTINGS  ") + kTabNames[tab_];
@@ -2417,11 +2443,6 @@ index aa19dae..31e1cff 100644
 +    case Page::recomp: return "GAME";
 +    case Page::main: return "SETTINGS";
      }
--    const int sec = std::clamp((rem_ms + 999) / 1000, 1, 3);
--    if (sec != capture_.last_shown_sec) {
--        capture_.last_shown_sec = sec;
--        return true;
--    }
 -    return false;
 +    return "SETTINGS";
  }
@@ -2526,8 +2547,19 @@ index aa19dae..31e1cff 100644
 -    if (n <= 0) return;
      selected_ = (selected_ + delta % n + n) % n;
 -    while (page_ == Page::main && !usable(selected_)) selected_ = (selected_ + (delta < 0 ? n - 1 : 1)) % n;
++    // v0.10.57: a group's title on Settings > Debug is passed over, the way the cursor went
++    if (on_debug_tab() && delta != 0)
++        for (int guard = 0; guard < n && selected_ < static_cast<int>(heading_.size()) && heading_[static_cast<std::size_t>(selected_)]; ++guard)
++            selected_ = (selected_ + (delta > 0 ? 1 : -1) + n) % n;
      if (page_ == Page::keys) fit();
 -    if (page_ == Page::lobby) fit_lobby();
++}
++
++void Menu::set_recomp_headings(std::vector<char> headings) {
++    heading_ = std::move(headings);
++    if (!on_debug_tab()) return;
++    for (int guard = 0; guard < static_cast<int>(heading_.size()) && selected_ < static_cast<int>(heading_.size()) && heading_[static_cast<std::size_t>(selected_)]; ++guard)
++        ++selected_;
  }
  
  Command Menu::choose() {
@@ -2803,7 +2835,7 @@ index aa19dae..31e1cff 100644
      out.x = std::max(0, (window_width - out.width) / 2);
      out.y = std::max(0, (window_height - out.height) / 2);
      out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
-@@ -595,178 +907,100 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values,
+@@ -595,178 +919,101 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values,
      c.fill(0, out.height - frame, out.width, frame, kFrame);
      c.fill(0, 0, frame, out.height, kFrame);
      c.fill(out.width - frame, 0, frame, out.height, kFrame);
@@ -3033,6 +3065,7 @@ index aa19dae..31e1cff 100644
 +// The Recomp options page: the game's patches, the live ones switchable here (and in RawDangerPC.exe, same file).
 +void Menu::draw_recomp(int window_width, int window_height, const Values &values, Picture &out) {
 +    const bool ach = page_ == Page::achievements, tabs = page_ == Page::graphics;
++    const bool details = ach || on_debug_tab();   // v0.10.57: the highlighted line's whole text under the list (Settings > Debug too)
 +    const std::string kTitleText = ach ? "ACHIEVEMENTS - offline" : tabs ? "SETTINGS" : "GAME OPTIONS - switched while you play",
 +                      kHint = ach ? "Enter / Cross: switch on / off     Esc / Circle: back" : tabs ? "Enter: switch   Tab / Q / E / L1 / R1: tabs   Esc: back" : "Enter / Cross: switch     Esc / Circle: back",
 +                      kBuilt = ach ? "* unlocked. Kept next to the saves; nothing goes online" : "Also in RawDangerPC.exe (Recomp options)";
@@ -3049,7 +3082,7 @@ index aa19dae..31e1cff 100644
 +    const int n = std::min(all, shown_max);
 +    const int pad = 8, bar_h = ach ? 18 : 12, bar_pad = 5, chars = 62;
 +    const int units_w = 2 * pad + 2 * bar_pad + chars * 6;
-+    const int units_h = pad + 8 + 12 + (ach ? 8 : 0) + (tabs ? 16 : 0) + (n + 1) * bar_h + 3 + 11 + (ach ? 24 : 0) + 12 + 12 + 12 + 8 + pad;
++    const int units_h = pad + 8 + 12 + (ach ? 8 : 0) + (tabs ? 16 : 0) + (n + 1) * bar_h + 3 + 11 + (details ? 24 : 0) + 12 + 12 + 12 + 8 + pad;
 +    int s = std::clamp(std::min(window_height * 4 / 5 / units_h, window_width * 23 / 25 / units_w), 1, 6);
      out.width = units_w * s;
 -    out.height = page.height;
@@ -3061,7 +3094,7 @@ index aa19dae..31e1cff 100644
      out.x = std::max(0, (window_width - out.width) / 2);
      out.y = std::max(0, (window_height - out.height) / 2);
      out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
-@@ -776,232 +1010,466 @@ void Menu::draw_sound(int window_width, int window_height, const Values &values,
+@@ -776,232 +1023,468 @@ void Menu::draw_sound(int window_width, int window_height, const Values &values,
      c.fill(0, out.height - frame, out.width, frame, kFrame);
      c.fill(0, 0, frame, out.height, kFrame);
      c.fill(out.width - frame, 0, frame, out.height, kFrame);
@@ -3130,8 +3163,8 @@ index aa19dae..31e1cff 100644
 -            if (on) c.fill(value_x + b * block, y + text_dy, block - s, 7 * s, color);
 -            else c.fill(value_x + b * block, y + text_dy + text_dy, block - s, 2 * s, lit ? kBarDim : kDim);
 +    arrow_lo_.assign(static_cast<std::size_t>(n + 1), -1), arrow_mid_.assign(static_cast<std::size_t>(n + 1), -1), arrow_top_ = top_;
-+    const auto line = [&](int index, const std::string &left, const std::string &right, bool dim, const Values::Icon *icon = nullptr) {
-+        const bool lit = index == selected_;
++    const auto line = [&](int index, const std::string &left, const std::string &right, bool dim, const Values::Icon *icon = nullptr, bool heading = false) {
++        const bool lit = index == selected_ && !heading;
 +        if (const std::size_t lo = right.find("< "), hi = right.rfind(" >"); lo != std::string::npos && hi != std::string::npos && hi > lo) {
 +            const std::size_t slot = static_cast<std::size_t>(index >= all ? n : index - top_);
 +            const int rx = out.x + out.width - text_x - shown_text_width(s, right);
@@ -3141,7 +3174,7 @@ index aa19dae..31e1cff 100644
 +            }
 +        }
 +        if (lit) c.bar(pad * s, y, inner_w, bar_h * s, kBar);
-+        const std::uint32_t color = lit ? kBarText : dim ? kDim : kText;
++        const std::uint32_t color = heading ? kTitle : lit ? kBarText : dim ? kDim : kText;
 +        int tx = text_x;
 +        if (ach && index < all) {
 +            // the badge, a square as tall as the line (nearest pixel), then the name beside it
@@ -3168,7 +3201,7 @@ index aa19dae..31e1cff 100644
 +        c.text(text_x, y + 2 * s, s, ach ? "No achievements loaded" : tabs ? "Nothing else here: widescreen is in Display, the post processing in Picture" : "No options file (the game was not built by RawDangerPC.exe)", kDim);
 +    for (int r = 0; r < n; ++r) {
 +        const Values::RecompRow &row = values.recomp_rows[top_ + r];
-+        line(top_ + r, row.label, row.state, !row.live, row.icon);
++        line(top_ + r, row.heading ? "- " + row.label + " -" : row.label, row.state, !row.live, row.icon, row.heading);
      }
 -    y += page.space.gap * s;
 -    footer_y_ = out.y + y;
@@ -3190,9 +3223,11 @@ index aa19dae..31e1cff 100644
 -    c.text(text_x, y, s, fit_text(help, kSoundPageChars), kTitle);
 -    y += page.space.print * s;
 +    y += 6 * s;
-+    if (ach) {
-+        // the highlighted achievement: what it asks for (two lines of 62 letters, cut at a space)
++    if (details) {
++        // the highlighted achievement: what it asks for (two lines of 62 letters, cut at a space); on Settings > Debug the switch's
++        // whole description (v0.10.57: the lines themselves are cut at 40 letters)
 +        std::string d = selected_ < all ? values.recomp_rows[selected_].detail : std::string();
++        if (!ach && d.empty() && selected_ < all) d = values.recomp_rows[selected_].label;
 +        for (int k = 0; k < 2; ++k) {
 +            std::string part = d;
 +            if (part.size() > static_cast<std::size_t>(chars)) {
@@ -3715,7 +3750,7 @@ index aa19dae..31e1cff 100644
      out.width = units_w * s;
      out.height = units_h * s;
      out.x = std::max(0, (window_width - out.width) / 2);
-@@ -1013,8 +1481,72 @@ void Menu::draw_note(int window_width, int window_height, const std::string &tex
+@@ -1013,8 +1496,72 @@ void Menu::draw_note(int window_width, int window_height, const std::string &tex
      c.fill(0, out.height - frame, out.width, frame, kFrame);
      c.fill(0, 0, frame, out.height, kFrame);
      c.fill(out.width - frame, 0, frame, out.height, kFrame);
@@ -3791,10 +3826,10 @@ index aa19dae..31e1cff 100644
  
  }  // namespace quickmenu
 diff --git a/host/quickmenu.hpp b/host/quickmenu.hpp
-index ce461e4..e6823a1 100644
+index ce461e4..e6aaa2e 100644
 --- a/host/quickmenu.hpp
 +++ b/host/quickmenu.hpp
-@@ -6,80 +6,158 @@
+@@ -6,80 +6,159 @@
  // window lays over the game's picture: the WebGPU present pass (runtime/src/gs/gpu/overlay.hpp) or the SDL renderer. The game itself,
  // its saved pictures and its save states never see it.
  
@@ -3986,7 +4021,8 @@ index ce461e4..e6823a1 100644
 +        std::string label, state;  // "Widescreen 16:9", "on" / "off" / "built in"
 +        bool live = false;
 +        const Icon *icon = nullptr;  // achievements page: its badge (in colour when unlocked, grey while locked)
-+        std::string detail;          // achievements page: what it asks for, shown for the highlighted line
++        std::string detail;          // achievements page: what it asks for, shown for the highlighted line (v0.10.57: Debug too)
++        bool heading = false;        // v0.10.57: Settings > Debug: a group's title, not a switch (the cursor passes over it)
      };
 -    std::vector<LobbyRoom> lobby_rooms;
 -    // the Sound page
@@ -4003,7 +4039,7 @@ index ce461e4..e6823a1 100644
  };
  
  // The panel: straight (not premultiplied) RGBA, one std::uint32_t per pixel with red in the low byte, placed at x, y in window pixels.
-@@ -88,103 +166,124 @@ struct Picture {
+@@ -88,103 +167,127 @@ struct Picture {
      int width = 0, height = 0, x = 0, y = 0;
  };
  
@@ -4088,6 +4124,8 @@ index ce461e4..e6823a1 100644
 +    bool on_graphics_page() const { return page_ == Page::graphics; }
 +    void show_achievements() { main_selected_ = 5; page_ = Page::achievements; selected_ = 0; top_ = 0; }
 +    void set_recomp_rows(int count) { recomp_rows_ = count; }
++    // v0.10.57: which rows are a group's title (Settings > Debug); the cursor leaves one it lands on
++    void set_recomp_headings(std::vector<char> headings);
 +    int recomp_row() const { return selected_; }
 +    void show_recomp() { main_selected_ = 3; page_ = Page::graphics; tab_ = kGameTab; selected_ = 0; top_ = 0; }  // F3: Settings > Game
 +    // rawdanger-recomp: Settings is one page with tabs (Display, Picture, Sound, Controls, Game, Debug); Tab / Q / E / Page Up / Page Down
@@ -4179,6 +4217,7 @@ index ce461e4..e6823a1 100644
 +    bool native_ = false;   // the Settings panel's last size, so the Game tab has the same panel
 +    void draw_list(int window_width, int window_height, const Values &values, Picture &out);
 +    int recomp_rows_ = 0;
++    std::vector<char> heading_;   // v0.10.57: set_recomp_headings
 +    void draw_recomp(int window_width, int window_height, const Values &values, Picture &out);
 +    int main_selected_ = 0;    // the main page's highlight while the keys page is shown
 +    int key_rows_ = 0, top_ = 0;  // keys page: number of lines, first line shown
@@ -4219,7 +4258,7 @@ index 0d6c776..e0cfc90 100644
              ps2::Press press;
              if (ps2::parse_press(argv[++i], press)) ps2::g_options.presses.push_back(press);
 diff --git a/host/window.cpp b/host/window.cpp
-index 9aebbd7..8138923 100644
+index 9aebbd7..3904bdc 100644
 --- a/host/window.cpp
 +++ b/host/window.cpp
 @@ -2,7 +2,14 @@
@@ -4285,7 +4324,7 @@ index 9aebbd7..8138923 100644
  namespace {
  
  enum Button : std::uint16_t {
-@@ -141,17 +164,627 @@ void window_stage(const char *name) {
+@@ -141,17 +164,654 @@ void window_stage(const char *name) {
  // gets the focus back after the file changed). The arrow keys are the D-pad only: they used to push the left stick as well, and
  // a menu that reads both moved two entries for one press.
  keymap::Config g_keys = keymap::defaults();
@@ -4516,7 +4555,34 @@ index 9aebbd7..8138923 100644
 +                      kWarpRow = static_cast<std::size_t>(-61),        // v0.10.42: warp to a map (the game's own map loader): the map
 +                      kWarpGateRow = static_cast<std::size_t>(-62),    //   its gate
 +                      kWarpGoRow = static_cast<std::size_t>(-63),      //   go
-+                      kSlowWatchRow = static_cast<std::size_t>(-64);   // v0.10.43: the slow watchdog
++                      kSlowWatchRow = static_cast<std::size_t>(-64),   // v0.10.43: the slow watchdog
++                      kHeadingRow = static_cast<std::size_t>(-200),    // v0.10.57: a group's title (nothing to switch)
++                      kHiddenRow0 = static_cast<std::size_t>(-210);    // v0.10.57: kHiddenRow0 - n is kHiddenSwitches[n]
++// v0.10.57: Settings > Debug "From the next start": the project's switches read once at the start (environment variables, docs/DEBUG.md),
++// kept in keys.ini debug_env and set to 1 when the game starts again (a variable already set by hand is left as it is)
++struct HiddenSwitch { const char *env, *label, *detail; };
++constexpr HiddenSwitch kHiddenSwitches[] = {
++    {"PS2_HUD_LOG", "Log: HUD pieces", "Each piece of the HUD found in a bottom corner, its texture and place, twice a second"},
++    {"PS2_LIVEMAP_LOG", "Log: live map pages", "The live map: the game's page for the floor, and each page looked at when the hero is off it"},
++    {"PS2_SHADOW_LOG", "Log: characters' shadows", "The game's round shadow under the hero and the hips' point"},
++    {"PS2_SHADOW_FIT_LOG", "Log: the shadow's fit", "The shadow picture's fit round its casters (host call 209)"},
++    {"PS2_SHADOW_PASS_DIAG", "Shadow pass from above", "The shadow pass's batches drawn from far above (to see what casts a shadow)"},
++    {"PS2_CULL_CHECK", "Culling: checked", "The culling rules here checked against the game's own answer for each box, counts in the log"},
++    {"PS2_POST_LOG", "Log: picture effects", "Bloom, depth of field, motion blur, grade and contact shadows: what each pass did"},
++    {"PS2_RT_LOG", "Log: pictures drawn into", "Every picture the game draws into, each 120th frame (its place, size and format)"},
++    {"PS2_FILTER_LOG", "Log: the PS2 filter", "The game's colour filter pass (its tint and haze) each time it is set up"},
++    {"PS2_WET_LOG", "Log: wetness", "The hero's wetness, each thing worn and the wet look's amounts"},
++    {"PS2_TALK_LOG", "Log: who speaks", "Who speaks a line (the lips and the listeners' heads)"},
++    {"PS2_HERO_BONES_LOG", "Log: the hero's bones", "The hero's bones each frame (heavy)"},
++    {"PS2_MESH_SHADOW_LOG", "Log: shadow batches", "The vector batches the shadows are read from"},
++    {"PS2_PROMPT_DIAG", "Log: key prompt font", "How the font page the key names are written with is found"},
++    {"PS2_SPU2_COUNT", "Log: sound chip", "The sound chip's voices playing, a second at a time"},
++    {"PS2_TRAP_UNMAPPED", "Trap bad memory reads", "The first reads of an address that is not memory, with the registers and the calls that led there (crash hunting)"},
++};
++bool debug_env_has(const std::string &env) {
++    const std::string list = "," + g_keys.debug_env + ",";
++    return list.find("," + env + ",") != std::string::npos;
++}
 +std::size_t g_warp_pick = 0;   // v0.10.42: the Debug page's warp: the map (an index in ps2::warp_maps()) and the gate
 +int g_warp_gate = 0;
 +// (v0.10.29) the Debug rows of the merge's GPU changes: kGpuSwitchRow0 - n is switch n
@@ -4916,7 +4982,7 @@ index 9aebbd7..8138923 100644
  bool g_look_forced = false;
  constexpr int kOverscanCount = 5;  // 0=off, 1=3%, 2=5%, 3=7%, 4=10%
  int g_overscan = 0;
-@@ -159,14 +792,44 @@ int g_overscan = 0;
+@@ -159,14 +819,44 @@ int g_overscan = 0;
  // the Bilinear filter works on the soft and crisp looks only: the sharp ones (bit 2) enlarge with their own cubic
  bool look_filters() { return !(g_look & 4); }
  
@@ -4964,7 +5030,7 @@ index 9aebbd7..8138923 100644
  std::string g_game_title;  // optional PS2_WINDOW_TITLE, supplied by the launcher
  std::string g_notice_text;
  const char *const kStartNotice = "F1 = menu";  // the title for the first 30 s
-@@ -183,14 +846,37 @@ constexpr int kBeepVolumeKind = 5;  // the Sound page: how loud it is now
+@@ -183,14 +873,37 @@ constexpr int kBeepVolumeKind = 5;  // the Sound page: how loud it is now
  // drawing the last picture with the panel over it. The game's controller ports get nothing while it is open, and after it a port gets
  // nothing until its buttons are all let go (the Enter or Cross that chose "Resume" must not reach the game).
  quickmenu::Menu g_menu;
@@ -5008,7 +5074,7 @@ index 9aebbd7..8138923 100644
  // The quick menu's Sound page. The settings themselves are g_keys' (keys.ini).
  std::vector<std::string> g_sound_devices;  // the PC's output devices, as SDL names them
  std::string g_sound_open;     // the device that plays, as keys.ini writes it; "" is the system's default
-@@ -216,10 +902,713 @@ bool g_sharp_locked = false;
+@@ -216,10 +929,744 @@ bool g_sharp_locked = false;
  // A short note drawn over the picture for a moment after the menu is closed ("Saved", "Loaded"): the menu asked for a quick save or load
  bool g_note_wanted = false;  // a save or load was asked by the menu: the next message about it is shown over the picture
  std::string g_note_text;  // not empty while the note is up
@@ -5497,8 +5563,38 @@ index 9aebbd7..8138923 100644
 +bool game_font(const std::string &text, Tex &out) {
 +    std::uint32_t psm = 0, w = 0, h = 0, ppsm = 0, pw = 0, ph = 0;
 +    std::vector<std::uint32_t> sheet, pal;
-+    if (!ps2::kept_upload(0x370Fu, 8, psm, w, h, sheet) || psm != 0x14 || w < 384 || h < 384) return false;
-+    if (!ps2::kept_upload(0x390Fu, 1, ppsm, pw, ph, pal) || ppsm != 0 || pw < 8 || ph < 2) return false;
++    // v0.10.57 (a note: "fix possible corruption with the map name"): the last uploads at those blocks are not always the font (the
++    // game moves its texts' sheet, a TV report's pictures land there): a sheet is taken only when it reads as the font (the space's
++    // cell empty, the capitals' cells inked and wider than the full stop's), and the last one that did is kept for later
++    static std::vector<std::uint32_t> good_sheet, good_pal;
++    static std::uint32_t good_w = 0, good_pw = 0;
++    const bool got = ps2::kept_upload(0x370Fu, 8, psm, w, h, sheet) && psm == 0x14 && w >= 384 && h >= 384 &&
++                     ps2::kept_upload(0x390Fu, 1, ppsm, pw, ph, pal) && ppsm == 0 && pw >= 8 && ph >= 2;
++    const auto reads_as_font = [&] {
++        const auto ink = [&](int ch) {
++            int left = 24, right = -1;
++            for (int y = 0; y < 24; ++y)
++                for (int x = 0; x < 24; ++x) {
++                    const std::uint32_t i = sheet[static_cast<std::size_t>((ch / 16) * 24 + y) * w + (ch % 16) * 24 + x] & 15u;
++                    if ((pal[static_cast<std::size_t>(i / 8) * pw + i % 8] >> 24) > 40) left = std::min(left, x), right = std::max(right, x);
++                }
++            return right < 0 ? 0 : right - left + 1;
++        };
++        if (ink(' ') != 0 || ink('.') == 0) return false;
++        for (const char ch : {'A', 'E', 'M', 'W', 'a', 'o', '0', '7'})
++            if (ink(ch) < 4 || ink(ch) <= ink('.')) return false;
++        return true;
++    };
++    if (got && reads_as_font()) {
++        good_sheet = sheet, good_pal = pal, good_w = w, good_pw = pw;
++    } else {
++        if (good_sheet.empty()) return false;
++        if (got) {
++            static bool told = false;
++            if (!told) told = true, std::fprintf(stderr, "[live map] the game's font blocks hold something else now: the floor's name from the last font seen\n");
++        }
++        sheet = good_sheet, pal = good_pal, w = good_w, pw = good_pw;
++    }
 +    std::uint32_t colours[16];
 +    for (int i = 0; i < 16; ++i) {
 +        const std::uint32_t c = pal[static_cast<std::size_t>(i / 8) * pw + i % 8];
@@ -5640,7 +5736,8 @@ index 9aebbd7..8138923 100644
 +    const bool changed = g_showing != visible || file != g_key || std::fabs(x - g_last_x) > 0.25f || std::fabs(y - g_last_y) > 0.25f || rebuilt ||
 +                         std::fabs(std::remainder(g_angle - g_view.angle, 6.2831853f)) > 0.01f ||
 +                         std::fabs(std::remainder(face - g_view.face, 6.2831853f)) > 0.03f || std::fabs(g_fade - g_fade_shown) > 0.02f ||
-+                         g_view.size != g_keys.live_map || g_view.zoom != g_keys.live_map_zoom || g_view.corner != g_keys.live_map_corner;
++                         g_view.size != g_keys.live_map || g_view.zoom != g_keys.live_map_zoom || g_view.corner != g_keys.live_map_corner ||
++                         g_view.opacity != static_cast<int>(g_keys.live_map_opacity * g_fade) || g_view.title.empty() == (g_keys.live_map_name && !g_title.empty());   // (v0.10.57: the opacity and the name's bar changed while it stood still)
 +    g_showing = visible;
 +    if (!changed) return false;
 +    if (visible && ++g_paint_wait < 2 && file == g_key && !rebuilt && std::fabs(g_fade - g_fade_shown) < 0.2f) return false;   // (every second frame)
@@ -5654,7 +5751,7 @@ index 9aebbd7..8138923 100644
 +    g_view.size = g_keys.live_map, g_view.zoom = g_keys.live_map_zoom, g_view.corner = g_keys.live_map_corner;
 +    g_view.opacity = static_cast<int>(g_keys.live_map_opacity * g_fade);
 +    if (file != g_view_key) g_view_key = file, g_title = page_title(entry);
-+    g_view.title = g_title;
++    g_view.title = g_keys.live_map_name ? g_title : std::string();   // (v0.10.57: Settings: the bar with the floor's name left out)
 +    static std::uint64_t font_tried = 0;
 +    // (until the game has uploaded its font, the window's own; asked again once a second)
 +    if (g_title != g_title_tex_for || (g_title_tex.px.empty() && now >= font_tried + 60)) {
@@ -5722,7 +5819,7 @@ index 9aebbd7..8138923 100644
  std::uint64_t g_script_extra = 0;  // the pad script's clock goes on while the menu is open (the game's frames stand still)
  
  void refresh_title() {
-@@ -340,6 +1729,38 @@ const char *pad_kind(SDL_GameController *pad) {
+@@ -340,6 +1787,38 @@ const char *pad_kind(SDL_GameController *pad) {
  
  const char *or_unknown(const char *name) { return name ? name : "a controller"; }
  
@@ -5761,7 +5858,7 @@ index 9aebbd7..8138923 100644
  struct ControllerDevice {
      int device_index = -1;
      SDL_JoystickID instance_id = -1;
-@@ -675,9 +2096,12 @@ void play_pad_script() {
+@@ -675,9 +2154,12 @@ void play_pad_script() {
  
  // --- the key file and the key card ---
  
@@ -5776,7 +5873,7 @@ index 9aebbd7..8138923 100644
      if ((SDL_GetRelativeMouseMode() == SDL_TRUE) != want) SDL_SetRelativeMouseMode(want ? SDL_TRUE : SDL_FALSE);
      g_mouse_sum_x = g_mouse_sum_y = 0;
      g_mouse_vx = g_mouse_vy = 0.0;
-@@ -692,6 +2116,16 @@ void remember_keys_time() {
+@@ -692,6 +2174,16 @@ void remember_keys_time() {
  void sound_settings_changed();
  
  // Reads keys.ini; writes it with the defaults when it is missing. A line that cannot be read is logged and ignored.
@@ -5793,7 +5890,7 @@ index 9aebbd7..8138923 100644
  void load_keys() {
      std::string text;
      bool have = false;
-@@ -701,6 +2135,15 @@ void load_keys() {
+@@ -701,6 +2193,15 @@ void load_keys() {
          while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0) text.append(buffer, n);
          std::fclose(f);
          have = true;
@@ -5809,7 +5906,7 @@ index 9aebbd7..8138923 100644
      } else if (std::FILE *out = ps2::os::open(g_keys_path, "w")) {
          const std::string defaults = keymap::default_file_text();
          std::fwrite(defaults.data(), 1, defaults.size(), out);
-@@ -722,6 +2165,58 @@ void load_keys() {
+@@ -722,6 +2223,58 @@ void load_keys() {
      }
      for (const std::string &p : problems) std::fprintf(stderr, "[keys] %s, %s\n", g_keys_path.c_str(), p.c_str());
      g_keys = config;
@@ -5868,7 +5965,7 @@ index 9aebbd7..8138923 100644
      ps2::set_deinterlace_mode(config.deinterlace);
      if (!g_look_forced && config.look >= 0) g_look = config.look;
      g_keys.look = g_look;
-@@ -877,6 +2372,20 @@ void show_key_card(const char *why) {
+@@ -877,6 +2430,20 @@ void show_key_card(const char *why) {
  
  // A stick pushed by keys: all the way in a direction; two keys make a diagonal that is as far from the middle as a straight push
  // (not 1.4 times as far, which the game would take as a push past the stick's circle).
@@ -5889,7 +5986,7 @@ index 9aebbd7..8138923 100644
  void push_stick(int dx, int dy, std::uint8_t &x, std::uint8_t &y) {
      const bool diagonal = dx != 0 && dy != 0;
      if (dx) x = diagonal ? static_cast<std::uint8_t>(0x80 + dx * 90) : (dx < 0 ? 0x00 : 0xFF);
-@@ -884,6 +2393,138 @@ void push_stick(int dx, int dy, std::uint8_t &x, std::uint8_t &y) {
+@@ -884,6 +2451,138 @@ void push_stick(int dx, int dy, std::uint8_t &x, std::uint8_t &y) {
  }
  
  // the mouse as a stick: how fast it moves, sampled every 16 ms (the window thread runs more often than the game's frames)
@@ -6028,7 +6125,7 @@ index 9aebbd7..8138923 100644
  void mouse_stick_value(std::uint8_t &x, std::uint8_t &y) {
      const Uint32 now = SDL_GetTicks();
      const Uint32 dt = now - g_mouse_sample;
-@@ -941,12 +2582,22 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
+@@ -941,12 +2640,22 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
      for (const auto &b : kButtons)
          if (any(b.action)) pressed |= b.mask;
      if (any(keymap::Rage)) pressed |= kL3 | kR3;
@@ -6051,10 +6148,16 @@ index 9aebbd7..8138923 100644
      push_stick(rdx, rdy, rx, ry);
      if (ldx || ldy) {
          g_last_dx = ldx;
-@@ -958,6 +2609,80 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
+@@ -958,16 +2667,90 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
          const bool walking = ldx || ldy;
          push_stick(walking ? ldx : g_last_dx, walking ? ldy : g_last_dy, rx, ry);
      }
+-    if (g_keys.mouse_stick) {
+-        std::uint8_t mx = 0x80, my = 0x80;
+-        mouse_stick_value(mx, my);
+-        std::uint8_t &sx = g_keys.mouse_stick == 1 ? lx : rx, &sy = g_keys.mouse_stick == 1 ? ly : ry;
+-        if (sx == 0x80) sx = mx;
+-        if (sy == 0x80) sy = my;
 +    // rawdanger-recomp: mouse look while playing (the pointer is caught in the window then, and free again in menus)
 +    ps2::set_camera_orbit(g_keys.camera_orbit != 0);
 +    ps2::set_free_camera(g_keys.free_camera != 0);
@@ -6068,7 +6171,10 @@ index 9aebbd7..8138923 100644
 +    if (g_force_vblanks > 0 && debug_steps().set) {
 +        const std::uint32_t g = ps2::ld32(debug_steps().pointer);
 +        if (g >= 0x100000u && g < 0x2000000u) ps2::st32(g + debug_steps().offset, static_cast<std::uint32_t>(g_force_vblanks));
-+    }
+     }
+-}
+-
+-bool pad_bind_pressed(SDL_GameController *pad, const keymap::PadBind &bind, std::uint8_t *pressure = nullptr) {
 +    if (g_keep_hero || g_noclip.load()) heal_hero();
 +    noclip_step();
 +    // (v0.10.33-v0.10.36 showed a tip once a session, "F1 opens the settings...": taken out in v0.10.37, asked for; the settings are
@@ -6129,10 +6235,20 @@ index 9aebbd7..8138923 100644
 +            if (ry == 0x80) ry = sy;
 +        }
 +    }
-     if (g_keys.mouse_stick) {
-         std::uint8_t mx = 0x80, my = 0x80;
-         mouse_stick_value(mx, my);
-@@ -992,6 +2717,20 @@ bool pad_bind_pressed(SDL_GameController *pad, const keymap::PadBind &bind, std:
++    if (g_keys.mouse_stick) {
++        std::uint8_t mx = 0x80, my = 0x80;
++        mouse_stick_value(mx, my);
++        std::uint8_t &sx = g_keys.mouse_stick == 1 ? lx : rx, &sy = g_keys.mouse_stick == 1 ? ly : ry;
++        if (sx == 0x80) sx = mx;
++        if (sy == 0x80) sy = my;
++    }
++}
++
++bool pad_bind_pressed(SDL_GameController *pad, const keymap::PadBind &bind, std::uint8_t *pressure = nullptr) {
+     if (!pad || bind.kind == keymap::PadBindKind::None || bind.code < 0) return false;
+     switch (bind.kind) {
+     case keymap::PadBindKind::Button:
+@@ -992,6 +2775,20 @@ bool pad_bind_pressed(SDL_GameController *pad, const keymap::PadBind &bind, std:
      }
  }
  
@@ -6153,7 +6269,7 @@ index 9aebbd7..8138923 100644
  void poll_port(int port) {
      static bool plugged[4] = {};
      SDL_GameController *pad = g_pads[port];
-@@ -1002,22 +2741,15 @@ void poll_port(int port) {
+@@ -1002,22 +2799,15 @@ void poll_port(int port) {
      std::uint16_t pressed = 0;
      std::uint8_t l2 = 0xFF, r2 = 0xFF;
      std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
@@ -6185,45 +6301,23 @@ index 9aebbd7..8138923 100644
          // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
          // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
          // already have reached the game: the way is Select first.) A Select of the keyboard (Tab) is not held back.
-@@ -1026,36 +2758,172 @@ void poll_port(int port) {
+@@ -1026,35 +2816,171 @@ void poll_port(int port) {
          const bool sel = pad_bind_pressed(pad, g_keys.pad_inputs[keymap::Select]);
          const bool st = pad_bind_pressed(pad, g_keys.pad_inputs[keymap::Start]);
          const Uint32 now = SDL_GetTicks();
 -        if (ps2::g_options.netplay_enabled) {
 -            if (sel) pressed |= kSelect;
 -            select_since[port] = select_tap_until[port] = 0;
--            select_combo[port] = false;
 +        bool select_to_game = false;
 +        if (sel) {
 +            if (!select_since[port]) select_since[port] = now ? now : 1;
 +            if (st) select_combo[port] = true;
 +            select_to_game = !select_combo[port] && now - select_since[port] >= 300;
-         } else {
--            bool select_to_game = false;
--            if (sel) {
--                if (!select_since[port]) select_since[port] = now ? now : 1;
--                if (st) select_combo[port] = true;
--                select_to_game = !select_combo[port] && now - select_since[port] >= 300;
--            } else {
--                if (select_since[port] && !select_combo[port]) select_tap_until[port] = now + 80;
--                select_since[port] = 0;
--                select_combo[port] = false;
--            }
--            if (select_to_game || static_cast<Sint32>(select_tap_until[port] - now) > 0) pressed |= kSelect;
--            if (sel && st) pressed &= ~kStart;
--        }
--        std::uint8_t l2_p = 0xFF, r2_p = 0xFF;
--        if (!(pressed & kL2) && pad_bind_pressed(pad, g_keys.pad_inputs[keymap::L2], &l2_p)) {
--            pressed |= kL2;
--            l2 = l2_p;
--        }
--        if (!(pressed & kR2) && pad_bind_pressed(pad, g_keys.pad_inputs[keymap::R2], &r2_p)) {
--            pressed |= kR2;
--            r2 = r2_p;
++        } else {
 +            if (select_since[port] && !select_combo[port]) select_tap_until[port] = now + 80;
 +            select_since[port] = 0;
-+            select_combo[port] = false;
-         }
+             select_combo[port] = false;
++        }
 +        if (select_to_game || static_cast<Sint32>(select_tap_until[port] - now) > 0) pressed |= back_mask;
 +        if (sel && st) pressed &= static_cast<std::uint16_t>(~start_mask);
 +        // a trigger works its pad button (L2 / R2 by default, with the pressure); on another button it is a plain press
@@ -6237,9 +6331,9 @@ index 9aebbd7..8138923 100644
 +        };
 +        trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT, keymap::kPadTriggerLeft);
 +        trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, keymap::kPadTriggerRight);
-         stick(pad, SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, lx, ly);
-         stick(pad, SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, rx, ry);
-     }
++        stick(pad, SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, lx, ly);
++        stick(pad, SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, rx, ry);
++    }
 +    // v0.10.33: the pointer on the game's pause box: over a row moves its cursor there, a left click chooses it (Cross)
 +    if (port == 0 && !g_menu.is_open() && native_pause() && pause_rows::cursor() >= 0) {
 +        static int last_x = -1, last_y = -1;
@@ -6276,15 +6370,30 @@ index 9aebbd7..8138923 100644
 +            }
 +        } else if (fresh & kDown) {
 +            g_title_quit = false;   // (the Down goes to the game: OPTION -> START GAME)
-+        } else {
+         } else {
+-            bool select_to_game = false;
+-            if (sel) {
+-                if (!select_since[port]) select_since[port] = now ? now : 1;
+-                if (st) select_combo[port] = true;
+-                select_to_game = !select_combo[port] && now - select_since[port] >= 300;
+-            } else {
+-                if (select_since[port] && !select_combo[port]) select_tap_until[port] = now + 80;
+-                select_since[port] = 0;
+-                select_combo[port] = false;
 +            if (fresh & kUp) g_title_quit = false;
 +            else if (fresh & kCross) {
 +                std::fprintf(stderr, "[menu] Quit to desktop (EXIT on the title screen): the memory card is written, the game ends\n");
 +                ps2::flush_memory_card();
 +                ps2::halt("quit from the title screen");
-+            }
+             }
+-            if (select_to_game || static_cast<Sint32>(select_tap_until[port] - now) > 0) pressed |= kSelect;
+-            if (sel && st) pressed &= ~kStart;
 +            pressed = 0;
-+        }
+         }
+-        std::uint8_t l2_p = 0xFF, r2_p = 0xFF;
+-        if (!(pressed & kL2) && pad_bind_pressed(pad, g_keys.pad_inputs[keymap::L2], &l2_p)) {
+-            pressed |= kL2;
+-            l2 = l2_p;
 +        static int told = -1;
 +        const int state = on ? (g_title_quit ? 2 : 1) : (title_screen() ? 3 : 0);   // (3: its other lists, or the menu open: only higher)
 +        if (state != told) told = state, ps2::set_title_row(state);
@@ -6335,7 +6444,10 @@ index 9aebbd7..8138923 100644
 +                g_f1_to_box = 0;
 +                open_menu("key F1 (the pause box did not open)");
 +            }
-+        }
+         }
+-        if (!(pressed & kR2) && pad_bind_pressed(pad, g_keys.pad_inputs[keymap::R2], &r2_p)) {
+-            pressed |= kR2;
+-            r2 = r2_p;
 +    }
 +    // rawdanger-recomp: Cross on the game's own "PC settings" line, or Select anywhere on its Options screen, opens the PC settings
 +    // in the screen's look (the game does not get the button)
@@ -6364,7 +6476,9 @@ index 9aebbd7..8138923 100644
 +                g_noclip_rise = (kup ? 1 : 0) - (kdown ? 1 : 0);
 +                pressed &= static_cast<std::uint16_t>(~kCross);
 +            }
-+        }
+         }
+-        stick(pad, SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, lx, ly);
+-        stick(pad, SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, rx, ry);
 +        g_noclip_fast = (pressed & kL2) != 0;
 +        g_noclip_slow = (pressed & kR2) != 0;
 +        if (std::abs(g_noclip_x.load()) < 24) g_noclip_x = 0;
@@ -6379,11 +6493,10 @@ index 9aebbd7..8138923 100644
 +        }
 +        pressed &= ~(kL1 | kR1 | kL2);
 +        l2 = 0xFF;
-+    }
+     }
      if (g_menu.is_open()) g_block_input[port] = true;
      if (g_block_input[port]) {
-         if (!pressed) g_block_input[port] = false;  // all let go: from the next pass on the game gets this port again
-@@ -1066,6 +2934,10 @@ void poll_port(int port) {
+@@ -1066,6 +2992,10 @@ void poll_port(int port) {
          rumble(port);  // while the game waits its rumble is not sent again, so it stops after 200 ms
      }
      static std::uint64_t last[4] = {~0ull, ~0ull, ~0ull, ~0ull};
@@ -6394,7 +6507,7 @@ index 9aebbd7..8138923 100644
      const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
                                  (static_cast<std::uint64_t>(ly) << 40) | (static_cast<std::uint64_t>(l2) << 48) | (static_cast<std::uint64_t>(r2) << 56);
      if (state == last[port]) return;
-@@ -1080,6 +2952,13 @@ void poll_port(int port) {
+@@ -1080,6 +3010,13 @@ void poll_port(int port) {
                       static_cast<unsigned long long>(ps2::frames_run()), port + 1, pressed, names.empty() ? " none" : names.c_str(), lx, ly, rx, ry,
                       pressed & kL2 ? l2 : 0, pressed & kR2 ? r2 : 0);
      }
@@ -6408,7 +6521,7 @@ index 9aebbd7..8138923 100644
      ps2::set_pad_pressure(8, l2, port);
      ps2::set_pad_pressure(9, r2, port);
      ps2::set_pad_buttons(pressed, port);
-@@ -1102,28 +2981,23 @@ void rewrite_keys_file(const std::function<std::string(const std::string &)> &ch
+@@ -1102,28 +3039,23 @@ void rewrite_keys_file(const std::function<std::string(const std::string &)> &ch
          text = keymap::default_file_text();
      }
      text = change(text);
@@ -6444,7 +6557,7 @@ index 9aebbd7..8138923 100644
      g_notice_text = std::string("Picture look (F2): ") + keymap::look_name(g_look);
      g_notice_until = SDL_GetTicks() + 4000;
      refresh_title();
-@@ -1172,68 +3046,493 @@ void show_panel(const quickmenu::Picture *p) {
+@@ -1172,68 +3104,524 @@ void show_panel(const quickmenu::Picture *p) {
  }
  
  // Makes the panel (the menu, or the note after it) for the window's size and hands it to the one who draws (or takes it away).
@@ -6707,149 +6820,169 @@ index 9aebbd7..8138923 100644
 +                v.recomp_rows.push_back(row);
 +            }
 +            // v0.9.5: the test switches live on their own tab (Settings > Debug), kept in every build for reports and tests
-+            const auto debug_row = [&](std::size_t kind, const std::string &label, const std::string &state) {
++            const auto debug_row = [&](std::size_t kind, const std::string &label, const std::string &state, const std::string &detail = std::string()) {
 +                g_recomp_row_section.push_back(kind);
 +                quickmenu::Values::RecompRow row;
 +                row.label = label;
 +                row.live = true;
 +                row.state = state;
++                row.detail = detail;   // (v0.10.57: shown under the list for the highlighted line)
 +                v.recomp_rows.push_back(row);
 +            };
 +            if (g_menu.on_debug_tab()) {
++                // v0.10.57 (a note: "re-arrange debug toggles, it's not tidy"): in groups under a title each, a short name per line and
++                // its whole description under the list for the highlighted line; the live map's settings went to Settings (the
++                // game's Options), and the project's switches read at the start (PS2_..._LOG and the like) are here, for the next start
 +                v.recomp_rows.clear();
 +                g_recomp_row_section.clear();
++                const auto on_off = [](bool on) { return std::string(on ? "<  on  >" : "<  off >"); };
++                const auto group = [&](const std::string &title) {
++                    g_recomp_row_section.push_back(kHeadingRow);
++                    quickmenu::Values::RecompRow row;
++                    row.label = title;
++                    row.heading = true;
++                    v.recomp_rows.push_back(row);
++                };
++                // -- what is on the screen, and reports
++                group("SCREEN AND REPORTS");
 +                static const char *const kViews[] = {"<  the game's  >", "<  AO alone  >", "<  depth  >", "<  the hero's capsules  >"};
-+                debug_row(kViewRow, "Picture shown", kViews[std::clamp(ps2::debug_view(), 0, 3)]);
-+                debug_row(kStatsRow, "Stats on screen (FPS, CPU, GPU, scene)", g_stats_on ? "<  on  >" : "<  off >");
-+                {
-+                    static const char *const kFrameViews[] = {"<  the picture  >", "<  gaps (magenta, cyan)  >", "<  depth moved  >", "<  bones (a colour each)  >",
-+                                                              "<  moving things (a colour each)  >", "<  the HUD kept (green)  >"};
-+                    debug_row(kFrameViewRow, "Frame generation: what the made pictures show", kFrameViews[std::clamp(ps2::frame_generation_view(), 0, 5)]);
-+                    debug_row(kFrameLogRow, "Frame generation: each step in the log", ps2::frame_generation_log() ? "<  on  >" : "<  off >");
-+                    debug_row(kFrameHudRow, "Frame generation: the HUD's boxes", ps2::frame_generation_hud_mask() ? "<  only its own pixels stay  >" : "<  kept whole  >");
-+                    debug_row(kFrameFillRow, "Frame generation: the gaps behind what moved aside", ps2::frame_generation_fill_before() ? "<  from the step before  >" : "<  stretched from beside  >");
-+                    debug_row(kFrameObjectsRow, "Frame generation: move the things that moved (not characters)", ps2::frame_generation_objects() ? "<  on  >" : "<  off >");
-+                    debug_row(kFrameObjectsListRow, "Frame generation: each moved thing in the log", ps2::frame_generation_objects_list() ? "<  on  >" : "<  off >");
-+                    debug_row(kSavePicturesRow, "Save the next 6 pictures as shown (with SMAA's and frame generation's maps; for reports)", "now");
-+                }
-+                if (debug_info().set) debug_row(kInfoRow, "Where am I (scene, camera, place, wetness: for reports)", "show");
++                debug_row(kViewRow, "Picture shown", kViews[std::clamp(ps2::debug_view(), 0, 3)], "Picture shown: the game's, the ambient occlusion alone, the depth, or the wet look's capsules");
++                debug_row(kStatsRow, "Stats on screen", on_off(g_stats_on), "Stats on screen: pictures a second, CPU, GPU and the scene");
++                if (debug_info().set) debug_row(kInfoRow, "Where am I", "show", "Where am I: the scene, camera, place and wetness, on the screen and in the log (for reports)");
++                debug_row(kRecordAskRow, "F9: ask what is tested", on_off(g_keys.record_ask != 0), "F9 recordings: ask what is tested first (notes.txt)");
++                debug_row(kRecordPicturesRow, "F9: keep the pictures", on_off(g_keys.record_pictures != 0), "F9 recordings: keep the pictures (off: a few MB, data and states only)");
++                debug_row(kSlowWatchRow, "Slow watchdog", on_off(g_keys.slow_watch != 0),
++                          "Slow watchdog: four slow seconds write a report (the state, slow.txt with the numbers and the map, a 5 s profile)");
++                debug_row(kLowResRow, "Low resolution (tests)", on_off(g_keys.low_res != 0),
++                          std::string("Low resolution for quick tests: 1x from the next start (now ") + std::to_string(g_scale_now == keymap::kScaleAuto ? 0 : g_scale_now) +
++                              "x), the occlusion, effects and frame generation off at once");
++                debug_row(kSavePicturesRow, "Save the next 6 pictures", "now", "Save the next 6 pictures as shown (with SMAA's and frame generation's maps; for reports)");
++                // -- the hero
++                if (debug_hero().set || ps2::hero_wetness() >= 0.0f || ps2::head_follow_available() || debug_steps().set) group("THE HERO");
 +                if (debug_hero().set && noclip_config().set)
-+                    debug_row(kNoclipRow, "Noclip: fly through walls (Ctrl+N; left stick along the camera, Space / R1 up, Left Ctrl / X / L1 down, L2 faster, R2 slower, PageUp / PageDown the speed)", g_noclip.load() ? "<  on  >" : "<  off >");
++                    debug_row(kNoclipRow, "Noclip", on_off(g_noclip.load()),
++                              "Noclip: fly through walls (Ctrl+N; left stick along the camera, Space / R1 up, Left Ctrl / X / L1 down, L2 faster, R2 slower, PageUp / PageDown the speed)");
 +                if (debug_hero().set) {
-+                    debug_row(kHealRow, "Heal, warm and dry the hero", "now");
-+                    debug_row(kKeepRow, "Keep the hero healthy and warm", g_keep_hero ? "<  on  >" : "<  off >");
-+                    if (debug_text_config().set)   // v0.10.29
-+                        debug_row(kDebugTextRow, "Developers' debug text: the camera's direction, the rail walkers' nodes and speed, as the game prints them",
-+                                  g_debug_text ? "<  on  >" : "<  off >");
-+                    if (debug_models_config().set)   // v0.10.29
-+                        debug_row(kDebugModelsRow, "Developers' debug models: the map's collision, water and event triggers drawn over the world",
-+                                  g_debug_models ? "<  on  >" : "<  off >");
++                    debug_row(kHealRow, "Heal, warm and dry him", "now", "Heal, warm and dry the hero");
++                    debug_row(kKeepRow, "Keep him healthy and warm", on_off(g_keep_hero), "Keep the hero healthy and warm");
 +                }
 +                if (ps2::hero_wetness() >= 0.0f || ps2::head_follow_available()) {
-+                    debug_row(kDryRow, "Dry the hero's clothes", "now");
-+                    debug_row(kSoakRow, "Soak the hero's clothes", "now");
++                    debug_row(kDryRow, "Dry his clothes", "now", "Dry the hero's clothes");
++                    debug_row(kSoakRow, "Soak his clothes", "now", "Soak the hero's clothes");
 +                }
 +                if (ps2::head_follow_available()) {
 +                    const float f = ps2::wet_force();
-+                    debug_row(kWetForceRow, "Wet look: wetness shown", f < 0.0f ? "<  the game's  >" : "<  " + std::to_string(static_cast<int>(f * 100.0f + 0.5f)) + " %  >");
-+                    debug_row(kWetShowRow, "Wet look: show the hero's capsules", ps2::wet_show() ? "<  on  >" : "<  off >");
-+                    const float t = ps2::head_test();
-+                    debug_row(kAnimGainRow, "Body language: the layers' size", ps2::anim_gain() > 1.5f ? "<  x4 (to see them)  >" : "<  as made  >");
-+                    debug_row(kHeadTestRow, "Head follows camera: a fixed turn", t == 0.0f ? "<  off  >" : "<  " + std::to_string(static_cast<int>(std::lround(t * 57.29578f))) + " deg  >");
-+                    static const char *const kSoftModes[] = {"<  off  >", "<  on  >", "<  the nearest held up (to see it)  >", "<  everyone's held up  >",
-+                                                             "<  the nearest shaken (a test of the springs)  >"};
-+                    debug_row(kSoftRow, "Soft regions (a bust's sides, long hair; with Body language)", kSoftModes[std::clamp(ps2::soft_mode(), 0, 4)]);
-+                    debug_row(kSoftMarkRow, "Soft regions: give the nearest character's model a bust (again: take it away)", "now");
-+                    debug_row(kSoftLogRow, "Soft regions: each model, region and swing in the log", ps2::soft_log() ? "<  on  >" : "<  off >");
-+                    debug_row(kRecordAskRow, "F9 recordings: ask what is tested first (notes.txt)", g_keys.record_ask ? "<  on  >" : "<  off >");
-+                    debug_row(kRecordPicturesRow, "F9 recordings: keep the pictures (off: a few MB, data and states only)", g_keys.record_pictures ? "<  on  >" : "<  off >");
-+                    debug_row(kGameMessageRow, "Messages: show one in the game's own window (" + std::to_string(ps2::game_messages_shown()) + " shown" +
-+                                  (ps2::game_messages_waiting() ? ", " + std::to_string(ps2::game_messages_waiting()) + " waiting for the window" : std::string()) + ")", "< show >");
-+                    {
-+                        unsigned long long shown = 0, skipped = 0;
-+                        ps2::present_skip_counts(shown, skipped);
-+                        debug_row(kPresentSkipRow, "Skip pictures the game did not change (" + std::to_string(skipped) + " skipped, " + std::to_string(shown) + " shown)",
-+                                  ps2::present_skip() ? "<  on  >" : "<  off >");
-+                    }
-+                    for (int n = 0; n < 4; ++n)
-+                        debug_row(kGpuSwitchRow0 - static_cast<std::size_t>(n), kGpuSwitchText[n],
-+                                  !ps2::gpu_switch_applies(n) ? "  n/a  " : ps2::gpu_switch(n) ? "<  on  >" : "<  off >");
-+                    debug_row(kPreOrderRow, "GPU: palette loads after the uploads (fewer dispatches; off: in the game's order)", ps2::gpu_switch(4) ? "<  on  >" : "<  off >");
++                    debug_row(kWetForceRow, "Wet look: wetness", f < 0.0f ? "<  the game's  >" : "<  " + std::to_string(static_cast<int>(f * 100.0f + 0.5f)) + " %  >",
++                              "Wet look: the wetness shown (the game's, or fixed to test)");
++                    debug_row(kWetShowRow, "Wet look: capsules", on_off(ps2::wet_show()), "Wet look: show the hero's capsules (in blue)");
 +                }
++                if (debug_steps().set)
++                    debug_row(kStepsRow, "Game steps a second", g_force_vblanks == 0 ? "<  the build's  >" : "<  " + std::to_string(60 / g_force_vblanks) + "  >",
++                              "Game steps a second (a test: forces the pace, the game's timings stay)");
++                // -- the characters' bodies
++                if (ps2::head_follow_available()) {
++                    group("BODIES");
++                    const float t = ps2::head_test();
++                    debug_row(kAnimGainRow, "Body language: size", ps2::anim_gain() > 1.5f ? "<  x4  >" : "<  as made  >", "Body language: the layers' size (x4 to see them)");
++                    debug_row(kHeadTestRow, "Head follows: fixed turn", t == 0.0f ? "<  off  >" : "<  " + std::to_string(static_cast<int>(std::lround(t * 57.29578f))) + " deg  >",
++                              "Head follows camera: the head held at a fixed turn (a test)");
++                    static const char *const kSoftModes[] = {"<  off  >", "<  on  >", "<  nearest held up  >", "<  everyone held up  >", "<  nearest shaken  >"};
++                    debug_row(kSoftRow, "Soft regions", kSoftModes[std::clamp(ps2::soft_mode(), 0, 4)],
++                              "Soft regions (a bust's sides, long hair; with Body language on): held up flicks the regions 20 cm up every half second, shaken kicks the springs");
++                    debug_row(kSoftMarkRow, "Soft regions: give a bust", "now", "Soft regions: give the nearest character's model a bust (again: take it away)");
++                    debug_row(kSoftLogRow, "Soft regions: log", on_off(ps2::soft_log()), "Soft regions: each model, region and swing in the log");
++                }
++                // -- places
++                group("PLACES");
 +                if (ps2::warp_available()) {   // v0.10.42: the warp (system.cpp warp)
 +                    const std::vector<ps2::WarpMap> maps = ps2::warp_maps();
 +                    if (!maps.empty()) {
 +                        g_warp_pick = std::min(g_warp_pick, maps.size() - 1);
 +                        const ps2::WarpMap &m = maps[g_warp_pick];
-+                        debug_row(kWarpRow, "Warp: the map (" + std::to_string(g_warp_pick + 1) + " of " + std::to_string(maps.size()) + ", the game's own table)",
-+                                  "< " + m.name + " >");
-+                        debug_row(kWarpGateRow, "Warp: the gate (where in the map; 0 the first, -1 the map's own start)", "< " + std::to_string(g_warp_gate) + " >");
++                        debug_row(kWarpRow, "Warp: map " + std::to_string(g_warp_pick + 1) + " of " + std::to_string(maps.size()), "< " + m.name + " >",
++                                  "Warp: the map (" + std::to_string(g_warp_pick + 1) + " of " + std::to_string(maps.size()) + ", the game's own table)");
++                        debug_row(kWarpGateRow, "Warp: gate", "< " + std::to_string(g_warp_gate) + " >", "Warp: the gate (where in the map; 0 the first, -1 the map's own start)");
 +                        const int st = ps2::warp_state();
-+                        debug_row(kWarpGoRow, std::string("Warp: go (from the game itself; the map loads as from the developers' map select)") +
-+                                                  (st >= 1 && st <= 4 ? "  ...under way" : st == 9 ? "  (last: not from the game)" : st == 8 ? "  (last: the map select did not come)" : ""),
-+                                  "go");
++                        debug_row(kWarpGoRow, std::string("Warp: go") + (st >= 1 && st <= 4 ? " (under way)" : st == 9 ? " (last: not from the game)" : st == 8 ? " (last: no map select)" : ""), "go",
++                                  "Warp: go (from the game itself; the map loads as from the developers' map select)");
 +                    }
 +                }
-+                debug_row(kSlowWatchRow, "Slow watchdog: four slow seconds write a report (the state, slow.txt with the numbers and the map, a 5 s profile)",
-+                          g_keys.slow_watch ? "<  on  >" : "<  off >");
-+                debug_row(kLowResRow, std::string("Low resolution for quick tests: 1x from the next start (now ") + std::to_string(g_scale_now == keymap::kScaleAuto ? 0 : g_scale_now) +
-+                                          "x), the occlusion, effects and frame generation off at once", g_keys.low_res ? "<  on  >" : "<  off >");
++                if (debug_scenes().set) {
++                    if (debug_scenes().mapsel) debug_row(kMapSelRow, "Developers' map select", "open", "Developers' map select (on the disc; F7)");
++                    if (debug_scenes().debug) debug_row(kDebugRow, "Developers' debug menu", "open", "Developers' debug menu (on the disc; Shift+F7)");
++                }
++                if (debug_hero().set && debug_text_config().set)   // v0.10.29
++                    debug_row(kDebugTextRow, "Developers' debug text", on_off(g_debug_text), "Developers' debug text: the camera's direction, the rail walkers' nodes and speed, as the game prints them");
++                if (debug_hero().set && debug_models_config().set)   // v0.10.29
++                    debug_row(kDebugModelsRow, "Developers' debug models", on_off(g_debug_models), "Developers' debug models: the map's collision, water and event triggers drawn over the world");
 +                {   // v0.10.41: the game's culling (docs/GRAPHICS.md "How the game culls")
 +                    std::uint64_t tests = 0, hidden = 0;
 +                    ps2::cull_counts(tests, hidden);
 +                    static const char *const kCullWords[4] = {"<  the game's  >", "<  generous  >", "<  edges kept  >", "<  nothing in front  >"};
-+                    debug_row(kCullRow, "Culling: boxes left out " + std::to_string(hidden) + " of " + std::to_string(tests) +
-+                                            " tests (edges kept: the characters never at the screen's sides; nothing in front: a test, no box in front of the camera left out)",
-+                              kCullWords[std::clamp(ps2::cull_mode(), 0, 3)]);
++                    debug_row(kCullRow, "Culling", kCullWords[std::clamp(ps2::cull_mode(), 0, 3)],
++                              "Culling: boxes left out " + std::to_string(hidden) + " of " + std::to_string(tests) +
++                                  " tests (edges kept: the characters never at the screen's sides; nothing in front: a test, no box in front of the camera left out)");
 +                }
++                // -- light and HUD
++                group("LIGHT AND HUD");
 +                {
-+                    std::size_t kept = 0;
-+                    std::error_code ec;
-+                    kept = livemap::g_pages.size();
-+                    debug_row(kLiveMapAllRow, "Live map: every part of a floor (off: the parts found, as the game's map screen)", livemap::g_all ? "<  on  >" : "<  off >");
-+                    debug_row(kLiveMapRow, "Live map (the floor's map built from the disc like the map screen; " + std::to_string(kept) + " floors so far)",
-+                              std::string("< ") + keymap::live_map_size_word(g_keys.live_map) + " >");
-+                    debug_row(kLiveMapZoomRow, "Live map: scale (1 is the map screen's own, 2 three quarters, 3 half)", "< " + std::to_string(g_keys.live_map_zoom) + " >");
-+                    debug_row(kLiveMapCornerRow, "Live map: corner", std::string("< ") + keymap::live_map_corner_word(g_keys.live_map_corner) + " >");
-+                    debug_row(kLiveMapOpacityRow, "Live map: opacity", "< " + std::to_string(g_keys.live_map_opacity) + " % >");
-+                    {
-+                        unsigned long long lit = 0, other = 0;
-+                        ps2::char_light_counts(lit, other);
-+                        debug_row(kCharLightRow, "Character light: the skinned characters lit again, gentler into the shade (" + std::to_string(lit) +
-+                                                     " batches lit, " + std::to_string(other) + " checked and left)",
-+                                  g_keys.char_light ? "<  soft  >" : "<  game  >");
-+                        debug_row(kRimLightRow, "Rim light: the characters' edges lit by the room from behind and the side (" + std::to_string(ps2::rim_light_count()) +
-+                                                    " batches)",
-+                                  std::string("<  ") + (g_keys.rim_light == 2 ? "strong" : g_keys.rim_light == 1 ? "soft" : "off") + "  >");
-+                        debug_row(kWetSheenRow, "Wet sheen: the player's clothes glisten as they get wet (with the wet look; " + std::to_string(ps2::wet_sheen_count()) +
-+                                                    " of his batches given it)",
-+                                  g_keys.wet_sheen ? "<  on  >" : "<  off  >");
-+                        debug_row(kTileThreadRow, std::string("GPU: build the tile lists on a helper thread, from the next start (auto: on with Linux, off with Windows; now ") +
-+                                                      (g_tile_thread_started ? g_tile_thread_started : "auto") + ")",
-+                                  std::string("<  ") + (g_keys.tile_thread == 1 ? "on" : g_keys.tile_thread == 2 ? "off" : "auto") + "  >");
-+                    }
-+                    if (ps2::hud_fade_known())
-+                        debug_row(kHudRow, "Dynamic HUD: the game's HUD fades while the hero stands still, dry and warm (now " +
-+                                               std::to_string(static_cast<int>(dynhud::g_fade * 100.0f + 0.5f)) + " %; a scene plays: " +
-+                                               (dynhud::scene_playing() ? "yes" : "no") + ", driving: " + (dynhud::driving() ? "yes" : "no") + ")",
-+                                  std::string("< ") + keymap::hud_word(g_keys.hud_show) + " >");
-+                    if (ps2::hud_fade_known())
-+                        debug_row(kHudShapeRow, std::string("HUD shape: in widescreen the HUD's pieces narrowed to 3/4 towards their edge (") +
-+                                                    (ps2::g_options.widescreen ? "the picture is 16:9 now" : "the picture is 4:3 now: nothing to do") + ")",
-+                                  g_keys.hud_shape ? "<  4:3  >" : "< stretched >");
-+                    debug_row(kLiveMapShowRow, "Live map: shown while the hero moves, turns or reaches a floor (then it fades), or always",
-+                              g_keys.live_map_show ? "< moving >" : "< always >");
-+                    debug_row(kLiveMapTurnRow, "Live map: the drawing turns with the hero (the sheet stays), or north up", g_keys.live_map_turn ? "< player >" : "< north >");
++                    unsigned long long lit = 0, other = 0;
++                    ps2::char_light_counts(lit, other);
++                    debug_row(kCharLightRow, "Character light", g_keys.char_light ? "<  soft  >" : "<  game  >",
++                              "Character light: the skinned characters lit again, gentler into the shade (" + std::to_string(lit) + " batches lit, " + std::to_string(other) + " checked and left)");
++                    debug_row(kRimLightRow, "Rim light", std::string("<  ") + (g_keys.rim_light == 2 ? "strong" : g_keys.rim_light == 1 ? "soft" : "off") + "  >",
++                              "Rim light: the characters' edges lit by the room from behind and the side (" + std::to_string(ps2::rim_light_count()) + " batches)");
++                    debug_row(kWetSheenRow, "Wet sheen", on_off(g_keys.wet_sheen != 0),
++                              "Wet sheen: the player's clothes glisten as they get wet (with the wet look; " + std::to_string(ps2::wet_sheen_count()) + " of his batches given it)");
 +                }
++                if (ps2::hud_fade_known()) {
++                    debug_row(kHudRow, "Dynamic HUD", std::string("< ") + keymap::hud_word(g_keys.hud_show) + " >",
++                              "Dynamic HUD: the game's HUD fades while the hero stands still, dry and warm (now " + std::to_string(static_cast<int>(dynhud::g_fade * 100.0f + 0.5f)) +
++                                  " %; a scene plays: " + (dynhud::scene_playing() ? "yes" : "no") + ", driving: " + (dynhud::driving() ? "yes" : "no") + ")");
++                    debug_row(kHudShapeRow, "HUD shape", g_keys.hud_shape ? "<  4:3  >" : "< stretched >",
++                              std::string("HUD shape: in widescreen the HUD's pieces narrowed to 3/4 towards their edge (") +
++                                  (ps2::g_options.widescreen ? "the picture is 16:9 now" : "the picture is 4:3 now: nothing to do") + ")");
++                }
++                // -- frame generation
++                group("FRAME GENERATION");
++                {
++                    static const char *const kFrameViews[] = {"<  the picture  >", "<  gaps  >", "<  depth moved  >", "<  bones  >", "<  moving things  >", "<  the HUD kept  >"};
++                    debug_row(kFrameViewRow, "Made pictures show", kFrameViews[std::clamp(ps2::frame_generation_view(), 0, 5)],
++                              "Frame generation: what the made pictures show (the picture; gaps in magenta and cyan; depth moved; bones, a colour each; moving things; the HUD kept, green)");
++                    debug_row(kFrameLogRow, "Each step in the log", on_off(ps2::frame_generation_log()), "Frame generation: each step in the log");
++                    debug_row(kFrameHudRow, "The HUD's boxes", ps2::frame_generation_hud_mask() ? "<  own pixels  >" : "<  kept whole  >",
++                              "Frame generation: the HUD's boxes (only its own pixels stay, or kept whole)");
++                    debug_row(kFrameFillRow, "Gaps behind moved things", ps2::frame_generation_fill_before() ? "<  step before  >" : "<  from beside  >",
++                              "Frame generation: the gaps behind what moved aside (from the step before, or stretched from beside)");
++                    debug_row(kFrameObjectsRow, "Move moved things", on_off(ps2::frame_generation_objects()), "Frame generation: move the things that moved (not characters)");
++                    debug_row(kFrameObjectsListRow, "Moved things in the log", on_off(ps2::frame_generation_objects_list()), "Frame generation: each moved thing in the log");
++                }
++                // -- the graphics card
++                group("GPU");
++                {
++                    unsigned long long shown = 0, skipped = 0;
++                    ps2::present_skip_counts(shown, skipped);
++                    debug_row(kPresentSkipRow, "Skip unchanged pictures", on_off(ps2::present_skip()),
++                              "Skip pictures the game did not change (" + std::to_string(skipped) + " skipped, " + std::to_string(shown) + " shown)");
++                }
++                for (int n = 0; n < 4; ++n) {
++                    static const char *const kShort[4] = {"Uploads in 8 x 8 squares", "Snapshot cut to pages read", "DXC sums as fma()", "2D edge clamp, upscaled"};
++                    debug_row(kGpuSwitchRow0 - static_cast<std::size_t>(n), kShort[n], !ps2::gpu_switch_applies(n) ? "  n/a  " : on_off(ps2::gpu_switch(n)), kGpuSwitchText[n]);
++                }
++                debug_row(kPreOrderRow, "Palettes after uploads", on_off(ps2::gpu_switch(4)), "GPU: palette loads after the uploads (fewer dispatches; off: in the game's order)");
++                debug_row(kTileThreadRow, "Tile lists on a helper", std::string("<  ") + (g_keys.tile_thread == 1 ? "on" : g_keys.tile_thread == 2 ? "off" : "auto") + "  >",
++                          std::string("GPU: build the tile lists on a helper thread, from the next start (auto: on with Linux, off with Windows; now ") +
++                              (g_tile_thread_started ? g_tile_thread_started : "auto") + ")");
 +#ifdef PS2_GPU
-+                if (g_gpu_present) debug_row(kBenchRow, "GPU: measure one frame's work (by kind and per draw, into the log)", "measure");
++                if (g_gpu_present) debug_row(kBenchRow, "Measure one frame", "measure", "GPU: measure one frame's work (by kind and per draw, into the log)");
 +                if (g_gpu_present && ps2::texture_replacing()) {
 +                    unsigned packs = 0, pictures = 0, dumped = 0, streamed = 0;
 +                    ps2::texture_counts(packs, pictures, dumped, streamed);
-+                    debug_row(kTexPackRow, "Texture packs (" + std::to_string(packs) + " packs, " + std::to_string(pictures) + " pictures, " + std::to_string(streamed) + " loaded)",
-+                              ps2::texture_packs() ? "<  on  >" : "<  off >");
-+                    debug_row(kTexReloadRow, "Texture packs: read the folder again (a pack added or changed)", "now");
-+                    debug_row(kTexDumpRow, "Dump the textures the game draws, to make a pack (" + std::to_string(dumped) + " so far)", ps2::texture_dump() ? "<  on  >" : "<  off >");
++                    group("TEXTURES");
++                    debug_row(kTexPackRow, "Texture packs", on_off(ps2::texture_packs()),
++                              "Texture packs (" + std::to_string(packs) + " packs, " + std::to_string(pictures) + " pictures, " + std::to_string(streamed) + " loaded)");
++                    debug_row(kTexReloadRow, "Read the packs again", "now", "Texture packs: read the folder again (a pack added or changed)");
++                    debug_row(kTexDumpRow, "Dump textures", on_off(ps2::texture_dump()), "Dump the textures the game draws, to make a pack (" + std::to_string(dumped) + " so far)");
 +                }
  #endif
 -        v.volume = g_keys.volume;
@@ -6861,24 +6994,35 @@ index 9aebbd7..8138923 100644
 -        v.slow_locked = g_slow_locked;
 -        v.sound_note = g_sound_note;
 -        g_menu.draw(w, h, v, g_menu_picture);
++                // -- texts and voices
++                group("TEXTS AND VOICES");
++                debug_row(kGameMessageRow, "Show a message", "< show >",
++                          "Messages: show one in the game's own window (" + std::to_string(ps2::game_messages_shown()) + " shown" +
++                              (ps2::game_messages_waiting() ? ", " + std::to_string(ps2::game_messages_waiting()) + " waiting for the window" : std::string()) + ")");
 +                if (text_voice::available()) {
-+                    debug_row(kTextVoiceRow, "Dub of unvoiced lines (dub\\final_text: " + std::to_string(text_voice::played()) + " played, " +
-+                                                 std::to_string(text_voice::missing()) + " with no dub yet)", text_voice::on() ? "<  on  >" : "<  off >");
-+                    debug_row(kTextVoiceLogRow, "Dub of unvoiced lines: each line's key in the log", text_voice::log() ? "<  on  >" : "<  off >");
++                    debug_row(kTextVoiceRow, "Dub of unvoiced lines", on_off(text_voice::on()),
++                              "Dub of unvoiced lines (dub\\final_text: " + std::to_string(text_voice::played()) + " played, " + std::to_string(text_voice::missing()) + " with no dub yet)");
++                    debug_row(kTextVoiceLogRow, "Dub: each key in the log", on_off(text_voice::log()), "Dub of unvoiced lines: each line's key in the log");
 +                }
-+                if (subtitles_jp::loaded()) {
-+                    debug_row(kSubTestRow, "Subtitles: show a Japanese line for 6 s (each press the next)",
-+                              g_sub_test ? subtitles_jp::name_at(g_sub_test - 1) : std::string("show"));
-+                    debug_row(kSubLogRow, "Subtitles: each voiced line in the log", ps2::subtitle_log() ? "<  on  >" : "<  off >");
-+                }
-+                if (debug_steps().set)
-+                    debug_row(kStepsRow, "Game steps a second (a test: forces the pace, the game's timings stay)", g_force_vblanks == 0 ? "<  the build's  >" : "<  " + std::to_string(60 / g_force_vblanks) + "  >");
-+                if (debug_scenes().set) {
-+                    if (debug_scenes().debug) debug_row(kDebugRow, "Developers' debug menu (on the disc; Shift+F7)", "open");
-+                    if (debug_scenes().mapsel) debug_row(kMapSelRow, "Developers' map select (on the disc; F7)", "open");
++                if (subtitles_jp::loaded())
++                    debug_row(kSubTestRow, "Japanese subtitle test", g_sub_test ? subtitles_jp::name_at(g_sub_test - 1) : std::string("show"),
++                              "Subtitles: show a Japanese line for 6 s (each press the next)");
++                debug_row(kSubLogRow, "Subtitles in the log", on_off(ps2::subtitle_log()), "Subtitles: each line handed to a text box in the log (its voice's name, or none)");
++                // -- switches read at the start
++                group("FROM THE NEXT START");
++                for (std::size_t n = 0; n < std::size(kHiddenSwitches); ++n) {
++                    const bool on = debug_env_has(kHiddenSwitches[n].env);
++                    const bool now = ps2::os::env(kHiddenSwitches[n].env) != "";
++                    debug_row(kHiddenRow0 - n, kHiddenSwitches[n].label, on_off(on) + (on != now ? " *" : ""),
++                              std::string(kHiddenSwitches[n].detail) + " (" + kHiddenSwitches[n].env + (now ? ", on in this run" : ", off in this run") + ")");
 +                }
 +            }
 +            g_menu.set_recomp_rows(static_cast<int>(v.recomp_rows.size()));
++            {
++                std::vector<char> headings;
++                for (const quickmenu::Values::RecompRow &r : v.recomp_rows) headings.push_back(r.heading ? 1 : 0);
++                g_menu.set_recomp_headings(std::move(headings));
++            }
 +            v.recomp_note = g_recomp_note;
 +            if (g_menu.on_debug_tab() && g_recomp_note.empty())
 +                v.recomp_note = v.recomp_rows.empty() ? "No test switches in this game" : "Test switches, kept in every build for reports";
@@ -6966,18 +7110,18 @@ index 9aebbd7..8138923 100644
 +            quickmenu::Menu::draw_live_map(w, h, livemap::g_view, map);
 +            merge_picture(g_menu_picture, map);
 +        }
-+    }
+     }
 +    if (note_over) {   // v0.10.33: the game's own screens' PC words stay while a note shows (they vanished while F9 recorded)
 +        quickmenu::Picture note;
 +        quickmenu::Menu::draw_note(w, h, g_note_text, note);
 +        merge_picture(note, g_menu_picture);
 +        g_menu_picture = std::move(note);
-     }
++    }
 +    add_subtitle_picture(w, h, g_menu_picture);
      const quickmenu::Picture &p = g_menu_picture;
      if (g_gpu_present) {
          show_panel(&p);
-@@ -1280,24 +3579,18 @@ void menu_show_again() {
+@@ -1280,24 +3668,18 @@ void menu_show_again() {
  }
  
  void open_menu(const char *why) {
@@ -7008,7 +7152,7 @@ index 9aebbd7..8138923 100644
      g_menu_opened_ticks = SDL_GetTicks();
      SDL_SetRelativeMouseMode(SDL_FALSE);  // the pointer can click the entries
      SDL_ShowCursor(SDL_ENABLE);
-@@ -1305,16 +3598,19 @@ void open_menu(const char *why) {
+@@ -1305,16 +3687,19 @@ void open_menu(const char *why) {
          g_notice_text.clear();
          refresh_title();
      }
@@ -7033,7 +7177,7 @@ index 9aebbd7..8138923 100644
      g_menu.close();
      g_slow_watch.reset();
      for (bool &blocked : g_block_input) blocked = true;
-@@ -1322,11 +3618,558 @@ void close_menu(const char *why) {
+@@ -1322,11 +3707,558 @@ void close_menu(const char *why) {
      SDL_ShowCursor(SDL_DISABLE);
      apply_mouse_mode();
      std::fprintf(stderr, "[menu] the quick menu closes (%s) after %.1f s; the game goes on\n", why, (SDL_GetTicks() - g_menu_opened_ticks) / 1000.0);
@@ -7592,7 +7736,7 @@ index 9aebbd7..8138923 100644
  void set_notice(const std::string &text) {
      g_notice_text = text;
      g_notice_until = SDL_GetTicks() + 5000;
-@@ -1334,7 +4177,56 @@ void set_notice(const std::string &text) {
+@@ -1334,7 +4266,56 @@ void set_notice(const std::string &text) {
  }
  
  // the lines of keys.ini for these buttons, written with the keys now in force (comments and every other line stay as they are)
@@ -7649,7 +7793,7 @@ index 9aebbd7..8138923 100644
      if (actions.empty()) return;
      rewrite_keys_file(
          [&](const std::string &text) {
-@@ -1345,24 +4237,9 @@ void write_key_lines(const std::vector<int> &actions) {
+@@ -1345,24 +4326,9 @@ void write_key_lines(const std::vector<int> &actions) {
          "new keys");
  }
  
@@ -7677,7 +7821,7 @@ index 9aebbd7..8138923 100644
  }
  
  // the key card's and the menu's idea of a mouse button
-@@ -1380,79 +4257,60 @@ int mouse_input(Uint8 button) {
+@@ -1380,79 +4346,60 @@ int mouse_input(Uint8 button) {
  // The controls page waits for an input (3-second countdown): keyboard/mouse for KeyboardMouse column,
  // controller button/axis for Controller column. Esc or clicking outside the active cell cancels.
  bool capture_event(const SDL_Event &e) {
@@ -7794,7 +7938,7 @@ index 9aebbd7..8138923 100644
      }
      menu_paint();
      return true;
-@@ -1569,99 +4427,1113 @@ void set_volume(int percent) {
+@@ -1569,99 +4516,1137 @@ void set_volume(int percent) {
  }
  
  // what an entry does; step is -1 or 1 for left and right (Enter and a click go forward)
@@ -8010,7 +8154,7 @@ index 9aebbd7..8138923 100644
 +        {
 +            static const char *const kNames[6][2] = {{"Bloom", "Bright lights glow"}, {"Depth of field", "Soft near and far, in scenes"},
 +                                                     {"Motion blur", "Smears as the camera turns"}, {"Colour grade", "A film look over the picture"},
-+                                                     {"Contact shadows", "Dark contact under feet and legs"}, {"Characters' shadows", "Slanted along the place's light (on stairs too), or cast from their bodies"}};
++                                                     {"Contact shadows", "Dark contact under feet and legs"}, {"Characters' shadows", "The game's own, or improved: soft edges"}};
 +            static const Command kCommands[6] = {Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::contact_shadows, Command::hero_shadow};
 +            for (int k = 0; k < 6; ++k)
 +                spin(kNames[k][0], kNames[k][1], [k] {
@@ -8057,6 +8201,16 @@ index 9aebbd7..8138923 100644
 +             [](int d) { set_live_map(5, d); });
 +        spin("Live map corner", "Where the live map is", [] { return nopt::upper(keymap::live_map_corner_word(g_keys.live_map_corner)); },
 +             [](int d) { set_live_map(2, d); });
++        // v0.10.57: the rest of the live map's settings, out of Settings > Debug
++        spin("Live map opacity", "How see-through the live map is", [] { return std::to_string(g_keys.live_map_opacity) + " %"; },
++             [](int d) { set_live_map(3, d); });
++        spin("Live map name", "The floor's name in a bar along its top", [] { return std::string(g_keys.live_map_name ? "ON" : "OFF"); },
++             [](int d) { set_live_map(10, d); });
++        spin("Live map floor parts", "Every part of the floor, or the parts found (as the game's map screen)", [] { return std::string(livemap::g_all ? "EVERY PART" : "FOUND"); },
++             [](int) {
++                 livemap::g_all = !livemap::g_all;
++                 set_notice(livemap::g_all ? "Live map: every part of each floor" : "Live map: the parts found, as the game's map screen");
++             });
 +#ifdef PS2_GPU
 +        unsigned packs = 0, pictures = 0, dumped = 0, streamed = 0;
 +        if (g_gpu_present && ps2::texture_replacing()) ps2::texture_counts(packs, pictures, dumped, streamed);
@@ -8166,14 +8320,15 @@ index 9aebbd7..8138923 100644
 +void set_live_map(int what, int d) {
 +    keymap::Config &k = g_keys;
 +    if (what == 4 || what == 0) k.live_map = (k.live_map + d + 4) % 4;
-+    else if (what == 1) k.live_map_zoom = std::clamp(k.live_map_zoom + d, 1, 3);
++    else if (what == 1) k.live_map_zoom = (k.live_map_zoom - 1 + d + 3) % 3 + 1;   // (v0.10.57: wraps round: Enter alone was stuck at 3)
 +    else if (what == 2) k.live_map_corner = (k.live_map_corner + d + 4) % 4;
 +    else if (what == 5) k.live_map_turn = !k.live_map_turn;
 +    else if (what == 6) k.live_map_show = !k.live_map_show;
 +    else if (what == 7) k.live_map_after = next_stay(k.live_map_after, d);   // v0.10.29
 +    else if (what == 8) k.live_map_events = !k.live_map_events;
 +    else if (what == 9) k.live_map_car = !k.live_map_car;
-+    else k.live_map_opacity = std::clamp(k.live_map_opacity + 10 * d, 40, 100);
++    else if (what == 10) k.live_map_name = !k.live_map_name;   // v0.10.57
++    else k.live_map_opacity = 40 + ((std::clamp(k.live_map_opacity, 40, 100) - 40) / 10 + d + 7) % 7 * 10;   // (v0.10.57: 40 to 100, wraps round: Enter alone was stuck at 100)
 +    rewrite_keys_file([](const std::string &t) { return keymap::with_live_map(t, g_keys); }, "live map");
 +    g_recomp_note = std::string("Live map: ") + keymap::live_map_size_word(k.live_map) + ", zoom " + std::to_string(k.live_map_zoom) + ", " +
 +                    keymap::live_map_corner_word(k.live_map_corner) + ", " + std::to_string(k.live_map_opacity) + " %";
@@ -8557,6 +8712,19 @@ index 9aebbd7..8138923 100644
 +    case Command::recomp_toggle: {
 +        const bool wide = ps2::g_options.widescreen;
 +        const std::size_t row = static_cast<std::size_t>(g_menu.recomp_row());
++        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kHeadingRow) break;   // v0.10.57: a group's title
++        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] <= kHiddenRow0 && g_recomp_row_section[row] > kHiddenRow0 - std::size(kHiddenSwitches)) {
++            const HiddenSwitch &h = kHiddenSwitches[kHiddenRow0 - g_recomp_row_section[row]];   // v0.10.57: from the next start
++            const bool on = !debug_env_has(h.env);
++            std::string list;
++            for (const HiddenSwitch &k : kHiddenSwitches)
++                if (k.env == h.env ? on : debug_env_has(k.env)) list += (list.empty() ? "" : ",") + std::string(k.env);
++            g_keys.debug_env = list;
++            rewrite_keys_file([list](const std::string &t) { return keymap::with_debug_env(t, list); }, "debug_env");
++            g_recomp_note = std::string(h.label) + (on ? ": on from the next start" : ": off from the next start");
++            std::fprintf(stderr, "[debug] %s %s from the next start (keys.ini debug_env = %s)\n", h.env, on ? "on" : "off", list.c_str());
++            break;
++        }
 +        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kHealRow) {
 +            g_recomp_note = heal_hero() ? "The hero's health and body temperature are full" : "No hero to heal here (only while playing)";
 +            break;
@@ -8992,7 +9160,7 @@ index 9aebbd7..8138923 100644
      case Command::resume: close_menu("Resume"); return;
      case Command::save:
          close_menu("Quick save");
-@@ -1673,29 +5545,76 @@ void menu_command(quickmenu::Command c, int step) {
+@@ -1673,29 +5658,76 @@ void menu_command(quickmenu::Command c, int step) {
          g_note_wanted = true;
          ps2::quick_request(ps2::QuickKey::load);
          return;
@@ -9087,7 +9255,7 @@ index 9aebbd7..8138923 100644
      case Command::sharp_2d:
          if (g_sharp_locked) {
              set_notice("Text and menus are set by PS2_SHARP_2D; remove it to choose here");
-@@ -1704,143 +5623,59 @@ void menu_command(quickmenu::Command c, int step) {
+@@ -1704,143 +5736,59 @@ void menu_command(quickmenu::Command c, int step) {
          g_sharp_next = (g_sharp_next + step + 3) % 3;
          g_keys.sharp_2d = g_sharp_next;
          rewrite_keys_file([](const std::string &t) { return keymap::with_sharp_2d(t, g_sharp_next); }, "2D art filter");
@@ -9264,7 +9432,7 @@ index 9aebbd7..8138923 100644
          return;
      }
      menu_paint();
-@@ -1857,48 +5692,61 @@ bool is_menu_key(SDL_Scancode k) {
+@@ -1857,48 +5805,61 @@ bool is_menu_key(SDL_Scancode k) {
  }
  
  // the pointer in window pixels (events can be in the SDL renderer's logical units; the mouse state is not)
@@ -9348,7 +9516,7 @@ index 9aebbd7..8138923 100644
              if (b == SDL_CONTROLLER_BUTTON_GUIDE || both) {
                  open_menu(b == SDL_CONTROLLER_BUTTON_GUIDE ? "the controller's Guide button" : "Select + Start on the controller");
                  return true;
-@@ -1906,22 +5754,23 @@ bool menu_event(const SDL_Event &e) {
+@@ -1906,22 +5867,23 @@ bool menu_event(const SDL_Event &e) {
          }
          return false;
      }
@@ -9383,7 +9551,7 @@ index 9aebbd7..8138923 100644
      };
      if (g_menu.capturing()) return capture_event(e);
      switch (e.type) {
-@@ -1934,13 +5783,19 @@ bool menu_event(const SDL_Event &e) {
+@@ -1934,13 +5896,19 @@ bool menu_event(const SDL_Event &e) {
          switch (k) {
          case SDL_SCANCODE_UP: case SDL_SCANCODE_W: move(-1); break;
          case SDL_SCANCODE_DOWN: case SDL_SCANCODE_S: move(1); break;
@@ -9407,7 +9575,7 @@ index 9aebbd7..8138923 100644
          case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE:
              if (!e.key.repeat) back(k == SDL_SCANCODE_ESCAPE ? "Esc" : "Backspace");
              break;
-@@ -1951,7 +5806,7 @@ bool menu_event(const SDL_Event &e) {
+@@ -1951,7 +5919,7 @@ bool menu_event(const SDL_Event &e) {
          case SDL_SCANCODE_F9:
              if (!e.key.repeat) {
                  close_menu("F9");
@@ -9416,7 +9584,7 @@ index 9aebbd7..8138923 100644
              }
              break;
          case SDL_SCANCODE_F11: if (!e.key.repeat) menu_command(Command::fullscreen, 1); break;
-@@ -1969,6 +5824,12 @@ bool menu_event(const SDL_Event &e) {
+@@ -1969,6 +5937,12 @@ bool menu_event(const SDL_Event &e) {
          case SDL_CONTROLLER_BUTTON_DPAD_LEFT: side(-1); break;
          case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: side(1); break;
          case SDL_CONTROLLER_BUTTON_A: menu_command(g_menu.choose(), 1); break;  // Cross (the bottom button)
@@ -9429,7 +9597,7 @@ index 9aebbd7..8138923 100644
          case SDL_CONTROLLER_BUTTON_B: back("Circle"); break;              // Circle (the right one)
          case SDL_CONTROLLER_BUTTON_GUIDE: close_menu("the Guide button"); break;
          case SDL_CONTROLLER_BUTTON_START: close_menu("Start"); break;
-@@ -1989,22 +5850,31 @@ bool menu_event(const SDL_Event &e) {
+@@ -1989,22 +5963,31 @@ bool menu_event(const SDL_Event &e) {
          }
          return true;
      case SDL_MOUSEMOTION:
@@ -9470,7 +9638,7 @@ index 9aebbd7..8138923 100644
      case SDL_MOUSEWHEEL:
          if (e.wheel.y) move(e.wheel.y > 0 ? -1 : 1);
          return true;
-@@ -2028,6 +5898,7 @@ void show_notice() {
+@@ -2028,6 +6011,7 @@ void show_notice() {
              g_note_wanted = false;
              if (!g_menu.is_open()) {
                  g_note_text = n.text;
@@ -9478,7 +9646,7 @@ index 9aebbd7..8138923 100644
                  g_note_until = SDL_GetTicks() + 2500;
                  menu_paint(false);
              }
-@@ -2040,10 +5911,54 @@ void show_notice() {
+@@ -2040,10 +6024,54 @@ void show_notice() {
          g_notice_text.clear();
          refresh_title();
      }
@@ -9533,7 +9701,7 @@ index 9aebbd7..8138923 100644
      if (!g_slow_text.empty() && g_note_text.empty() && !g_menu.is_open()) {
          g_note_text = std::move(g_slow_text);
          g_slow_text.clear();
-@@ -2065,6 +5980,59 @@ bool timed_poll_event(SDL_Event &e) {
+@@ -2065,6 +6093,59 @@ bool timed_poll_event(SDL_Event &e) {
      return got;
  }
  
@@ -9593,7 +9761,7 @@ index 9aebbd7..8138923 100644
  struct EventTimer {
      Uint32 type;
      ps2::hitch::Clock::time_point t0 = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
-@@ -2080,17 +6048,56 @@ void poll() {
+@@ -2080,17 +6161,56 @@ void poll() {
      if (!g_script.empty()) play_pad_script();
      ps2::quick_watchdog();
      take_key_card_answer();
@@ -9653,7 +9821,7 @@ index 9aebbd7..8138923 100644
          if (e.type == SDL_AUDIODEVICEADDED || e.type == SDL_AUDIODEVICEREMOVED) {
              if (e.adevice.iscapture) ps2host::mic_device_event(e.type == SDL_AUDIODEVICEADDED, e.adevice.which);
              sound_device_event(e.adevice);
-@@ -2100,13 +6107,53 @@ void poll() {
+@@ -2100,13 +6220,53 @@ void poll() {
          if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F11 && !e.key.repeat) toggle_fullscreen();
          // F1 the quick menu (menu_event), F5 quick save, F8 quick load, F9 "something is wrong here" (the game's own buttons: keys.ini,
          // host/keymap.cpp); a help key of the player's own shows the key card at once
@@ -9709,7 +9877,7 @@ index 9aebbd7..8138923 100644
          }
          if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED && g_gpu_present) {
              int w = 0, h = 0;
-@@ -2119,16 +6166,30 @@ void poll() {
+@@ -2119,16 +6279,30 @@ void poll() {
              if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                  g_focus_gained_ticks = SDL_GetTicks();
                  reload_keys_if_changed();
@@ -9741,7 +9909,7 @@ index 9aebbd7..8138923 100644
          }
          if (e.type == SDL_CONTROLLERDEVICEADDED) {
              open_pad(e.cdevice.which);
-@@ -2144,25 +6205,156 @@ void poll() {
+@@ -2144,25 +6318,156 @@ void poll() {
              std::fprintf(stderr, "[pad] %s is not used: SDL knows no button layout for it (docs/sound-pad.md: gamecontrollerdb.txt)\n",
                           or_unknown(SDL_JoystickNameForIndex(e.jdevice.which)));
      }
@@ -9912,7 +10080,7 @@ index 9aebbd7..8138923 100644
      if (ps2::hitch::on() && ps2::hitch::ms_since(after_events) > ps2::hitch::threshold_ms() / 3)
          std::fprintf(stderr, "[hitch] reading the controllers and the notice took %.1f ms%s", ps2::hitch::ms_since(after_events), "\n");
  }
-@@ -2205,7 +6397,28 @@ void note_audio();
+@@ -2205,7 +6510,28 @@ void note_audio();
  // PS2_NO_LIMIT=1 (docs/speed.md): a window run goes as fast as it can, with no wait for the sound device and no wait for the clock, to
  // measure what the processor threads and the graphics chip can do. The sound plays out of step (it is dropped when it runs too far
  // behind). Off unless set; "0" counts as off.
@@ -9941,7 +10109,7 @@ index 9aebbd7..8138923 100644
      static const bool on = [] {
          const std::string value = ps2::os::env("PS2_NO_LIMIT");
          const bool set = !value.empty() && value != "0";
-@@ -2241,7 +6454,61 @@ void wait_until(std::uint64_t target) {
+@@ -2241,7 +6567,61 @@ void wait_until(std::uint64_t target) {
      }
  }
  
@@ -10003,7 +10171,7 @@ index 9aebbd7..8138923 100644
      if (no_limit()) return;
      static bool stuck = false;  // the device took no sound for a second; the clock paces the game until it takes some again
      if (g_audio && !audio_paced() && !stuck) {
-@@ -2327,9 +6594,63 @@ double resident_mb() {
+@@ -2327,9 +6707,63 @@ double resident_mb() {
  #endif
  }
  
@@ -10067,7 +10235,7 @@ index 9aebbd7..8138923 100644
      static const bool off = ps2::os::env("PS2_SLOW_HINT") == "0";
      if (off || !g_gpu_present) return;
      slowhint::Sample s;
-@@ -2350,17 +6671,96 @@ void watch_slow(double seconds, double frames, double card_wait) {
+@@ -2350,17 +6784,99 @@ void watch_slow(double seconds, double frames, double card_wait) {
      g_slow_text = slowhint::text(s.scale, ps2::gs::offered_backend() != nullptr);
  }
  
@@ -10121,7 +10289,10 @@ index 9aebbd7..8138923 100644
 +    g_slow_history.push_back(line);
 +    while (g_slow_history.size() > 20) g_slow_history.pop_front();
 +    if (!g_keys.slow_watch) return;
-+    const bool slow = vblanks < 59.94 * 0.9 || (want_steps > 0.0 && step_rate < want_steps * 0.9);
++    // v0.10.57 (a report: "the game made 0 of its 60 steps", 57 console frames a second): no steps at all at full speed is the game
++    // paused or waiting (its own pause, a load, a scene that holds the hero), not a slow moment
++    const bool waiting = step_rate < 1.0 && vblanks >= 59.94 * 0.9;
++    const bool slow = !waiting && (vblanks < 59.94 * 0.9 || (want_steps > 0.0 && step_rate < want_steps * 0.9));
 +    slow_run = slow ? slow_run + 1 : 0;
 +    if (slow_run < 4 || static_cast<Sint32>(now - settle_until) < 0 || (last_report && now - last_report < 180000) || reports >= 3) return;
 +    ++reports, last_report = now, slow_run = 0;
@@ -10171,7 +10342,7 @@ index 9aebbd7..8138923 100644
      if (!start) {
          start = now;
          cpu_start = process_cpu_seconds();
-@@ -2379,6 +6779,93 @@ void show_speed() {
+@@ -2379,6 +6895,93 @@ void show_speed() {
                    (cpu - cpu_start) / seconds * 100.0, (gpu - gpu_start) / (seconds * 10.0), resident_mb(), queued, stretched);
      g_speed_title = title;
      refresh_title();
@@ -10265,7 +10436,7 @@ index 9aebbd7..8138923 100644
      const double card = ps2::card_wait::total_seconds();
      watch_slow(seconds, static_cast<double>(frames), card - card_start);
      card_start = card;
-@@ -2455,9 +6942,9 @@ void on_vblank() {
+@@ -2455,9 +7058,9 @@ void on_vblank() {
      present();
      pace();
      if (frame_log().file) frame_log().frame(0.0, 0.0, queued_ms());
@@ -10277,7 +10448,7 @@ index 9aebbd7..8138923 100644
              poll();
              SDL_Delay(10);
          }
-@@ -2617,6 +7104,15 @@ void audio_callback(void *, Uint8 *stream, int length) {
+@@ -2617,6 +7220,15 @@ void audio_callback(void *, Uint8 *stream, int length) {
      }
      ps2::crash::test_poll(ps2::crash::Thread::Sound);
      g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), finish_block);
@@ -10293,7 +10464,7 @@ index 9aebbd7..8138923 100644
  }
  
  void write_audio_dumps() {
-@@ -2650,6 +7146,11 @@ void note_audio() {
+@@ -2650,6 +7262,11 @@ void note_audio() {
  
  // at the end of a window run: how much sound the game made, how it was played, and how much silence there was
  void finish_audio() {
@@ -10305,7 +10476,7 @@ index 9aebbd7..8138923 100644
      ps2host::mic_stop();
      if (g_sound_played && g_pipe) {
          if (const SDL_AudioDeviceID id = g_audio.exchange(0)) SDL_CloseAudioDevice(id);  // the device thread stops here
-@@ -2675,6 +7176,23 @@ void finish_audio() {
+@@ -2675,6 +7292,23 @@ void finish_audio() {
  
  void poll_input() { poll(); }
  
@@ -10329,7 +10500,7 @@ index 9aebbd7..8138923 100644
  // Between open_window and run_window the runner loads what earlier runs compiled (the live vector programs and translated code windows,
  // main.cpp). That can take long: on one player's PC a single library of the cache took 11 s to load (a virus scanner most likely) and the
  // window took no message for about a minute. Windows marks such a window "not responding" after 5 s and ends the program when it is clicked
-@@ -2695,6 +7213,8 @@ void while_window_answers(const std::function<void()> &work) {
+@@ -2695,6 +7329,8 @@ void while_window_answers(const std::function<void()> &work) {
  }
  
  bool open_window(bool fullscreen) {
@@ -10338,7 +10509,7 @@ index 9aebbd7..8138923 100644
      const std::string script = ps2::os::env("PS2_PAD_SCRIPT"), pad_log = ps2::os::env("PS2_PAD_LOG"), no_beep = ps2::os::env("PS2_NO_BEEP");
      g_beep_on = no_beep.empty() || no_beep == "0";
      g_pad_log = !pad_log.empty() && pad_log != "0";
-@@ -2716,7 +7236,7 @@ bool open_window(bool fullscreen) {
+@@ -2716,9 +7352,17 @@ bool open_window(bool fullscreen) {
      if (const std::string word = ps2::os::env("PS2_LOOK"); !word.empty()) {
          for (int i = 0; i < keymap::kLookCount; ++i)
              if (word == keymap::look_word(i) || word == std::to_string(i)) g_look = i, g_look_forced = true;
@@ -10346,8 +10517,18 @@ index 9aebbd7..8138923 100644
 +        if (!g_look_forced) std::fprintf(stderr, "[video] PS2_LOOK=%s is not crisp, crisp_edges, soft, soft_edges, sharp, sharp_edges, fsr, fsr_edges or 0 to 7, ignored\n", word.c_str());
      }
      load_keys();
++    // v0.10.57: Settings > Debug "From the next start": keys.ini debug_env's switches set to 1 (one set by hand is left as it is)
++    for (std::size_t from = 0; from < g_keys.debug_env.size();) {
++        const std::size_t comma = g_keys.debug_env.find(',', from);
++        const std::string env = g_keys.debug_env.substr(from, comma == std::string::npos ? std::string::npos : comma - from);
++        if (!env.empty() && ps2::os::env(env.c_str()).empty() && ps2::os::set_env(env.c_str(), "1")) std::fprintf(stderr, "[debug] %s=1 (keys.ini debug_env)\n", env.c_str());
++        if (comma == std::string::npos) break;
++        from = comma + 1;
++    }
      // Widescreen: the 'widescreen' line of keys.ini (the quick menu writes it) wins over --widescreen, so the player's last choice stays.
-@@ -2729,18 +7249,43 @@ bool open_window(bool fullscreen) {
+     if (g_keys.widescreen >= 0 && ps2::g_options.widescreen_built) {
+         std::fprintf(stderr, "[video] widescreen = %s in %s is ignored: this game's 16:9 patch is built in\n", g_keys.widescreen ? "on" : "off", g_keys_path.c_str());
+@@ -2729,18 +7373,43 @@ bool open_window(bool fullscreen) {
      // The inner resolution: PS2_SCALE when it is set, else the 'scale' line of keys.ini (the quick menu writes it), else 1. It is read
      // when the graphics start (run_window, after this), so setting it here is in time.
      g_scale_locked = !ps2::os::env("PS2_SCALE").empty();
@@ -10400,7 +10581,7 @@ index 9aebbd7..8138923 100644
          }
      }
      // The picture pace (ps2/pace.hpp): the 'pace' line of keys.ini, unless PS2_PACE is set. The runtime reads it at boot, after this.
-@@ -2748,9 +7293,9 @@ bool open_window(bool fullscreen) {
+@@ -2748,9 +7417,9 @@ bool open_window(bool fullscreen) {
          ps2::os::set_env("PS2_PACE", g_keys.pace);
          ps2::os::set_env("PS2_PACE_FROM", g_keys_path);
      }
@@ -10413,7 +10594,7 @@ index 9aebbd7..8138923 100644
      // the 2D art filter the same way: PS2_SHARP_2D, else the 'sharp_2d' line of keys.ini, else sharp (gpu.cpp reads it at its start)
      g_sharp_locked = !ps2::os::env("PS2_SHARP_2D").empty();
      if (!g_sharp_locked && g_keys.sharp_2d >= 0) ps2::os::set_env("PS2_SHARP_2D", std::to_string(g_keys.sharp_2d));
-@@ -2764,11 +7309,14 @@ bool open_window(bool fullscreen) {
+@@ -2764,11 +7433,14 @@ bool open_window(bool fullscreen) {
      if (hidden) flags |= SDL_WINDOW_HIDDEN;
      g_game_title = ps2::os::env("PS2_WINDOW_TITLE");
      const std::string initial_title = g_game_title.empty() ? g_speed_title : g_game_title + "   |   " + g_speed_title;
@@ -10429,7 +10610,7 @@ index 9aebbd7..8138923 100644
      if (!hidden) {
          SDL_ShowWindow(g_window);
          SDL_RaiseWindow(g_window);
-@@ -2819,10 +7367,7 @@ bool open_window(bool fullscreen) {
+@@ -2819,10 +7491,7 @@ bool open_window(bool fullscreen) {
          std::fprintf(stderr, "[audio] %s\n", config.stretch ? "when the game runs slower than real time its sound is played slower, with the same pitch (PS2_AUDIO_STRETCH=0 switches that off)"
                                                            : "stretching is off: the sound is played as it comes, with silence where the game was too slow");
          SDL_PauseAudioDevice(g_audio, 0);
@@ -10440,7 +10621,7 @@ index 9aebbd7..8138923 100644
      // Also without a device: one can come later (plugged in, chosen in the menu). Until then the pipe drops what it cannot hold.
      if (g_audio || ps2::os::env("PS2_DUMP_AUDIO").empty()) ps2::set_audio_sink(queue_audio);
      ps2host::mic_start();
-@@ -2830,14 +7375,9 @@ bool open_window(bool fullscreen) {
+@@ -2830,14 +7499,9 @@ bool open_window(bool fullscreen) {
          if (SDL_IsGameController(i)) open_pad(i);
      match_port1_controller();
      SDL_ShowCursor(SDL_DISABLE);  // no pointer over the game (the title bar and the window's edge still show it)
@@ -10458,7 +10639,7 @@ index 9aebbd7..8138923 100644
      g_notice_until = SDL_GetTicks() + 30000;
      refresh_title();
      apply_mouse_mode();
-@@ -2944,26 +7484,20 @@ void watchdog() {
+@@ -2944,26 +7608,20 @@ void watchdog() {
  }  // namespace
  #endif
  
@@ -10498,7 +10679,7 @@ index 9aebbd7..8138923 100644
  #ifdef _WIN32
      // The graphics start compiles the shaders: about 4 s with DXC on the test laptop (7 s without an answer from the window), 37 s with FXC
      // on a weak PC (Tekken 5's log). Windows marks a window "not responding" after 5 s, so it runs as the cache loading does
-@@ -2985,7 +7519,7 @@ int run_window(const std::function<int()> &emulate) {
+@@ -2985,7 +7643,7 @@ int run_window(const std::function<int()> &emulate) {
          refresh_title();
      }
      if (!g_gpu_present && !create_renderer()) return 1;
@@ -10507,7 +10688,7 @@ index 9aebbd7..8138923 100644
      if (!threads) {
          ps2::g_options.on_vblank = on_vblank;
          if (ps2::g_options.run_ahead) ps2::g_options.before_latch = poll;
-@@ -3041,6 +7575,23 @@ int run_window(const std::function<int()> &emulate) {
+@@ -3041,6 +7699,23 @@ int run_window(const std::function<int()> &emulate) {
          ps2::wake_render_thread();
      });
      const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> copy = show_pixels, none;
@@ -10531,7 +10712,7 @@ index 9aebbd7..8138923 100644
      while (!done.load()) {
          if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: the window's own event handling
              const auto p0 = WaitLog::Clock::now();
-@@ -3052,16 +7603,20 @@ int run_window(const std::function<int()> &emulate) {
+@@ -3052,16 +7727,20 @@ int run_window(const std::function<int()> &emulate) {
          }
          window_stage("drawing the pictures of the emulation (render_pending)");
          if (!waits().on) {
@@ -11805,7 +11986,7 @@ index 13d4b99..98448d4 100644
      return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
  }
 diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
-index ec28d3c..7f82672 100644
+index ec28d3c..20d15ba 100644
 --- a/runtime/src/gs/gpu/gpu.cpp
 +++ b/runtime/src/gs/gpu/gpu.cpp
 @@ -11,6 +11,7 @@
@@ -11857,7 +12038,13 @@ index ec28d3c..7f82672 100644
  
  constexpr std::uint32_t kParamStride = 256;
  constexpr std::uint32_t kClutSlots = 2048;
-@@ -76,6 +84,20 @@ static_assert(kKindMask == tiles::kKindMask, "the tile lists (tiles.cpp) read th
+@@ -72,10 +80,26 @@ static_assert(kPrimWords == tiles::kPrimWords, "the tile lists (tiles.cpp) read
+ // word 1 of a shape: its kind (0 triangle, 1 sprite, 2 line, 3 point) in the low byte, kUpscaledSource when its texture is an
+ // upscaled picture the GS drew, and kSelfTex when a nearest triangle reads strictly its own framebuffer pixel (gs.wgsl reads all three)
+ constexpr std::uint32_t kKindMask = 0xFFu, kUpscaledSource = 0x100u, kSelfTex = 0x200u;
++// v0.10.57: kSoftShadow, the shape reads the game's shadow picture with Settings > Picture > Characters' shadows "improved" (gs.wgsl sample)
++constexpr std::uint32_t kSoftShadow = 0x400u;
+ static_assert(kKindMask == tiles::kKindMask, "the tile lists (tiles.cpp) read the shape records");
  constexpr std::uint32_t kSetupWords = 40;  // 25 fields, then the texture, frame and depth formats as the shader needs them (fmt_words)
  constexpr std::uint32_t kMipWords = 8;     // the mipmap words of a setup, in a table beside the setups (Batch::mips, make_mip)
  constexpr std::uint32_t kDecodedWords = 4u << 20;
@@ -11878,7 +12065,7 @@ index ec28d3c..7f82672 100644
  constexpr std::uint32_t kDecodePrims = 64;
  
  // The pack bytes one frame may read: the files are the user's own, the budget keeps the GS thread free.
-@@ -104,6 +126,99 @@ WGPURenderPipeline g_blit_ref = nullptr;
+@@ -104,6 +128,99 @@ WGPURenderPipeline g_blit_ref = nullptr;
  WGPUBindGroupLayout g_blit_layout = nullptr;
  WGPUBindGroup g_blit_group = nullptr;
  WGPUBuffer g_blit_params = nullptr;
@@ -11978,7 +12165,7 @@ index ec28d3c..7f82672 100644
  DisplaySource g_last_src = {};
  // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
  // sit in a storage buffer like everything else here (no texture: the same code on every backend and in the browser build).
-@@ -139,6 +254,33 @@ bool g_query_pending = false, g_query_ready = false;
+@@ -139,6 +256,33 @@ bool g_query_pending = false, g_query_ready = false;
  std::uint64_t g_measured_ns = 0, g_measured = 0, g_total_passes = 0;
  WGPUDevice g_device = nullptr;
  WGPUQueue g_queue = nullptr;
@@ -12012,7 +12199,7 @@ index ec28d3c..7f82672 100644
  WGPUBuffer g_vram = nullptr, g_tables = nullptr, g_params = nullptr, g_data = nullptr, g_clut = nullptr, g_scratch = nullptr, g_readback = nullptr, g_decoded = nullptr;
  std::uint64_t g_decoded_words = 0;  // the size of g_decoded in words, set when the buffer is made (kCachedWords is declared later)
  std::uint32_t g_decoded_used = 0;
-@@ -149,6 +291,16 @@ WGPUBindGroupLayout g_layout = nullptr;
+@@ -149,6 +293,16 @@ WGPUBindGroupLayout g_layout = nullptr;
  WGPUPipelineLayout g_pipeline_layout = nullptr;
  WGPUBindGroup g_group = nullptr;
  WGPUComputePipeline g_pipelines[kPipelines] = {};
@@ -12029,7 +12216,7 @@ index ec28d3c..7f82672 100644
  // The draw program with mipmap levels (HAS_MIP = true in gs.wgsl) takes as long to translate as all the others together on FXC, so it is built
  // in the background after the plain programs; a batch that needs it waits for it (pipeline_of), every other batch never does.
  WGPUComputePipeline g_raster_mip = nullptr;
-@@ -232,6 +384,8 @@ struct Bench {
+@@ -232,6 +386,8 @@ struct Bench {
  } g_bench;
  std::vector<BenchInfo> g_bench_info;
  std::uint64_t g_vblanks = 0;
@@ -12038,7 +12225,7 @@ index ec28d3c..7f82672 100644
  
  // PS2_BATCH_LOG=1: once per frame, why the drawing batches ended (docs/speed.md, "The arena dip")
  enum Why { kWhyKey, kWhyTexel, kWhyUnder, kWhyOverlap, kWhyZ, kWhyUpload, kWhyClut, kWhyCopy, kWhySize, kWhyFlush,
-@@ -890,12 +1044,23 @@ bool exact_add(const std::uint32_t *rec, const std::uint32_t *setup) {
+@@ -890,12 +1046,23 @@ bool exact_add(const std::uint32_t *rec, const std::uint32_t *setup) {
      Exact &e = g_exact;
      const bool zwrite = (setup[0] & 512u) && !(setup[0] & 32u);
      if (zwrite && e.zwritten.empty()) e.zwritten.assign(kMemorySize / 4 / 64, 0);
@@ -12066,7 +12253,7 @@ index ec28d3c..7f82672 100644
              if (zwrite) {
                  const std::uint32_t zword = word_at(setup + 35, x, y);
                  std::uint64_t &zpart = e.zwritten[zword >> 6];
-@@ -903,6 +1068,7 @@ bool exact_add(const std::uint32_t *rec, const std::uint32_t *setup) {
+@@ -903,6 +1070,7 @@ bool exact_add(const std::uint32_t *rec, const std::uint32_t *setup) {
                  zpart |= 1ull << (zword & 63u);
              }
          }
@@ -12074,7 +12261,7 @@ index ec28d3c..7f82672 100644
      return true;
  }
  
-@@ -1612,6 +1778,7 @@ void dec_stat_frame() {
+@@ -1612,6 +1780,7 @@ void dec_stat_frame() {
  struct TexCandidateFile {
      std::string png_path;
      std::uint64_t orig_mtime_ns = 0, orig_size = 0;
@@ -12082,7 +12269,7 @@ index ec28d3c..7f82672 100644
  };
  
  struct TexIndexEntry {
-@@ -1624,10 +1791,269 @@ struct TexIndexEntry {
+@@ -1624,10 +1793,269 @@ struct TexIndexEntry {
      bool tracked = false;
      bool modified = false;
      bool dirty = false;
@@ -12352,7 +12539,7 @@ index ec28d3c..7f82672 100644
  std::unordered_map<std::uint64_t, TexIndexEntry> g_tex_index;
  std::unordered_map<std::uint64_t, std::uint64_t> g_ident_tex_key;
  bool g_tex_size_in_index[11][11] = {};
-@@ -1935,8 +2361,85 @@ std::uint32_t convert_texel_1x(const std::uint32_t *w, std::uint32_t raw) {
+@@ -1935,8 +2363,85 @@ std::uint32_t convert_texel_1x(const std::uint32_t *w, std::uint32_t raw) {
      }
  }
  
@@ -12438,7 +12625,7 @@ index ec28d3c..7f82672 100644
  #if defined(_WIN32)
          struct _stat64 st = {};
          if (::_wstat64(os::path(cf.png_path).c_str(), &st) != 0) continue;
-@@ -1959,6 +2462,15 @@ void check_tex_entry_stat(TexIndexEntry &e) {
+@@ -1959,6 +2464,15 @@ void check_tex_entry_stat(TexIndexEntry &e) {
                  e.disk_size = cur_size;
                  e.disk_mtime_sec = cur_mtime_sec;
                  e.dirty = true;
@@ -12454,7 +12641,7 @@ index ec28d3c..7f82672 100644
              }
              return;
          }
-@@ -1990,7 +2502,66 @@ void note_tex_upload_key(std::uint32_t dbp, std::uint64_t key) {
+@@ -1990,7 +2504,66 @@ void note_tex_upload_key(std::uint32_t dbp, std::uint64_t key) {
      track_tex_key(key);
  }
  
@@ -12521,7 +12708,7 @@ index ec28d3c..7f82672 100644
      if (!g_tex_overrides_enabled || !g_tex_hot_reload || g_tracked_tex_keys.empty() || frame_count() % 120 != 0) return;
      for (std::uint64_t key : g_tracked_tex_keys) {
          auto it = g_tex_index.find(key);
-@@ -2029,9 +2600,9 @@ bool read_tex_shape_line(const std::string &line, bool own_dump) {
+@@ -2029,9 +2602,9 @@ bool read_tex_shape_line(const std::string &line, bool own_dump) {
      return true;
  }
  
@@ -12533,7 +12720,7 @@ index ec28d3c..7f82672 100644
      const std::filesystem::path base_dir = tsv_path.parent_path();
      std::string line;
      std::size_t count = 0;
-@@ -2047,7 +2618,8 @@ void load_tex_index_file(const std::filesystem::path &tsv_path) {
+@@ -2047,7 +2620,8 @@ void load_tex_index_file(const std::filesystem::path &tsv_path) {
              TexIndexEntry &e = g_tex_index[static_cast<std::uint64_t>(key)];
              e.orig_w = w;
              e.orig_h = h;
@@ -12543,7 +12730,7 @@ index ec28d3c..7f82672 100644
              if (e.active_path.empty()) e.active_path = e.files.back().png_path;
              note_tex_size_in_index(w, h);
              ++count;
-@@ -2057,10 +2629,34 @@ void load_tex_index_file(const std::filesystem::path &tsv_path) {
+@@ -2057,10 +2631,34 @@ void load_tex_index_file(const std::filesystem::path &tsv_path) {
          g_tex_overrides_enabled = true;
          if (g_state_vram_1x.size() < kMemorySize) g_state_vram_1x.assign(kMemorySize, 0);
          if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
@@ -12579,7 +12766,7 @@ index ec28d3c..7f82672 100644
  static bool g_pack_debug = false;
  static unsigned g_pack_debug_names = 8;  // PS2_PACK_DEBUG=<n>: how many missing names are printed
  static unsigned g_pack_lookups = 0, g_pack_hits = 0, g_pack_misses = 0;
-@@ -2069,6 +2665,8 @@ static unsigned g_pack_evictions = 0;  // the replacements the arena pushed out
+@@ -2069,6 +2667,8 @@ static unsigned g_pack_evictions = 0;  // the replacements the arena pushed out
  static std::unordered_map<std::string, std::uint64_t> g_pack_wait_frame;
  
  void init_tex_overrides() {
@@ -12588,7 +12775,7 @@ index ec28d3c..7f82672 100644
      g_tex_index.clear();
      g_ident_tex_key.clear();
      g_pack_hash_memo.clear();
-@@ -2163,6 +2761,22 @@ void init_tex_overrides() {
+@@ -2163,6 +2763,22 @@ void init_tex_overrides() {
          std::fprintf(stderr, "[gpu] texture dump enabled: writing drawn textures to %s (%zu already indexed)\n", os::utf8(dump_p).c_str(), g_dumped_tex_keys.size());
      }
  
@@ -12611,7 +12798,7 @@ index ec28d3c..7f82672 100644
      std::string opt = os::env("PS2_TEX_OVERRIDES");
      const std::string opt_dir = os::env("PS2_TEX_OVERRIDE_DIR");
      if (!opt_dir.empty() && opt_dir != "0") opt = opt_dir;
-@@ -2326,8 +2940,18 @@ const std::vector<std::uint8_t> *read_state_texels(const std::uint32_t *w, std::
+@@ -2326,8 +2942,18 @@ const std::vector<std::uint8_t> *read_state_texels(const std::uint32_t *w, std::
  
  std::uint64_t recover_state_vram_tex_key(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
      const std::vector<std::uint8_t> *texels = read_state_texels(w, base_w, base_h);
@@ -12631,7 +12818,7 @@ index ec28d3c..7f82672 100644
      return key ? key : 1ull;
  }
  
-@@ -2550,8 +3174,23 @@ void flush_pending_vram_copies_overlapping(std::uint64_t lo, std::uint64_t hi) {
+@@ -2550,8 +3176,23 @@ void flush_pending_vram_copies_overlapping(std::uint64_t lo, std::uint64_t hi) {
      }
  }
  
@@ -12655,7 +12842,7 @@ index ec28d3c..7f82672 100644
      std::uint64_t ident = 0;
      if (g_dec_on && tw <= 10 && th <= 10) {
          if (!texture_id(w, ident)) return 1ull;
-@@ -3236,14 +3875,29 @@ std::uint32_t resolve_pack_override(const std::uint32_t *w, const std::uint32_t
+@@ -3236,14 +3877,29 @@ std::uint32_t resolve_pack_override(const std::uint32_t *w, const std::uint32_t
      return dec;
  }
  
@@ -12685,7 +12872,7 @@ index ec28d3c..7f82672 100644
      const auto usable = [&](std::uint64_t base_key) {
          if (!base_key || base_key == 1ull) return false;
          const std::uint64_t pal_key = clut_tex_key(w, base_key);
-@@ -3256,11 +3910,64 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
+@@ -3256,11 +3912,64 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
              g_tracked_tex_keys.push_back(it->first);
              check_tex_entry_stat(e);
          }
@@ -12751,7 +12938,7 @@ index ec28d3c..7f82672 100644
      if (!e.dirty && e.cached_dec != 0xFFFFFFFFu) {
          if (e.alloc) e.alloc->last_frame = g_frame_no;
          return e.cached_dec;
-@@ -3272,11 +3979,32 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
+@@ -3272,11 +3981,32 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
  
      std::uint32_t png_w = 0, png_h = 0;
      std::vector<std::uint32_t> words;
@@ -12785,7 +12972,7 @@ index ec28d3c..7f82672 100644
      std::uint32_t hd_shift = 0;
      if (png_w == base_w * 2 && png_h == base_h * 2) hd_shift = 1;
      else if (png_w == base_w * 4 && png_h == base_h * 4) hd_shift = 2;
-@@ -3519,8 +4247,9 @@ void plan_decodes(std::uint32_t prims) {
+@@ -3519,8 +4249,9 @@ void plan_decodes(std::uint32_t prims) {
                      if (taps * 8.0 < static_cast<double>(bw * bh)) skip_sparse_page = true;
                  }
                  // A large texture that covers few pixels (Forbidden Siren's clothes, 512x512) still gets its replacement when the folder knows
@@ -12797,7 +12984,7 @@ index ec28d3c..7f82672 100644
                      PaddedName padded;
                      if (tw <= 10 && th <= 10 && (g_tex_dump_enabled || g_tex_size_in_index[tw][th])) padded = padded_tex_name(w);
                      // A group of shapes that reads past the sent rectangle still gets its replacement when the folder lists the texture
-@@ -3694,6 +4423,25 @@ Range mip_level_range(const std::uint32_t *setup, const std::uint32_t *mip, std:
+@@ -3694,6 +4425,25 @@ Range mip_level_range(const std::uint32_t *setup, const std::uint32_t *mip, std:
  
  // `shared_depth`: the batch's frame and depth buffer share memory (flush_batch); the copy then also covers the words both can reach, which the
  // draw program reads the depth test's first value from (depth_at in gs.wgsl).
@@ -12823,7 +13010,7 @@ index ec28d3c..7f82672 100644
  std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi, std::uint32_t &stride, std::uint32_t &run, const Range &shared_depth) {
      Batch &b = g_batch;
      lo = hi = stride = run = 0;
-@@ -3792,7 +4540,8 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
+@@ -3792,7 +4542,8 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
          rect = false;
      }
      if (shared.lo >= shared.hi) return 0;
@@ -12833,7 +13020,7 @@ index ec28d3c..7f82672 100644
          const std::uint64_t base = static_cast<std::uint64_t>(b.fbp) * 256 + (static_cast<std::uint64_t>(px0) + static_cast<std::uint64_t>(py0) * per_row) * 8192;
          if (base + static_cast<std::uint64_t>(py1 - py0 + 1) * per_row * 8192 <= kMemorySize) {
              lo = static_cast<std::uint32_t>(base / 4);
-@@ -3801,6 +4550,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
+@@ -3801,6 +4552,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
              const std::uint32_t rows = static_cast<std::uint32_t>(py1 - py0 + 1);
              hi = lo + (rows - 1) * stride + run;
              const std::uint32_t words = rows * run * g_scale * g_scale;
@@ -12841,7 +13028,7 @@ index ec28d3c..7f82672 100644
              dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run}));
              return words;
          }
-@@ -3813,7 +4563,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
+@@ -3813,7 +4565,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
      // instead of the one range gives the textures the same values (a word they read outside it is one the batch never writes, the same in memory
      // as in the copy), whatever layout they read it in. Taken when it is less than half the words: a texture that reads a small sprite's frame
      // in another format or from another base (God of War's ship: 64 such copies a frame of up to 192k words for boxes of a few pages).
@@ -12850,7 +13037,7 @@ index ec28d3c..7f82672 100644
          const std::uint64_t row_words = static_cast<std::uint64_t>(fx1 - fx0 + 1) * 2048u;
          const auto row_at = [&](int y) { return static_cast<std::uint64_t>(b.fbp) * 64 + (static_cast<std::uint64_t>(fx0) + static_cast<std::uint64_t>(y) * per_row) * 2048u; };
          int y0 = fy0, y1 = fy1;
-@@ -3827,6 +4577,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
+@@ -3827,6 +4579,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
                  stride = static_cast<std::uint32_t>(per_row) * 2048u;
                  hi = static_cast<std::uint32_t>(row_at(y1) + row_words);
                  const std::uint32_t words = static_cast<std::uint32_t>(rows * row_words) * g_scale * g_scale;
@@ -12858,7 +13045,7 @@ index ec28d3c..7f82672 100644
                  dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run}));
                  return words;
              }
-@@ -3834,6 +4585,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
+@@ -3834,6 +4587,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
      }
      stride = run = hi - lo;
      const std::uint32_t words = (hi - lo) * g_scale * g_scale;
@@ -12866,7 +13053,7 @@ index ec28d3c..7f82672 100644
      dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run}));
      return words;
  }
-@@ -4145,6 +4897,29 @@ bool upload_in_squares(const std::uint32_t *q) {
+@@ -4145,6 +4899,29 @@ bool upload_in_squares(const std::uint32_t *q) {
  }
  
  void emit_pre() {
@@ -12896,7 +13083,7 @@ index ec28d3c..7f82672 100644
      std::size_t i = 0;
      while (i < g_pre.size()) {
          const bool clut = g_pre[i].clut;
-@@ -4157,7 +4932,7 @@ void emit_pre() {
+@@ -4157,7 +4934,7 @@ void emit_pre() {
              ++j;
          }
          const std::uint32_t count = static_cast<std::uint32_t>(j - i);
@@ -12905,7 +13092,7 @@ index ec28d3c..7f82672 100644
              bool fits = true;
              for (std::size_t k = i; k < j && fits; ++k) fits = upload_in_squares(g_pre[k].rec);
              if (fits) {
-@@ -4436,6 +5211,7 @@ void loop() {
+@@ -4436,6 +5213,7 @@ void loop() {
  #elif defined(__linux__)
      pthread_setname_np(pthread_self(), "ps2 submit");
  #endif
@@ -12913,7 +13100,7 @@ index ec28d3c..7f82672 100644
      std::unique_lock<std::mutex> lock(g_state->mutex);
      for (;;) {
          g_state->cv.wait(lock, [] { return g_state->busy; });
-@@ -4739,6 +5515,494 @@ void bench_capture() {
+@@ -4739,6 +5517,494 @@ void bench_capture() {
  }
  
  // Browsers copy writes above about 1 MiB through a slower path, so large uploads go in pieces.
@@ -13408,7 +13595,7 @@ index ec28d3c..7f82672 100644
  void submit(WGPUTextureView present_view = nullptr) {
      const auto write_blit = [] {  // present()'s parameters, when this submit does not hand them to the job
          if (!post::g_blit_pending) return;
-@@ -4869,9 +6133,42 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -4869,9 +6135,42 @@ void submit(WGPUTextureView present_view = nullptr) {
          wgpuCommandEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_resolve, 0);
          wgpuCommandEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read, 0, 16);
      }
@@ -13452,7 +13639,7 @@ index ec28d3c..7f82672 100644
      }
      if (async) {
          post::Job &j = post::slot();
-@@ -5031,6 +6328,19 @@ std::vector<std::vector<char>> g_bench_glow;
+@@ -5031,6 +6330,19 @@ std::vector<std::vector<char>> g_bench_glow;
  
  // Encodes `reps` copies of the frame (restore memory, then every captured submit as one compute pass) minus the kinds of work in `skip`, submits them all at once and
  // returns the milliseconds per copy.
@@ -13472,7 +13659,7 @@ index ec28d3c..7f82672 100644
  double bench_time(const std::vector<BenchBuffers> &bufs, unsigned skip, unsigned reps, bool restore, int size_filter = 0) {
      const std::uint64_t bytes = static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale;
      std::vector<WGPUCommandBuffer> cmds;
-@@ -5064,9 +6374,11 @@ double bench_time(const std::vector<BenchBuffers> &bufs, unsigned skip, unsigned
+@@ -5064,9 +6376,11 @@ double bench_time(const std::vector<BenchBuffers> &bufs, unsigned skip, unsigned
      }
      wait_gpu();
      const auto t0 = std::chrono::steady_clock::now();
@@ -13484,7 +13671,7 @@ index ec28d3c..7f82672 100644
      for (WGPUCommandBuffer c : cmds) wgpuCommandBufferRelease(c);
      return ms / reps;
  }
-@@ -5122,6 +6434,9 @@ void bench_shot(const char *tag) {
+@@ -5122,6 +6436,9 @@ void bench_shot(const char *tag) {
      }
  }
  
@@ -13494,7 +13681,7 @@ index ec28d3c..7f82672 100644
  std::uint64_t bytes_of_vram() { return static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale; }
  
  // PS2_GPU_HW_CLASS=1 (with PS2_GPU_BENCH): sorts every shape of the captured frame into the classes of hw::shape_class
-@@ -5341,10 +6656,18 @@ void bench_run() {
+@@ -5341,10 +6658,18 @@ void bench_run() {
                                  {"everything but the sprite-only runs, raster only", all & ~(1u << kRaster), true, 3},
                                  {"raster, sprite-only runs (glow) only", all & ~(1u << kRaster), true, 4}};
      bench_time(bufs, 0, 3, true);  // warm up
@@ -13515,7 +13702,7 @@ index ec28d3c..7f82672 100644
      }
      if (hw::class_enabled()) bench_classes(bufs, reps);
      // what one dispatch costs when it does next to nothing: 64 words copied by a snapshot
-@@ -5479,6 +6802,14 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w)
+@@ -5479,6 +6804,14 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w)
      if ((c.tex0 >> 34) & 1u) flags |= 8192u;
      if ((c.tex1 >> 5) & 1u) flags |= 16384u;
      if ((st.texa >> 15) & 1u) flags |= 32768u;
@@ -13530,7 +13717,7 @@ index ec28d3c..7f82672 100644
      const std::uint32_t zpsm = 0x30u | (static_cast<std::uint32_t>(c.zbuf >> 24) & 0xFu);
      w[0] = flags;
      w[1] = (static_cast<std::uint32_t>(c.frame) & 0x1FFu) * 32u;
-@@ -5499,6 +6830,11 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w)
+@@ -5499,6 +6832,11 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w)
      w[13] = static_cast<std::uint32_t>(c.tex0 >> 14) & 0x3Fu;
      w[14] = static_cast<std::uint32_t>(c.tex0 >> 20) & 0x3Fu;
      w[15] = std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex0 >> 26) & 0xFu, 10u) | (std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex0 >> 30) & 0xFu, 10u) << 8);
@@ -13542,7 +13729,7 @@ index ec28d3c..7f82672 100644
      w[16] = static_cast<std::uint32_t>(c.tex0 >> 51) & 0xFu;
      w[17] = static_cast<std::uint32_t>(c.tex0 >> 56) & 0x1Fu;
      w[18] = (static_cast<std::uint32_t>(c.clamp >> 4) & 0x3FFu) | ((static_cast<std::uint32_t>(c.clamp >> 14) & 0x3FFu) << 16);
-@@ -6020,6 +7356,8 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
+@@ -6020,6 +7358,8 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
      WGPULimits limits = WGPU_LIMITS_INIT;
      limits.maxStorageBufferBindingSize = supported.maxStorageBufferBindingSize;
      limits.maxBufferSize = supported.maxBufferSize;
@@ -13551,7 +13738,7 @@ index ec28d3c..7f82672 100644
      WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
      dd.requiredLimits = &limits;
      WGPUFeatureName features[2];
-@@ -6056,13 +7394,13 @@ static bool compile_pipelines();
+@@ -6056,13 +7396,13 @@ static bool compile_pipelines();
  static void make_memory() {
      g_copy_words = (1u << 20) * g_scale * g_scale;
      g_field_words = (1u << 19) * g_scale * g_scale;
@@ -13567,7 +13754,7 @@ index ec28d3c..7f82672 100644
      g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
      const bool overrides_on = g_tex_overrides_enabled || !g_tex_pack.empty();
      const std::uint64_t decoded_words = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords + (overrides_on ? g_override_capacity : 0);
-@@ -6121,8 +7459,15 @@ bool init(Mode m, std::uint32_t wanted_scale) {
+@@ -6121,8 +7461,15 @@ bool init(Mode m, std::uint32_t wanted_scale) {
          for (char &c : backend) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
          if (backend == "vulkan") order.push_back({WGPUInstanceBackend_Vulkan, "Vulkan"}), forced = true;
          else if (backend == "dx12" || backend == "d3d12") order.push_back({WGPUInstanceBackend_DX12, "Direct3D 12"}), forced = true;
@@ -13584,7 +13771,7 @@ index ec28d3c..7f82672 100644
      }
      if (order.empty()) {
  #ifdef _WIN32
-@@ -6164,8 +7509,10 @@ bool init(Mode m, std::uint32_t wanted_scale) {
+@@ -6164,8 +7511,10 @@ bool init(Mode m, std::uint32_t wanted_scale) {
          if (order.size() == 1 || g_hardware_only) break;
      }
      if (!chosen) return false;
@@ -13596,7 +13783,7 @@ index ec28d3c..7f82672 100644
                   hw::enabled() ? " with PS2_GPU_HW=1" :
                   "");
      else if (order.size() > 1) std::fprintf(stderr, "[gpu] graphics API: %s (%s could not be used, see above)\n", chosen->name, order[0].name);
-@@ -6189,9 +7536,15 @@ bool init(Mode m, std::uint32_t wanted_scale) {
+@@ -6189,9 +7538,15 @@ bool init(Mode m, std::uint32_t wanted_scale) {
              g_bench.reps = std::clamp<unsigned long long>(reps, 1, 500);
          }
      }
@@ -13614,7 +13801,7 @@ index ec28d3c..7f82672 100644
      // PS2_SHARP_2D: how upscaled 2D art (text, icons, menus) is filtered, see SHARP in gs.wgsl: 0 plain bilinear, 1 sharp (the
      // default), 2 sharpest
      if (const char *sharp = std::getenv("PS2_SHARP_2D")) g_sharp_2d = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(sharp)), 0u, 2u);
-@@ -6284,7 +7637,8 @@ static bool compile_pipelines() {
+@@ -6284,7 +7639,8 @@ static bool compile_pipelines() {
      WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
      md.nextInChain = &source.chain;
      // DXC and the other compilers fuse a*b+c differently; with DXC the shader spells the fused sums out (EXPLICIT_FMA in gs.wgsl).
@@ -13624,7 +13811,7 @@ index ec28d3c..7f82672 100644
      if (explicit_fma) std::fprintf(stderr, "[gpu] shader sums written as fma() (DXC)\n");
      const auto compile_start = std::chrono::steady_clock::now();
  #ifdef __EMSCRIPTEN__
-@@ -6312,6 +7666,9 @@ static bool compile_pipelines() {
+@@ -6312,6 +7668,9 @@ static bool compile_pipelines() {
      const bool has_fma = shader_text.empty() || shader_text.find("override EXPLICIT_FMA") != std::string::npos;
      const bool has_mip = shader_text.empty() || shader_text.find("override HAS_MIP") != std::string::npos;
      const bool has_sharp = shader_text.empty() || shader_text.find("override SHARP") != std::string::npos;
@@ -13634,7 +13821,7 @@ index ec28d3c..7f82672 100644
      const bool has_edges = shader_text.empty() || shader_text.find("override EDGE_CLAMP") != std::string::npos;
      const bool has_strips = shader_text.empty() || shader_text.find("override STRIPS") != std::string::npos;
      const bool has_split = shader_text.empty() || shader_text.find("override SPLIT") != std::string::npos;
-@@ -6331,7 +7688,7 @@ static bool compile_pipelines() {
+@@ -6331,7 +7690,7 @@ static bool compile_pipelines() {
      }
      const int scale = static_cast<int>(g_scale), tile = g_tile;
      const std::uint32_t sharp = g_sharp_2d;
@@ -13643,7 +13830,7 @@ index ec28d3c..7f82672 100644
      // `mip`: the draw program that reads mipmap levels (HAS_MIP in gs.wgsl); without it the program is the plain one. `strips`: the draw program for
      // lists per strip (STRIPS in gs.wgsl, PS2_GPU_STRIPS)
      auto make_pipeline = [=](int entry, bool mip, bool strips = false) {
-@@ -6340,7 +7697,7 @@ static bool compile_pipelines() {
+@@ -6340,7 +7699,7 @@ static bool compile_pipelines() {
          cd.compute.module = module;
          cd.compute.entryPoint = view(kEntryPoints[entry]);
          // a shader loaded with PS2_GS_SHADER may lack the later constants; each is listed only when the shader declares it
@@ -13652,7 +13839,7 @@ index ec28d3c..7f82672 100644
          std::size_t count = 0;
          const auto set = [&](bool declared, const char *key, double value) {
              if (!declared) return;
-@@ -6355,6 +7712,7 @@ static bool compile_pipelines() {
+@@ -6355,6 +7714,7 @@ static bool compile_pipelines() {
          set(has_sharp, "SHARP", static_cast<double>(sharp));
          set(has_edges, "EDGE_CLAMP", edges ? 1.0 : 0.0);
          set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
@@ -13660,7 +13847,7 @@ index ec28d3c..7f82672 100644
          set(has_strips, "STRIPS", strips && !g_split ? 1.0 : 0.0);  // (the plain programs get false and TILE rows)
          set(has_split, "SPLIT", strips && g_split ? 1.0 : 0.0);       // the strip programs of split tiles (PS2_GPU_STRIPS=2)
          set(has_strips, "ROWS", strips ? 2.0 : static_cast<double>(tile));
-@@ -6362,6 +7720,39 @@ static bool compile_pipelines() {
+@@ -6362,6 +7722,39 @@ static bool compile_pipelines() {
          cd.compute.constants = constants;
          return wgpuDeviceCreateComputePipeline(g_device, &cd);
      };
@@ -13700,7 +13887,20 @@ index ec28d3c..7f82672 100644
      // The mipmap variant of the draw program: most games never use it, and on FXC it would double the start. Built in a thread beside the
      // plain programs and the game's own start (the browser build has none and does it after them); a batch with a mipmap table waits for
      // it (pipeline_of).
-@@ -7173,6 +8564,277 @@ void local_copy(const State &s) {
+@@ -6873,6 +8266,12 @@ void draw(const State &st, const Vertex *v, int count) {
+     // For 1:1 self-reading triangles when kSelfTex cannot be used (card path, offline replay, depth aliasing, texture
+     // overrides, or an external shader without self_tex), reconstruct exact u = x + 0.5/SCALE, v = y + 0.5/SCALE at all
+     // three vertices so even EDGE_CLAMP extrapolation outside the triangle lands strictly on each pixel's own texel (x, y).
++    // v0.10.57: the game's shadow picture (the shadow block's pictures at blocks 0x34C0 and 0x38C0, 32-bit, read bilinear by the floor
++    // pieces drawn again under the characters; docs/GRAPHICS.md) read softly while Characters' shadows is "improved"
++    static const std::uint32_t soft_only = [] { const char *v = std::getenv("PS2_SHADOW_SOFT_ONLY"); return v ? static_cast<std::uint32_t>(std::strtoul(v, nullptr, 16)) : 0u; }();   // (tests)
++    if ((flags & 2u) && (flags & 16384u) && setup[14] == 0u && (setup[12] == 0x34C0u || setup[12] == 0x38C0u) && (!soft_only || setup[12] == soft_only) &&
++        ps2::post_effect(5) == 1) [[unlikely]]
++        rec[1] |= kSoftShadow;
+     if (self_read_tri) b.has_self_read = true;
+     if (self_tex) {
+         rec[1] |= kSelfTex;
+@@ -7173,6 +8572,277 @@ void local_copy(const State &s) {
      dispatch_linear(kCopyWrite, w * h * g_scale * g_scale, write);
  }
  
@@ -13978,7 +14178,7 @@ index ec28d3c..7f82672 100644
  void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
      flush_image();
      if (g_clut_loads + 2 >= kClutSlots) {
-@@ -7274,6 +8936,11 @@ void flush() {
+@@ -7274,6 +8944,11 @@ void flush() {
          g_exact.tests = g_exact.merged = g_exact.hazards = g_exact.refused = g_exact.zhazards = 0;
          g_exact.ns[0] = g_exact.ns[1] = 0;
      }
@@ -13990,7 +14190,7 @@ index ec28d3c..7f82672 100644
      if (!g_bench.configured || g_bench.done) return;
      ++g_vblanks;
      if (g_bench.capturing) bench_run();
-@@ -7524,20 +9191,36 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
+@@ -7524,20 +9199,36 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
      // A page counts as drawn by the GS when its samples differ within a texel; one that is the same in all of them was uploaded (or
      // is flat, which reads the same either way).
      std::fill(std::begin(g_rendered), std::end(g_rendered), false);
@@ -14032,7 +14232,7 @@ index ec28d3c..7f82672 100644
          wgpuQueueWriteBuffer(g_queue, g_vram, 0, layers.data(), layers.size() * 4);
      }
      if (clut.size() >= kClutEntries) wgpuQueueWriteBuffer(g_queue, g_clut, static_cast<std::uint64_t>(g_clut_slot) * kClutEntries * 4, clut.data(), kClutEntries * 4);
-@@ -7546,6 +9229,200 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
+@@ -7546,6 +9237,200 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
      wait_idle();
  }
  
@@ -14233,7 +14433,7 @@ index ec28d3c..7f82672 100644
  void stats() {
      if (g_mode == Mode::off) return;
      if (g_live) hw::live_stats();
-@@ -7701,15 +9578,18 @@ bool attach_surface(const SurfaceTarget &target) {
+@@ -7701,15 +9586,18 @@ bool attach_surface(const SurfaceTarget &target) {
          return wgpuDeviceCreateShaderModule(g_device, &md);
      };
      WGPUShaderModule module = make_module(blit_text.empty() ? view(kBlitShader) : WGPUStringView{blit_text.data(), blit_text.size()});
@@ -14254,7 +14454,7 @@ index ec28d3c..7f82672 100644
      ld.entries = le;
      WGPUBindGroupLayout layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
      if (g_blit_layout) wgpuBindGroupLayoutRelease(g_blit_layout);
-@@ -7750,16 +9630,22 @@ bool attach_surface(const SurfaceTarget &target) {
+@@ -7750,16 +9638,22 @@ bool attach_surface(const SurfaceTarget &target) {
      }
      wgpuPipelineLayoutRelease(pipeline_layout);
      g_blit_params = make_buffer(32, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
@@ -14280,7 +14480,7 @@ index ec28d3c..7f82672 100644
      bd.entries = be;
      g_blit_group = wgpuDeviceCreateBindGroup(g_device, &bd);
      return g_blit != nullptr;
-@@ -7922,88 +9808,6 @@ std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at)
+@@ -7922,88 +9816,6 @@ std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at)
  
  std::uint32_t scale() { return g_scale; }
  
@@ -14369,7 +14569,7 @@ index ec28d3c..7f82672 100644
  // A picture the game has not changed since the last present (nothing drawn, uploaded or copied, the same read circuits, the same
  // window and picture look) is not handed to the screen again: the screen already shows it. PS2_PRESENT_SKIP=1 turns this on, 0 off.
  // At most kMaxSkipped in a row, so a window that lost its picture (a resize, a cover) gets one soon anyway.
-@@ -8016,7 +9820,8 @@ struct SamePicture {
+@@ -8016,7 +9828,8 @@ struct SamePicture {
  };
  SamePicture g_same;
  constexpr unsigned kMaxSkipped = 30;
@@ -14379,7 +14579,7 @@ index ec28d3c..7f82672 100644
  
  std::uint64_t picture_work() {  // everything given to the chip that is not the display step itself
      std::uint64_t total = g_commands.size();
-@@ -8034,10 +9839,50 @@ void picture_key(const DisplaySource &src, std::uint32_t (&key)[30]) {
+@@ -8034,10 +9847,50 @@ void picture_key(const DisplaySource &src, std::uint32_t (&key)[30]) {
      std::memcpy(key, words, sizeof words);
  }
  
@@ -14432,7 +14632,7 @@ index ec28d3c..7f82672 100644
      static PresentLog log;
      const double flush0 = log.flush, acquire0 = log.acquire, submit0 = log.submit, present0 = log.present;
      if (log.on) log.mark = PresentLog::Clock::now();
-@@ -8045,8 +9890,18 @@ bool present(const DisplaySource &src) {
+@@ -8045,8 +9898,18 @@ bool present(const DisplaySource &src) {
      if (log.on) log.lap(log.flush);
      static const std::string skip_asked = os::env("PS2_PRESENT_SKIP");
      static const bool check_same = skip_asked == "check";  // PS2_PRESENT_SKIP=check: present every picture, but prove each "unchanged" call by reading the picture back
@@ -14453,7 +14653,7 @@ index ec28d3c..7f82672 100644
          std::uint32_t key[30];
          picture_key(src, key);
          const std::uint64_t work = picture_work();
-@@ -8082,11 +9937,19 @@ bool present(const DisplaySource &src) {
+@@ -8082,11 +9945,19 @@ bool present(const DisplaySource &src) {
      const std::uint32_t current = field_base(g_field), previous = field_base(g_field + 1);
      static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
      g_blend_fields = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
@@ -14477,7 +14677,7 @@ index ec28d3c..7f82672 100644
      const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
      post::drain();  // the last picture is presented before this one's acquire
      std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
-@@ -8125,6 +9988,92 @@ bool present(const DisplaySource &src) {
+@@ -8125,6 +9996,92 @@ bool present(const DisplaySource &src) {
      post::g_present_texture = st.texture;
      submit(target);
      post::g_present_texture = nullptr;
@@ -14570,7 +14770,7 @@ index ec28d3c..7f82672 100644
      if (log.on) log.lap(log.submit);
      if (!post::g_presented_async) {  // else the submit thread presents it and releases the texture (post)
  #ifndef __EMSCRIPTEN__
-@@ -8281,13 +10230,14 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
+@@ -8281,13 +10238,14 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
  bool present_again() {
      if (!g_surface) return false;
      post::drain();
@@ -14588,7 +14788,7 @@ index ec28d3c..7f82672 100644
      const std::uint32_t tail[4] = {blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
      wgpuQueueWriteBuffer(g_queue, g_blit_params, 16, tail, sizeof tail);
      WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
-@@ -8322,9 +10272,9 @@ Copy g_copies[3];
+@@ -8322,9 +10280,9 @@ Copy g_copies[3];
  std::uint64_t g_copy_order = 0;
  
  bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
@@ -14599,7 +14799,7 @@ index ec28d3c..7f82672 100644
  #ifdef __EMSCRIPTEN__
      wgpuInstanceProcessEvents(g_instance);
  #else
-@@ -8388,7 +10338,7 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
+@@ -8388,7 +10346,7 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
  
  bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
      g_last_src = src;
@@ -14608,7 +14808,7 @@ index ec28d3c..7f82672 100644
      flush_all();
      const std::uint32_t param = display_params(src, 0);
      push_display(src, 0, param);
-@@ -8480,3 +10430,67 @@ bool resume(std::uint32_t wanted_scale) {
+@@ -8480,3 +10438,67 @@ bool resume(std::uint32_t wanted_scale) {
  }
  
  }
@@ -14716,7 +14916,7 @@ index 0d27417..90b9b92 100644
  // Where the upload under way stands: false when none is; else the pixel it is at, counted from the rectangle's corner, and the bytes of that
  // pixel that came already (below one pixel's). image_resume goes on from such a place in a memory that write_state has filled.
 diff --git a/runtime/src/gs/gpu/gs.wgsl b/runtime/src/gs/gpu/gs.wgsl
-index 0859a82..aefb476 100644
+index 0859a82..13fd2df 100644
 --- a/runtime/src/gs/gpu/gs.wgsl
 +++ b/runtime/src/gs/gpu/gs.wgsl
 @@ -422,6 +422,85 @@ fn copy_write(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -14888,7 +15088,16 @@ index 0859a82..aefb476 100644
  fn texel_x_hd(s: Setup, xi: i32, hd_shift: u32) -> u32 {
      let m = mode(s, 24u, 2u);
      let mn = select(s.minu << hd_shift, (s.minu << hd_shift) | ((1u << hd_shift) - 1u), m == 3u);
-@@ -925,7 +1073,38 @@ fn sample_upscaled(s: Setup, uin: f32, vin: f32) -> u32 {
+@@ -904,6 +1052,8 @@ override EDGE_CLAMP: bool = true;
+ var<private> sharp_sprite: bool = false;
+ var<private> upscaled_source: bool = false;
+ var<private> self_tex: bool = false;
++var<private> soft_shadow: bool = false;
++var<private> soft_cov: f32 = 1.0;   // (v0.10.57: the improved shadow's coverage, the alpha test made soft)
+ 
+ fn sharpen(f: f32) -> f32 {
+     return clamp((f - 0.5) * f32(SCALE) * 0.5 * f32(SHARP) + 0.5, 0.0, 1.0);
+@@ -925,14 +1075,79 @@ fn sample_upscaled(s: Setup, uin: f32, vin: f32) -> u32 {
      let v = vin * f32(SCALE) - 0.5;
      let x0 = i32(floor(u));
      let y0 = i32(floor(v));
@@ -14927,8 +15136,39 @@ index 0859a82..aefb476 100644
 +    return o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u);
  }
  
++// rawdanger-recomp v0.10.57: Settings > Picture > Characters' shadows "improved": the game's shadow picture (256 x 128, drawn from a
++// light above the characters and laid on the floor pieces under them, gpu.cpp kSoftShadow) read through a small disc of taps instead
++// of one: its one-texel hard, stair-stepped edge becomes a soft one about five texels wide (a few centimetres, the shape kept). One
++// call site of sample_one in a loop (each copy of the sampler slows the shader's compile); one tap and the same bits otherwise.
  fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
-@@ -933,6 +1112,9 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
++    let n = select(1u, 9u, soft_shadow);
++    var acc = vec4<f32>(0.0);
++    var weight = 0.0;
++    for (var t = 0u; t < n; t = t + 1u) {
++        var du = 0.0;
++        var dv = 0.0;
++        var w = 1.0;
++        if (t >= 1u && t <= 4u) {
++            du = select(-1.1, 1.1, (t & 1u) == 1u);
++            dv = select(-1.1, 1.1, t >= 3u);
++        } else if (t >= 5u) {
++            du = select(select(-2.2, 2.2, t == 6u), 0.0, t >= 7u);
++            dv = select(0.0, select(-2.2, 2.2, t == 8u), t >= 7u);
++            w = 0.5;
++        }
++        let c = sample_one(s, uin + du, vin + dv, k);
++        if (n == 1u) {
++            return c;
++        }
++        acc = acc + w * vec4<f32>(vec4<u32>(c & 0xFFu, (c >> 8u) & 0xFFu, (c >> 16u) & 0xFFu, c >> 24u));
++        weight = weight + w;
++    }
++    let o = vec4<u32>(clamp(acc / weight + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
++    return o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u);
++}
++
++fn sample_one(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
+     if (self_tex) {
          return convert(s, load_at(pix_fl, k));
      }
      if (rt_copy) {
@@ -14938,7 +15178,7 @@ index 0859a82..aefb476 100644
          return sample_scaled(s, uin, vin);
      }
      if (s.dec != 0xFFFFFFFFu) {
-@@ -952,7 +1134,23 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
+@@ -952,7 +1167,23 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
              let xb = texel_x_hd(s, x0 + 1, hd_shift);
              let ya = texel_y_hd(s, y0, hd_shift);
              let yb = texel_y_hd(s, y0 + 1, hd_shift);
@@ -14963,7 +15203,7 @@ index 0859a82..aefb476 100644
          }
      }
      if (!has(s, F_BILINEAR)) {
-@@ -985,9 +1183,37 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
+@@ -985,9 +1216,37 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
          let nxb = spread_x(xb);
          let nya = spread_y(ya);
          let nyb = spread_y(yb);
@@ -14990,11 +15230,11 @@ index 0859a82..aefb476 100644
 +    var f01 = f00;
 +    if (fx != 0.0) {
 +        f10 = fetch_at(s, xb, ya, k);
-     }
--    return blend4(fetch_at(s, xa, ya, k), fetch_at(s, xb, ya, k), fetch_at(s, xa, yb, k), fetch_at(s, xb, yb, k), fx, fy);
++    }
 +    if (fy != 0.0) {
 +        f01 = fetch_at(s, xa, yb, k);
-+    }
+     }
+-    return blend4(fetch_at(s, xa, ya, k), fetch_at(s, xb, ya, k), fetch_at(s, xa, yb, k), fetch_at(s, xb, yb, k), fx, fy);
 +    var f11 = f01;
 +    if (fx != 0.0 && fy != 0.0) {
 +        f11 = fetch_at(s, xb, yb, k);
@@ -15003,7 +15243,28 @@ index 0859a82..aefb476 100644
  }
  
  // Mip level n of the texture as a setup of its own (raster.cpp, level_setup): its base pointer and buffer width from the table, its size
-@@ -1404,16 +1630,18 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
+@@ -1353,6 +1612,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
+     var write_fb = true;
+     var write_z = !has(s, F_ZMSK);
+     var write_alpha = true;
++    soft_cov = 1.0;
+     if (has(s, F_ATE)) {
+         let av = u32(a);
+         var ok = false;
+@@ -1377,6 +1637,12 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
+             }
+             case 6u {
+                 ok = av > s.aref;
++                // v0.10.57: the improved shadow: the game's darkening passes where the picture's alpha lifts the vertex's over the
++                // reference (any texel of the shape: a hard edge, and a blurred picture only moved it out); here the alpha over the
++                // reference is how much of the pixel the shape covers, so the edge fades instead
++                if (soft_shadow) {
++                    soft_cov = clamp(f32(i32(av) - i32(s.aref)) / 64.0, 0.0, 1.0);
++                }
+             }
+             default {
+                 ok = av != s.aref;
+@@ -1404,16 +1670,18 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
      if (write_fb) {
          let colclamp = has(s, F_COLCLAMP);
          if (has(s, F_ABE) && (!has(s, F_PABE) || (a & 0x80) != 0)) {
@@ -15027,7 +15288,17 @@ index 0859a82..aefb476 100644
              var cc = i32(s.fix);
              if (bc == 0u) {
                  cc = a;
-@@ -1463,12 +1691,22 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
+@@ -1439,6 +1707,9 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
+                 dv = cd;
+             }
+             var o = (((av - bv) * cc) >> vec3<u32>(7u)) + dv;
++            if (soft_cov < 1.0) {   // (v0.10.57: the improved shadow's soft edge, above)
++                o = cd + vec3<i32>(round(vec3<f32>(o - cd) * soft_cov));
++            }
+             if (colclamp) {
+                 o = clamp(o, vec3<i32>(0), vec3<i32>(255));
+             } else {
+@@ -1463,12 +1734,22 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
          write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
      }
      if (write_z && zte) {
@@ -15050,7 +15321,15 @@ index 0859a82..aefb476 100644
          }
      }
  }
-@@ -1896,3 +2134,425 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
+@@ -1526,6 +1807,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
+     let kind = data[p + 1u] & 0xFFu;
+     upscaled_source = (data[p + 1u] & 0x100u) != 0u;
+     self_tex = (data[p + 1u] & 0x200u) != 0u;
++    soft_shadow = (data[p + 1u] & 0x400u) != 0u;   // (v0.10.57: gpu.cpp kSoftShadow)
+     var at: Attr;
+     sharp_sprite = false;
+     switch kind {
+@@ -1896,3 +2178,425 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
          }
      }
  }
@@ -15509,7 +15788,7 @@ index a0b5945..4cea6bc 100644
          return 0;  // off by default: the helper costs memory (hundreds of MB) and is not measured on this platform
  #endif
 diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
-index a1d0902..4da52bf 100644
+index a1d0902..795d823 100644
 --- a/runtime/src/gs/gs.cpp
 +++ b/runtime/src/gs/gs.cpp
 @@ -1,5 +1,9 @@
@@ -15663,7 +15942,7 @@ index a1d0902..4da52bf 100644
      g_frame = frame;
      g_number = 0;
      raster::g_probe.on = false;
-@@ -1077,21 +1183,1625 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -1077,21 +1183,1637 @@ void transfer(const State &s, std::uint64_t dir) {
  
  }
  
@@ -15751,9 +16030,21 @@ index a1d0902..4da52bf 100644
 +    // (0x3718): a subtitle's letters at the left and right of its line and the patches' pieces in a bottom corner were taken for
 +    // the HUD, narrowed to 3/4 towards the edge (the line's ends drawn twice, apart) and faded with the dynamic HUD (they came and went)
 +    if (!(attr & 0x100u)) return false;
-+    for (const std::uint32_t t : g_text)
-+        if (t && tbp == t) return false;
-+    if (g_font && tbp == g_font && static_cast<std::uint32_t>((c.tex0 >> 37) & 0x3FFFu) != g_font_clut) return false;   // a text, not the HUD
++    const bool hud_font = g_font && tbp == g_font && static_cast<std::uint32_t>((c.tex0 >> 37) & 0x3FFFu) == g_font_clut;
++    if (!hud_font) {
++        if (g_font && tbp == g_font) return false;   // a text, not the HUD
++        for (const std::uint32_t t : g_text)
++            if (t && tbp == t) return false;
++        // v0.10.57 (a recording: "subtitles getting cut off"): the message windows' font sheet is not always at 0x3718 (here 0x3775,
++        // after a TV report): its letters at a line's ends were taken for the HUD again (narrowed towards the edge in widescreen:
++        // gaps in the line, its ends off the side; faded with the dynamic HUD). Known by its shape instead: a 512x512 4-bit sheet
++        // read in its 384x384 corner (region clamp) is a font, never the HUD
++        const unsigned tw = static_cast<unsigned>((c.tex0 >> 26) & 0xFu), th = static_cast<unsigned>((c.tex0 >> 30) & 0xFu);
++        const unsigned psm = static_cast<unsigned>((c.tex0 >> 20) & 0x3Fu);
++        const unsigned wms = static_cast<unsigned>(c.clamp & 3u), wmt = static_cast<unsigned>((c.clamp >> 2) & 3u);
++        const unsigned maxu = static_cast<unsigned>((c.clamp >> 14) & 0x3FFu), maxv = static_cast<unsigned>((c.clamp >> 34) & 0x3FFu);
++        if (tw == 9 && th == 9 && (psm == 0x14 || psm == 0x24 || psm == 0x2C) && wms == 2 && wmt == 2 && maxu == 383 && maxv == 383) return false;
++    }
 +    ofx = static_cast<int>(c.xyoffset & 0xFFFFu);
 +    const int ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
 +    int y0 = 1 << 30;
@@ -17227,9 +17518,9 @@ index a1d0902..4da52bf 100644
 +        if ((attr & 0x10u) && std::find(skip.begin(), skip.end(), static_cast<long>(s.ctx[(attr >> 9) & 1u].tex0 & 0x3FFFu)) != skip.end()) draw = false;
 +    }
 +    static const bool reshape_on = std::getenv("PS2_SHADOW_RESHAPE") != nullptr;   // (v0.10.42: tests only, heroblob below)
-+    if (reshape_on && draw && prim >= 3 && prim <= 5 && rdfilter::g_post[rdfilter::kPostShadow].load(std::memory_order_relaxed) > 0) [[unlikely]] {
++    if (reshape_on && draw && prim >= 3 && prim <= 5) [[unlikely]] {
 +        const std::uint64_t attr = (s.prmodecont & 1u) ? s.prim : ((s.prim & 7u) | (s.prmode & ~7ull));
-+        if ((attr & 0x50u) == 0x50u && heroblob::hide(s, attr) && heroblob::reshape(s, rdfilter::g_post[rdfilter::kPostShadow].load(std::memory_order_relaxed)))
++        if ((attr & 0x50u) == 0x50u && heroblob::hide(s, attr) && heroblob::reshape(s, 1))
 +            draw = false;   // (TME and ABE: the round shadow left out, its shape drawn once in its place)
 +    }
 +#endif
@@ -17289,7 +17580,7 @@ index a1d0902..4da52bf 100644
      switch (prim) {
      case 2:
          s.queue[0] = s.queue[1];
-@@ -1119,7 +2829,7 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -1119,7 +2841,7 @@ void transfer(const State &s, std::uint64_t dir) {
      v.x = x;
      v.y = y;
      v.z = z;
@@ -17298,7 +17589,7 @@ index a1d0902..4da52bf 100644
      v.r = static_cast<std::uint8_t>(s.rgbaq);
      v.g = static_cast<std::uint8_t>(s.rgbaq >> 8);
      v.b = static_cast<std::uint8_t>(s.rgbaq >> 16);
-@@ -1130,6 +2840,7 @@ void transfer(const State &s, std::uint64_t dir) {
+@@ -1130,6 +2852,7 @@ void transfer(const State &s, std::uint64_t dir) {
      std::memcpy(&v.t, &tbits, 4);
      v.u = static_cast<std::uint32_t>(s.uv) & 0x3FFFu;
      v.v = static_cast<std::uint32_t>(s.uv >> 16) & 0x3FFFu;
@@ -17306,7 +17597,7 @@ index a1d0902..4da52bf 100644
      kick(draw);
  }
  
-@@ -1221,9 +2932,12 @@ void write(std::uint32_t reg, std::uint64_t value) {
+@@ -1221,9 +2944,12 @@ void write(std::uint32_t reg, std::uint64_t value) {
                           static_cast<unsigned long long>(s.bitbltbuf), static_cast<unsigned long long>(s.trxpos), static_cast<unsigned long long>(s.trxreg));
          }
          trace::transfer(s, value);
@@ -17319,7 +17610,7 @@ index a1d0902..4da52bf 100644
  #ifdef PS2_GPU
          if (gpu_on()) {
              if ((value & 3u) == 0) gpu::image_begin(s);
-@@ -1241,6 +2955,36 @@ void write(std::uint32_t reg, std::uint64_t value) {
+@@ -1241,6 +2967,36 @@ void write(std::uint32_t reg, std::uint64_t value) {
      case 0x60: case 0x61: case 0x62:
          if (!queue::active() && !g_path1_drawing) signal(reg, value);
          break;
@@ -17356,7 +17647,7 @@ index a1d0902..4da52bf 100644
      default:
          break;
      }
-@@ -1403,7 +3147,7 @@ template <bool Xyzf>
+@@ -1403,7 +3159,7 @@ template <bool Xyzf>
              v.x = q2.w[0] & 0xFFFFu;
              v.y = q2.w[1] & 0xFFFFu;
              v.z = Xyzf ? ((q2.w[2] >> 4) & 0xFFFFFFu) : q2.w[2];
@@ -17365,7 +17656,7 @@ index a1d0902..4da52bf 100644
              std::memcpy(&v.r, &last_rgba, 4);
              const std::uint32_t sbits = static_cast<std::uint32_t>(last_st), tbits = static_cast<std::uint32_t>(last_st >> 32);
              std::memcpy(&v.q, &last_qbits, 4);
-@@ -1459,7 +3203,7 @@ template <bool Xyzf>
+@@ -1459,7 +3215,7 @@ template <bool Xyzf>
          v.x = q2.w[0] & 0xFFFFu;
          v.y = q2.w[1] & 0xFFFFu;
          v.z = Xyzf ? ((q2.w[2] >> 4) & 0xFFFFFFu) : q2.w[2];
@@ -17374,7 +17665,7 @@ index a1d0902..4da52bf 100644
          std::memcpy(&v.r, &rgba, 4);
          const std::uint32_t sbits = static_cast<std::uint32_t>(st), tbits = static_cast<std::uint32_t>(st >> 32);
          std::memcpy(&v.q, &qbits, 4);
-@@ -2219,6 +3963,7 @@ void vblank(bool start) {
+@@ -2219,6 +3975,7 @@ void vblank(bool start) {
          }
          if (queue::active()) queue::post(queue::kVblank, static_cast<std::uint32_t>(frame_count()), 0, nullptr, 0);
          else {
@@ -17382,7 +17673,7 @@ index a1d0902..4da52bf 100644
              trace::frame_start(frame_count());
  #ifdef PS2_GPU
              if (gpu_on()) gpu::flush();
-@@ -2371,6 +4116,23 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
+@@ -2371,6 +4128,23 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
  
  bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return copy_frame(display_regs(), rgba, width, height); }
  
@@ -17406,7 +17697,7 @@ index a1d0902..4da52bf 100644
  bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
      if (backend_on()) return display(r, rgba, width, height);  // its fields are put together already
      static std::vector<std::uint32_t> previous;
-@@ -2451,7 +4213,34 @@ void post_present() {
+@@ -2451,7 +4225,34 @@ void post_present() {
      ++g_posted_presents;
      queue::stats_vblank(static_cast<std::uint32_t>(frame_count()), g_posted_presents - g_presented.load(), kernel::pace_pictures(),
                          kernel::pace_refreshes(), kernel::pace_copies());   // PS2_WAIT_STATS only
@@ -17441,7 +17732,7 @@ index a1d0902..4da52bf 100644
  }
  
  static void serve_renderer(bool other);
-@@ -2489,6 +4278,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2489,6 +4290,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
          case queue::kReset: render_reset(); break;
          case queue::kSoftReset: soft_reset(); break;
          case queue::kVblank:
@@ -17449,7 +17740,7 @@ index a1d0902..4da52bf 100644
              trace::frame_start(h.arg0);
              if (!backend_on()) frame_stats(nullptr);  // PS2_GS_STATS only
  #ifdef PS2_GPU
-@@ -2512,6 +4302,15 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2512,6 +4314,15 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
              break;
          }
          case queue::kState: serve_state(payload); break;
@@ -17465,7 +17756,7 @@ index a1d0902..4da52bf 100644
          case queue::kRenderer: serve_renderer(h.arg0 != 0); break;
          case queue::kIdle:
              flush_and_wait();
-@@ -2591,6 +4390,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2591,6 +4402,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
              return Rendered::presented;
          }
      }
@@ -17473,7 +17764,7 @@ index a1d0902..4da52bf 100644
      return Rendered::idle;
  }
  
-@@ -2613,9 +4413,7 @@ void close_backend() {
+@@ -2613,9 +4425,7 @@ void close_backend() {
  
  void dump_region(const char *spec) {
      fetch_memory();
@@ -17484,7 +17775,7 @@ index a1d0902..4da52bf 100644
      unsigned bp = 0, bw = 0, psm = 0, w = 0, h = 0;
      char path[256] = {};
      if (std::sscanf(spec, "%x,%u,%u,%u,%u,%255s", &bp, &bw, &psm, &w, &h, path) != 6) return;
-@@ -2634,9 +4432,7 @@ void dump_region(const char *spec) {
+@@ -2634,9 +4444,7 @@ void dump_region(const char *spec) {
  // PS2_DUMP_VRAM_RAW=<path>: the 4 MB of graphics memory as the program ends, and its hash on the log.
  void dump_raw(const char *path) {
      fetch_memory();
@@ -17495,7 +17786,7 @@ index a1d0902..4da52bf 100644
      std::uint64_t h = 1469598103934665603ull;
      for (std::uint32_t i = 0; i < kMemorySize; ++i) h = (h ^ g_memory[i]) * 1099511628211ull;
      std::fprintf(stderr, "[gs] graphics memory hash %016llx\n", static_cast<unsigned long long>(h));
-@@ -3003,3 +4799,122 @@ void state(ps2::state::Stream &s) {
+@@ -3003,3 +4811,122 @@ void state(ps2::state::Stream &s) {
  }
  
  }
@@ -18746,7 +19037,7 @@ index 9bf68c6..b10b2e5 100644
      std::lock_guard<std::mutex> hold(quick::g_notice_lock);
      if (!quick::g_notice_fresh) return false;
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index c79a457..215f96f 100644
+index c79a457..8f40f1f 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -37,6 +37,7 @@
@@ -19287,7 +19578,7 @@ index c79a457..215f96f 100644
              case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
              case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
              case gs::queue::kPath3Idle: gif::vif1_idle(); break;
-@@ -1884,8 +2280,4265 @@ void set_pad_connected(int pad, bool connected) {
+@@ -1884,8 +2280,4267 @@ void set_pad_connected(int pad, bool connected) {
      if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
      g_pad_in[pad].connected = connected;
  }
@@ -21029,7 +21320,7 @@ index c79a457..215f96f 100644
 +    const HeroWet &h = hero_wet_setup();
 +    if (!h.set) return;
 +    const std::uint32_t pid = ld32(g_head.player);
-+    if (post_effect(5) > 0) {   // v0.10.38: the hero's shadow
++    if (static const bool reshape = std::getenv("PS2_SHADOW_RESHAPE") != nullptr; reshape || mesh_shadow_mode() > 0) {   // v0.10.38: the hero's shadow (v0.10.57: tests)
 +        std::uint32_t sb[48] = {};
 +        if (model_bones(ld32(g_head.table + 4u * pid), sb) && sb[g_head.index < 48 ? g_head.index : 0] == head) update_hero_shadow(sb);
 +    }
@@ -22941,10 +23232,12 @@ index c79a457..215f96f 100644
 +                std::lock_guard<std::mutex> hold(g_soft_status_lock);
 +                g_soft_status += line;
 +            }
-+            if (test && !shake) {   // (PS2_SOFT_TEST: the region pushed up by 8 cm, and a bust's also forward, to see which vertices move)
++            if (test && !shake) {   // (PS2_SOFT_TEST: the region pushed up, and a bust's also forward, to see which vertices move)
++                // v0.10.57 (a note: "can't test soft regions"): 8 cm was a few pixels from the play camera (a party test: 11 pixels
++                // changed); 20 cm up and 12 forward, on and off every half second, reads from anywhere
 +                const float swing = std::sin(static_cast<float>(now) * 0.2f) > 0.0f ? 1.0f : 0.0f;
-+                off[0] = 0.0f, off[1] = -0.08f * swing, off[2] = r.kind == 0 ? -0.04f * swing : 0.0f;
-+                if (g_soft_test_still) off[1] = -0.08f, off[2] = r.kind == 0 ? -0.04f : 0.0f;
++                off[0] = 0.0f, off[1] = -0.2f * swing, off[2] = r.kind == 0 ? -0.12f * swing : 0.0f;
++                if (g_soft_test_still) off[1] = -0.2f, off[2] = r.kind == 0 ? -0.12f : 0.0f;
 +            }
 +            for (const SoftVert &v : r.verts)
 +                for (int k = 0; k < 3; ++k) {
@@ -23553,7 +23846,7 @@ index c79a457..215f96f 100644
  std::uint16_t pad_rumble(int pad) {
      if (g_options.netplay_frame && g_options.netplay_player == 2 && pad == 0) return iop::sio2::rumble(1);
      return iop::sio2::rumble(pad);
-@@ -2013,6 +6666,7 @@ void enter_thread(Thread thread) {
+@@ -2013,6 +6668,7 @@ void enter_thread(Thread thread) {
  #elif defined(__APPLE__)
      pthread_setname_np(info.system);  // macOS names only the calling thread
  #endif
@@ -23717,7 +24010,7 @@ index b3c6181..6028d9d 100644
      {
          std::lock_guard lock(g->mutex);
 diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
-index 608301c..e5ad902 100644
+index 608301c..824eb6f 100644
 --- a/runtime/src/vu_micro.cpp
 +++ b/runtime/src/vu_micro.cpp
 @@ -9,6 +9,8 @@
@@ -23955,7 +24248,7 @@ index 608301c..e5ad902 100644
 +namespace meshshadow {
 +// the mode: PS2_MESH_SHADOW (0 the game's, 1 soft, 2 dark), else Settings > Picture > Characters' shadows (keys.ini hero_shadow)
 +const int g_env_mode = [] { const char *v = std::getenv("PS2_MESH_SHADOW"); return v && *v ? std::clamp(std::atoi(v), 0, 2) : -1; }();
-+inline int mode() { if (g_env_mode >= 0) return g_env_mode; const int m = ps2::post_effect(5); return m == 3 ? 0 : std::clamp(m, 0, 2); }   // (3: slanted, the game's own shadow)
++inline int mode() { return g_env_mode >= 0 ? g_env_mode : 0; }   // (v0.10.57: soft and dark left the settings, PS2_MESH_SHADOW only; setting 1 is "improved", the game's)
 +const int g_env_alpha = [] { const char *v = std::getenv("PS2_MESH_SHADOW_ALPHA"); return v && *v ? std::clamp(std::atoi(v), 8, 128) : -1; }();
 +float g_light[3] = {0.35f, 1.0f, 0.25f};   // the light's direction, y down (normalised on first use; PS2_MESH_SHADOW_LIGHT="x,z")
 +std::atomic<std::uint64_t> g_drawn{0}, g_skipped{0}, g_runs{0};
@@ -24104,7 +24397,7 @@ index 608301c..e5ad902 100644
 +}
 +int slant_mode() {
 +    static const int env = [] { const char *v = std::getenv("PS2_SHADOW_SLANT"); return v && *v ? std::atoi(v) : -1; }();
-+    return env >= 0 ? env : (ps2::post_effect(5) == 3 ? 1 : 0);
++    return env >= 0 ? env : 0;   // (v0.10.57: slanted left the settings: PS2_SHADOW_SLANT only)
 +}
 +void prepare(Unit &u, std::uint32_t first) {
 +    const std::uint32_t Q = u.data_qwords;

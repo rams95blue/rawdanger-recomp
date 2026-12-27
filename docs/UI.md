@@ -234,6 +234,12 @@ M*_*.BIN and AREA*.BIN are loaded by the level code.
     `live_map_cutscenes = on | off`, "Live map in scenes": a scene is when the game has put its HUD away) and **while driving**
     (`live_map_car`, "Live map driving"). North up ("Live map turns: NORTH") is the fixed orientation; size, scale, corner and
     opacity as before.
+  - **v0.10.57**: every live map setting is in the game's Options (Settings): size, scale, shows, stays, in scenes, driving,
+    turns, corner, **opacity** (40 to 100 %, `live_map_opacity`), **name** (the bar with the floor's name along the top, on or
+    off: `live_map_name`) and **floor parts** (the parts found, as the game's map screen, or every part); they left Settings >
+    Debug. Defaults: scale 1 (the map screen's own), the top left corner, the parts found. The floor's name is written only from a
+    font sheet that reads as the font (the game moves its texts' sheet; another picture there gave a garbled name), else from the
+    last good one.
   - **A note no longer hides it**: the recording's "REC m:ss" and the other notes are drawn with it (the overlay is one picture:
     the two are put together, window.cpp `merge_picture`).
 - **Cutscene bars** (keys.ini `black_bars`, Settings > Graphics "Cutscene bars"): 0 (left out) by default since v0.10.29.

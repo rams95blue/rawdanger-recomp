@@ -80,6 +80,8 @@ static_assert(kPrimWords == tiles::kPrimWords, "the tile lists (tiles.cpp) read 
 // word 1 of a shape: its kind (0 triangle, 1 sprite, 2 line, 3 point) in the low byte, kUpscaledSource when its texture is an
 // upscaled picture the GS drew, and kSelfTex when a nearest triangle reads strictly its own framebuffer pixel (gs.wgsl reads all three)
 constexpr std::uint32_t kKindMask = 0xFFu, kUpscaledSource = 0x100u, kSelfTex = 0x200u;
+// v0.10.57: kSoftShadow, the shape reads the game's shadow picture with Settings > Picture > Characters' shadows "improved" (gs.wgsl sample)
+constexpr std::uint32_t kSoftShadow = 0x400u;
 static_assert(kKindMask == tiles::kKindMask, "the tile lists (tiles.cpp) read the shape records");
 constexpr std::uint32_t kSetupWords = 40;  // 25 fields, then the texture, frame and depth formats as the shader needs them (fmt_words)
 constexpr std::uint32_t kMipWords = 8;     // the mipmap words of a setup, in a table beside the setups (Batch::mips, make_mip)
@@ -8264,6 +8266,12 @@ void draw(const State &st, const Vertex *v, int count) {
     // For 1:1 self-reading triangles when kSelfTex cannot be used (card path, offline replay, depth aliasing, texture
     // overrides, or an external shader without self_tex), reconstruct exact u = x + 0.5/SCALE, v = y + 0.5/SCALE at all
     // three vertices so even EDGE_CLAMP extrapolation outside the triangle lands strictly on each pixel's own texel (x, y).
+    // v0.10.57: the game's shadow picture (the shadow block's pictures at blocks 0x34C0 and 0x38C0, 32-bit, read bilinear by the floor
+    // pieces drawn again under the characters; docs/GRAPHICS.md) read softly while Characters' shadows is "improved"
+    static const std::uint32_t soft_only = [] { const char *v = std::getenv("PS2_SHADOW_SOFT_ONLY"); return v ? static_cast<std::uint32_t>(std::strtoul(v, nullptr, 16)) : 0u; }();   // (tests)
+    if ((flags & 2u) && (flags & 16384u) && setup[14] == 0u && (setup[12] == 0x34C0u || setup[12] == 0x38C0u) && (!soft_only || setup[12] == soft_only) &&
+        ps2::post_effect(5) == 1) [[unlikely]]
+        rec[1] |= kSoftShadow;
     if (self_read_tri) b.has_self_read = true;
     if (self_tex) {
         rec[1] |= kSelfTex;

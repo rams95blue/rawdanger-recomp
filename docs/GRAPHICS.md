@@ -455,9 +455,28 @@ already transformed (screen x, y and depth); with the camera's matrices (the wor
 generation already uses) each corner can be taken back to the world, laid along a light onto the floor under his feet and drawn
 again dark and see-through, once per pixel. Unlike v0.10.39's capsules that is the mesh itself, in every pose.
 
-## The game's shadow, slanted (v0.10.54, the default)
+## The game's shadow, improved (v0.10.57)
 
-Settings > Picture > Characters' shadows: **slanted** (the default), soft, dark, or the game's. Slanted keeps the game's own shadow
+Settings > Picture > Characters' shadows: **the game's** (the default) or **improved**. Slanted, soft and dark (below) were taken
+out of the settings in v0.10.57 (a note: "the slanted is so ugly and it's dupped, not usable ... an improved original option would
+be enough"); their code stays for tests (`PS2_SHADOW_SLANT=1`, `PS2_MESH_SHADOW=1` or `2`).
+
+How the game lays its shadow on the floor (found with `PS2_TRACE_DRAWS` in the office corridor): the floor pieces under the casters
+are drawn twice more. The first pass reads the picture at block 0x34C0 (declared 512 x 256, 32-bit, colour only: tcc 0, modulated,
+blended by the vertex's alpha). The second reads the copy at 0x38C0 (256 x 128, its alpha used: tfx highlight, so the alpha is the
+picture's plus the vertex's 0x7F), passes an alpha test GREATER than 0x7F and darkens the floor to 0x60 / 0x80 of itself (ALPHA
+Cd x FIX). That test is the hard, stair-stepped edge: any texel of the shape passes it, so blurring the picture alone only moved
+the edge out.
+
+Improved (gpu.cpp `kSoftShadow` on the shapes that read 0x34C0 or 0x38C0 bilinear; gs.wgsl `sample` and the alpha test): both
+reads take nine taps (the centre, four at 1.1 texels on the diagonals, four at 2.2 on the axes at half weight), and in the second
+pass the alpha over the reference, out of 64, is the pixel's coverage: the darkening fades with it instead of switching. The shape,
+the place, the colour and the floors it falls on are the game's. `PS2_SHADOW_SOFT_ONLY=34C0` or `38C0` softens one pass alone
+(tests).
+
+## The game's shadow, slanted (v0.10.54; out of the settings since v0.10.57)
+
+Slanted (now `PS2_SHADOW_SLANT=1` only) keeps the game's own shadow
 system, which already lays its picture on the real floor pieces under the characters (so it follows stairs, ramps and uneven
 floors), and slants the bodies in that picture along the place's light:
 
