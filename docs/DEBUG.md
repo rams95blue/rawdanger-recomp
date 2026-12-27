@@ -179,6 +179,16 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.57: going over everything left
+
+| Item | Result |
+|---|---|
+| "PS2 post processing filter needs scaling to accommodate resolution scale?" | checked, it already does. The colour filter is per pixel (each sample's colour and depth through the game's palettes, no neighbour read); the depth blur is drawn with offset copies in game coordinates, so they scale with the picture. Measured: the relief centre and the tutorial's rain glow at 1x and at 3x reduced to 1x differ by 1.9 and 2.1 of 255 on average (the 3x only sharper) |
+| a bone-ready guard so the scenery's screen sides can be relaxed | tried and taken back (docs/RE_TARGETS.md): the byte at a drawn model's +0x1B6 is not a "built this frame" flag, and the draw that broke comes another way than the one call of 0x3288F0 at 0x32CDFC. The culling stays as it is (the characters' sides only), which is safe |
+| the flood water too fast at 60 | looked at with the December 17 recording (the street flooded in front of the taxi): four RAM snapshots a frame apart, every value that moves by a constant step; the one that looked like a scroll (0x680744, -1/1200 a frame) belongs to an object written by 0x236CC0 among what look like volume and pitch fields, not the water. Not found yet |
+| character light, subtitles flashing, skirt, first-person camera, jiggle | done in earlier versions (v0.10.44, v0.10.45, v0.10.46 notes) |
+| still open | the near plane's triangles (need clipping in or after the vector programs), shadows on walls and the fronts of steps, the collision mesh's layout, the tutorial's walk-in at 60, the rest of docs/RE_TARGETS.md |
+
 ## v0.10.56: the recordings of 2026-12-27
 
 | Recording | Cause | Fix |

@@ -17,6 +17,13 @@ packet cursor (gp - 0x4040, which several buffers share: 0x6A4E00, 0x8D1B00, 0x9
 kept" stays on the characters' test only: relaxing the others needs the draw to wait for the update (a hook before 0x3288F0 that
 skips a model whose bone count is more than its array's).
 
+**The bone-ready guard, tried (v0.10.57) and taken back.** The one jal to the model draw (0x3288F0) is at 0x32CDFC (host call
+211 was put there); drawn models keep a bone list at +0x1B0 (the crashing object 0x49C6A0: 0xAA6440), but the byte at +0x1B6 is 0
+at draw time for every model, so it is not a "built this frame" flag (the bone builder's own byte is at +6 of the structure it is
+given, which for the drawn objects is not obj + 0x100). And the crashing object went through that call once, 30 frames before
+the crash: the draw that broke came another way (a pointer call into 0x3288F0). Left: the route of that draw, and where an object
+keeps its bone count and capacity.
+
 **No free RAM found.** In the office corridor 7.7 MB at 0x1848000 to 0x1FD6000 is all zeros, but a map load fills it (file reads,
 the bone builders): it is the map's load area. Smaller zero runs (0x7DD000 392 KB, 0xB68000 772 KB, 0xD02000 552 KB) are not
 checked yet.
