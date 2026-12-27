@@ -2302,25 +2302,31 @@ fn ao_factor(x: u32, y: u32, w: u32, h: u32, k: u32, z0: f32) -> f32 {
     var near_occ = 0.0;
     var near_n = 0.0;
     let r2 = max(radius * 0.34, 1.5);
-    for (var s = 0u; s < 8u; s = s + 1u) {
+    for (var s = 0u; s < 4u; s = s + 1u) {   // (four pairs: each is a direction and its opposite)
         let a = f32(s) * 0.78539816 + 0.3926991;
         let dx = i32(round(cos(a) * r2));
         let dy = i32(round(sin(a) * r2));
         if (dx == 0 && dy == 0) {
             continue;
         }
+        // v0.10.53: both sides, as the creases: a floor seen low has every neighbour below a few cm nearer and every one above as
+        // much farther, which cancels; a fold, an arm over the chest, a collar does not. Each side less than 30 cm in front.
         let zq = ao_depth(i32(x) + dx, i32(y) + dy, w, h, k);
-        if (zq <= 0.0) {
+        let zq2 = ao_depth(i32(x) - dx, i32(y) - dy, w, h, k);
+        if (zq <= 0.0 || zq2 <= 0.0) {
             continue;
         }
-        let front = dist - 131072.0 / zq;   // metres the neighbour is in front
-        near_occ = near_occ + smoothstep(0.03, 0.12, front) * (1.0 - smoothstep(0.25, 0.35, front));
+        let f1 = dist - 131072.0 / zq;
+        let f2 = dist - 131072.0 / zq2;
+        near_occ = near_occ + smoothstep(0.015, 0.08, (f1 + f2) * 0.5) * (1.0 - smoothstep(0.25, 0.35, max(f1, f2)));
         near_n = near_n + 1.0;
     }
+    // v0.10.53: the crease share first, then the people's: before, the people's share (0 to 0.8) was compared with the creases' sum
+    // and divided by the 16 or 24 samples with it, so it gave at most a twentieth of its strength (the bodies stayed unshaded)
+    occluded = select(0.0, occluded / counted, counted > 0.0);
     if (near_n > 0.0) {
         occluded = max(occluded, near_occ / near_n * 0.8);
     }
-    occluded = select(0.0, occluded / counted, counted > 0.0);
     // v0.10.3: gentler (0.75 and twice the share before): now after the PS2 filter, which no longer steepens it
     return 1.0 - 0.55 * f32(prm(6u)) / 256.0 * keep * smoothstep(0.0, 1.0, clamp(occluded * 1.6, 0.0, 1.0));
 }

@@ -179,6 +179,17 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.53: the ambient occlusion on people
+
+The AO's test for people (v0.10.44: a neighbour a few cm in front shades the pixel, for an arm over the chest, the coat's folds, a
+collar) never had its strength: its share (0 to 0.8) was compared with the creases' *sum* and then divided by the 16 or 24 samples
+with it, so it gave at most a twentieth of what it should. Put in the right order it also showed why it had been one-sided: on a
+floor seen low, every neighbour below is a few cm nearer, and the floor greyed all over. Now it is two-sided like the creases, on
+four pairs at a third of the radius: a sloped surface cancels (one side nearer, the other as much farther), a fold does not; each
+side must be less than 30 cm in front, so a person still leaves no halo on the wall behind. Checked with Settings > Debug > Picture
+shown: AO alone, in the office corridor and the relief centre: floors clean, the stairs' and skirting's creases firmer, the legs,
+the arms against the body and the coat's edges shaded.
+
 ## v0.10.52: uncapped in one choice, and the on-hold list gone through
 
 **Uncapped frame rate with normal motion.** The game's world keeps its own steps (60 a second in the Enhanced Edition: its speed is
