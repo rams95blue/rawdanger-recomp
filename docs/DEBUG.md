@@ -179,6 +179,28 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.52: uncapped in one choice, and the on-hold list gone through
+
+**Uncapped frame rate with normal motion.** The game's world keeps its own steps (60 a second in the Enhanced Edition: its speed is
+set by the constants of that step, docs/FRAMERATE.md); the pictures between the steps are made by frame generation, by the clock,
+up to the pictures-a-second limit. Settings > Display > **Pictures a second** above 60 (or *no limit*) now turns frame generation on
+(*follow*) when it was off, which only gave 60 before ("takes effect with frame generation on"). A game that steps faster than 60
+would need every per-step constant again (about 1245 words for 60, from the European program's 30) and the emulated processor at 4x
+its clock: not done, the made pictures are the way above 60.
+
+**The on-hold list** (what was done, what needs a recording):
+
+| Item | State |
+|---|---|
+| Keyboard keys in texts and menus | fixed (v0.10.51) |
+| Finer field of view | done (v0.10.51) |
+| First level black screen, exploding vertices | fixed (v0.10.50) |
+| Triangles missing very near the camera | looked at: the camera's clip-box table (0x3A83E0, 0x3A8400: 2047, 2047) is read every camera step by 0x2D7D20, but changing it (wider and much narrower) changed no pixel, so the per-triangle limit is in the vector programs' own data. A wider GS range in the renderer was tried and taken back (nothing to check it on). **Needs an F9 recording** where it shows |
+| The flood water's flow at 60, the tutorial's walk-in a third quick at 60 | the water plane's code (0x11AA60, "WaterPlane (PackNo %d)") is the same in the European program but for addresses and has no per-step constant, so the flow is elsewhere (likely the area's own code or its texture animation). **Needs an F9 recording or a quick save beside the flowing water** |
+| Maps missing from the minimap | needs to know which map: an F9 recording there, with Settings > Debug > *Live map: every part* on and off |
+| The characters' shadows on stairs and slopes, the place's own light direction; AO on characters | open (the shadow lies on the plane under each character's place) |
+| The crash at f9147, black spots in the rain | not seen since; a report from v0.10.52 if they come back |
+
 ## v0.10.51: the keys in the game's texts again, finer field of view
 
 *"Keyboards keys are not showing in text messages and UI's, in older builds it worked"*. The key caps are made into the game's font

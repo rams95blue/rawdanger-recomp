@@ -5590,6 +5590,14 @@ void menu_command(quickmenu::Command c, int step) {
         k = ((k == keymap::kFpsLimitsCount ? 0 : k) + step + keymap::kFpsLimitsCount) % keymap::kFpsLimitsCount;
         g_keys.fps_limit = keymap::kFpsLimits[k];
         ps2::set_fps_limit(g_keys.fps_limit);
+        // v0.10.51: above 60 the pictures between the game's steps are made by frame generation; a limit above 60 (or none) with it
+        // off turns it on (follow: leads while the move is steady, stays between the steps where it changes), so "uncapped" is one
+        // choice; the game's own steps stay at their rate, the motion at its speed
+        if (g_keys.fps_limit != 60 && !g_keys.frame_generation) {
+            g_keys.frame_generation = 3;
+            ps2::set_frame_generation(g_keys.frame_generation);
+            rewrite_keys_file([](const std::string &t) { return keymap::with_frame_generation(t, g_keys.frame_generation); }, "frame generation");
+        }
         rewrite_keys_file([](const std::string &t) { return keymap::with_fps_limit(t, g_keys.fps_limit); }, "pictures a second");
         const std::string n = g_keys.fps_limit <= 0 ? std::string("no limit") : std::to_string(g_keys.fps_limit);
         set_notice("Pictures a second: " + n + (g_keys.frame_generation ? (g_keys.fps_limit == 60 ? " (as the console)" : " (made by frame generation)")
