@@ -234,6 +234,7 @@ M*_*.BIN and AREA*.BIN are loaded by the level code.
     `live_map_cutscenes = on | off`, "Live map in scenes": a scene is when the game has put its HUD away) and **while driving**
     (`live_map_car`, "Live map driving"). North up ("Live map turns: NORTH") is the fixed orientation; size, scale, corner and
     opacity as before.
+  - **v0.10.58**: the same settings are also on the F1 menu's Settings > Game tab, under LIVE MAP.
   - **v0.10.57**: every live map setting is in the game's Options (Settings): size, scale, shows, stays, in scenes, driving,
     turns, corner, **opacity** (40 to 100 %, `live_map_opacity`), **name** (the bar with the floor's name along the top, on or
     off: `live_map_name`) and **floor parts** (the parts found, as the game's map screen, or every part); they left Settings >

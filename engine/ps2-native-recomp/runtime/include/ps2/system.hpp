@@ -232,6 +232,9 @@ void set_pause_page(bool on, const std::string &title, const std::vector<std::st
 bool first_person_body_on();
 void set_camera_orbit(bool on);
 void add_camera_orbit_turn(float radians);
+// v0.10.57: the mouse wheel's camera zoom: the follow camera's distance scaled by e^step at its next step (the orbit camera's call),
+// kept between 1.5 and 12 m; 0 when the orbit camera is off or missing (nothing done)
+bool add_camera_zoom(float step);
 // rawdanger-recomp: the follow camera in the places that have a fixed one (PS2_FREE_CAMERA, system.cpp; keys.ini free_camera, off)
 bool free_camera_available();
 void set_free_camera(bool on);

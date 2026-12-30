@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.57";
+        public const string Version = "0.10.58";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 

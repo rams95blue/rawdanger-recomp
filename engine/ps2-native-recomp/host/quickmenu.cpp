@@ -126,8 +126,8 @@ constexpr Command kPicture[] = {Command::look, Command::antialias, Command::shar
 constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::sound_space, Command::subtitles, Command::ai_voices, Command::back};
 constexpr const char *kSoundKeys[] = {"", "", "", "", "", "", "Esc"};
-constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::back};
-constexpr const char *kCameraKeys[] = {"", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::mouse_wheel, Command::back};
+constexpr const char *kCameraKeys[] = {"", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kControls[] = {Command::change_keys, Command::keys_on_screen, Command::drive_steer, Command::drive_back, Command::key_prompts, Command::back};
 constexpr const char *kControlsKeys[] = {"", "F10", "", "", "", "Esc"};
 // rawdanger-recomp (v0.10.29): each page's labels line up with its rows (the upstream merge shifted the Display page's by one)
@@ -451,6 +451,7 @@ const char *entry_hint(Command c) {
     case Command::camera_orbit: return "Up / down circles the hero, or tilts as on the PS2";
     case Command::head_follow: return "The hero's head turns toward where the camera looks";
     case Command::mouse_look: return "The mouse turns the camera while playing";
+    case Command::mouse_wheel: return "The wheel: walk / run pace, the camera nearer or farther (orbit camera), or the field of view";
     case Command::drive_steer: return "Car: W is the gas, A / D turn from where the car points; PS2: the stick picks the way";
     case Command::drive_back: return "While driving, the stick pulled back (S) brakes and backs the car up";
     case Command::keys_on_screen: return "Your keys at the left of the screen while playing (F10)";
@@ -493,6 +494,7 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     }
     case Command::mouse_invert_x: return std::string("Mouse left and right:  < ") + (v.mouse_invert_x ? "inverted" : "normal") + " >";
     case Command::mouse_invert: return std::string("Mouse up and down:  < ") + (v.mouse_invert_y ? "inverted" : "normal") + " >";
+    case Command::mouse_wheel: return std::string("Mouse wheel:  < ") + (v.mouse_wheel == 1 ? "camera zoom" : v.mouse_wheel == 2 ? "field of view" : "walk / run") + " >";
     case Command::key_prompts:
         if (v.key_prompts < 0) return "Buttons in texts: PlayStation";
         return std::string("Buttons in texts:  < ") + (v.key_prompts ? "your keys" : "PlayStation symbols") + " >";
@@ -751,7 +753,7 @@ void Menu::move(int delta) {
     const int n = count();
     selected_ = (selected_ + delta % n + n) % n;
     // v0.10.57: a group's title on Settings > Debug is passed over, the way the cursor went
-    if (on_debug_tab() && delta != 0)
+    if (on_recomp_page() && delta != 0)
         for (int guard = 0; guard < n && selected_ < static_cast<int>(heading_.size()) && heading_[static_cast<std::size_t>(selected_)]; ++guard)
             selected_ = (selected_ + (delta > 0 ? 1 : -1) + n) % n;
     if (page_ == Page::keys) fit();
@@ -759,7 +761,7 @@ void Menu::move(int delta) {
 
 void Menu::set_recomp_headings(std::vector<char> headings) {
     heading_ = std::move(headings);
-    if (!on_debug_tab()) return;
+    if (!on_recomp_page()) return;
     for (int guard = 0; guard < static_cast<int>(heading_.size()) && selected_ < static_cast<int>(heading_.size()) && heading_[static_cast<std::size_t>(selected_)]; ++guard)
         ++selected_;
 }
@@ -853,7 +855,7 @@ Command Menu::side() const {
     return c == Command::look || c == Command::scale || c == Command::graphics_api || c == Command::frame_generation || c == Command::fps_limit || c == Command::sharp_2d || c == Command::fullscreen || c == Command::widescreen || c == Command::pause_unfocused || c == Command::menu_game_runs ||
                    c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::antialias || c == Command::menu_skin ||
                    c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
-                   c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
+                   c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::mouse_wheel || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
                    c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::sound_quality || c == Command::sound_space ||
                    c == Command::bloom || c == Command::depth_of_field || c == Command::motion_blur || c == Command::colour_grade || c == Command::contact_shadows ||
                    c == Command::hero_shadow
@@ -989,7 +991,7 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
 // The Recomp options page: the game's patches, the live ones switchable here (and in RawDangerPC.exe, same file).
 void Menu::draw_recomp(int window_width, int window_height, const Values &values, Picture &out) {
     const bool ach = page_ == Page::achievements, tabs = page_ == Page::graphics;
-    const bool details = ach || on_debug_tab();   // v0.10.57: the highlighted line's whole text under the list (Settings > Debug too)
+    const bool details = ach || on_recomp_page();   // v0.10.57: the highlighted line's whole text under the list (Settings > Debug too)
     const std::string kTitleText = ach ? "ACHIEVEMENTS - offline" : tabs ? "SETTINGS" : "GAME OPTIONS - switched while you play",
                       kHint = ach ? "Enter / Cross: switch on / off     Esc / Circle: back" : tabs ? "Enter: switch   Tab / Q / E / L1 / R1: tabs   Esc: back" : "Enter / Cross: switch     Esc / Circle: back",
                       kBuilt = ach ? "* unlocked. Kept next to the saves; nothing goes online" : "Also in RawDangerPC.exe (Recomp options)";

@@ -2306,6 +2306,7 @@ std::atomic<float> g_orbit_turn{0.0f};
 // him ("blocked at ground level"); a further turn down raises the camera's aim instead, up to 75 degrees (camera_frame_call turns
 // the view after the game's camera step); turning back up lowers the aim first.
 std::atomic<float> g_orbit_lift{0.0f};
+std::atomic<float> g_orbit_zoom{0.0f};   // v0.10.57: the wheel's zoom waiting for the next step (a log of the distance's scale)
 float word_float(std::uint32_t w) { float f; std::memcpy(&f, &w, 4); return f; }
 std::uint32_t float_word(float f) { std::uint32_t w; std::memcpy(&w, &f, 4); return w; }
 void orbit_call(Cpu &c) {
@@ -2313,16 +2314,25 @@ void orbit_call(Cpu &c) {
     if (cam < 0x100000u || cam >= 0x2000000u) return;
     c.f[2] = ld32(cam + g_orbit.height);
     const float turn_mouse = g_orbit_turn.exchange(0.0f);
+    static bool tested = false;   // (PS2_CAMERA_ZOOM_TEST=step: one wheel zoom at the first step, for tests)
+    if (!tested) {
+        tested = true;
+        if (const char *t = std::getenv("PS2_CAMERA_ZOOM_TEST")) g_orbit_zoom.store(static_cast<float>(std::atof(t)));
+    }
+    const float zoom = g_orbit_zoom.exchange(0.0f);
     if (!g_orbit_on.load(std::memory_order_relaxed)) return;
     const float step = word_float(c.f[20]);
     const float turn = (std::isfinite(step) ? step * 0.25f : 0.0f) + turn_mouse;
     c.f[20] = 0;
-    if (turn == 0.0f) return;
+    if (turn == 0.0f && zoom == 0.0f) return;
     const float base = word_float(ld32(cam + g_orbit.base)), look = word_float(ld32(cam + g_orbit.look));
     const float near_d = word_float(ld32(cam + g_orbit.height + 4)), far_d = word_float(ld32(cam + g_orbit.height + 8));
     const float over = base + look, along = (near_d + far_d) * 0.5f, slack = std::max(0.0f, (far_d - near_d) * 0.5f);
-    const float dist = std::sqrt(over * over + along * along);
-    if (!std::isfinite(dist) || dist < 0.5f || along <= 0.0f) return;
+    const float game_dist = std::sqrt(over * over + along * along);
+    if (!std::isfinite(game_dist) || game_dist < 0.5f || along <= 0.0f) return;
+    // v0.10.57: the wheel's zoom: the same angle, the distance scaled (the follow then glides the camera there, and keeps it under
+    // ceilings and off walls as before); the near and far distances keep their slack round the new one
+    const float dist = zoom == 0.0f ? game_dist : std::clamp(game_dist * std::exp(zoom), std::min(game_dist, 1.5f), std::max(game_dist, 12.0f));
     const float now = std::atan2(over, along);
     const float low = -std::asin(std::min(1.2f / dist, 0.99f));
     float want = now + turn;
@@ -2362,6 +2372,12 @@ bool camera_orbit_available() {
     return g_orbit.set && ld32(g_orbit.at) == (0x0C000000u | (((kHostCallBase + 4u * g_orbit.call) >> 2) & 0x03FFFFFFu));
 }
 void set_camera_orbit(bool on) { g_orbit_on = on; }
+bool add_camera_zoom(float step) {
+    if (!camera_orbit_available() || !g_orbit_on.load(std::memory_order_relaxed)) return false;
+    float was = g_orbit_zoom.load(std::memory_order_relaxed);
+    while (!g_orbit_zoom.compare_exchange_weak(was, std::clamp(was + step, -1.0f, 1.0f), std::memory_order_relaxed)) {}
+    return true;
+}
 
 // rawdanger-recomp (v0.10.24): the first-person view's look. Raw Danger's first-person step (0x176860, the camera block of mode 1)
 // reads the LEFT stick (0x2DAB80 axes 3 and 2), turns it into this step's pitch and yaw in radians (stick x the block's degrees a

@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/rams95blue/rawdanger-recomp/releases"><img alt="release" src="https://img.shields.io/github/v/release/rams95blue/rawdanger-recomp?style=flat-square&color=ffcc00&labelColor=141210&label=release"></a>
-  <img alt="version" src="https://img.shields.io/badge/build-v0.10.57-ffcc00?style=flat-square&labelColor=141210">
+  <img alt="version" src="https://img.shields.io/badge/build-v0.10.58-ffcc00?style=flat-square&labelColor=141210">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-ffcc00?style=flat-square&labelColor=141210">
   <img alt="engine" src="https://img.shields.io/badge/engine-ps2--native--recomp%20fork-ffcc00?style=flat-square&labelColor=141210">
   <img alt="game data" src="https://img.shields.io/badge/game%20data-not%20included-d6281c?style=flat-square&labelColor=141210">
@@ -143,7 +143,8 @@ tools...** lists them with their links and where they are found (docs/BUILD_TOOL
   forward** (skips through cutscenes, talks and walks at the game's top speed), **F7: the developers' map select** left on
   the disc (up / down a line, left / right its value, Cross loads the map; docs/DEBUG.md), **F9 starts a recording, F9 again stops it** (the game's pictures, its numbers and your pad, into the reports folder; Shift+F9 the problem report at once; docs/DEBUG.md), **F10 your keys on screen**, F11 full screen, **Ctrl+N** noclip (Page Up / Page Down its speed; docs/DEBUG.md). (The developers' other menu, DEBSEL, only led to the map select, so v0.8.9 dropped its Shift+F7; docs/DEBUG.md lists what else the disc still names.) The camera tilts much further up and down
   than on the PS2 (free tilt since v0.8.6, a switch in F3). The mouse wheel sets
-  walk or run for the walk keys (up runs, down walks) when no button is put on the wheel. The memory-card
+  walk or run for the walk keys (up runs, down walks) when no button is put on the wheel, or (Settings > Camera > Mouse wheel)
+  moves the camera nearer or farther, or widens and narrows the field of view. The memory-card
   check at start is not shown at all (the card is still read).
 - **Language** (F1 -> Language): restarts in the other language with your saves carried over (US / Enhanced <-> the JP
   build; build both).

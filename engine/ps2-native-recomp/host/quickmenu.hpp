@@ -77,6 +77,7 @@ enum class Command {
     mouse_speed,   // Settings > Controls: how far the camera turns for a move of the mouse
     mouse_invert,  // Settings > Controls: the mouse's up and down the other way round
     mouse_invert_x, // Settings > Controls: the mouse's left and right the other way round
+    mouse_wheel,    // v0.10.57: Settings > Camera: what the mouse wheel does (the walk keys' pace, the camera's distance, the field of view)
     language,      // rawdanger-recomp: restart the game in its other language (the launcher's other build; asked once, like Quit)
     back           // a page's Back line
 };
@@ -137,7 +138,8 @@ struct Values {
     int head_follow = -1;          // -1: not in this game (PS2_HEAD_FOLLOW), 0 off, 1 on
     int camera_orbit = -1;         // -1: this game has no orbit camera (PS2_CAMERA_ORBIT), 0 the game's tilt, 1 orbit
     double mouse_speed = 1.0;
-    bool mouse_invert_y = false, mouse_invert_x = false;          // -1: this game has no prompt font (PS2_PROMPT_FONT_KEY), 0 symbols, 1 keys
+    bool mouse_invert_y = false, mouse_invert_x = false;
+    int mouse_wheel = 0;           // v0.10.57: 0 pace, 1 zoom (-1: zoom asked, no orbit camera here), 2 field of view          // -1: this game has no prompt font (PS2_PROMPT_FONT_KEY), 0 symbols, 1 keys
     // the keys page: one row per button (label and its keys, in the order of keys.ini) and a message line (what the last change did)
     struct KeyRow {
         std::string label, keys;

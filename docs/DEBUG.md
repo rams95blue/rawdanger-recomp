@@ -185,6 +185,14 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.58: the live map on Settings > Game, the mouse wheel's choice, menus clicked
+
+| Note | Done |
+|---|---|
+| "I can't find the minimap options" | v0.10.57 had put them at the end of the game's Options list (the rows the game draws), far down; they are now also on the F1 menu's **Settings > Game** tab under the title LIVE MAP (size, scale, corner, opacity, name, shows, stays, in scenes, driving, turns, floor parts), each with its description under the list. Enter, a click or the arrows step them round |
+| "add a option to add what you like to the scroll mechanic ... speed modifier ... camera zoom in and out ... or a fov in or out, the player choses" | Settings > Camera > **Mouse wheel** (keys.ini `mouse_wheel = pace / zoom / fov`; also in the game's Options): **walk / run** as before; **camera zoom**: up brings the follow camera nearer, down farther (the orbit camera's call scales its distance by e^0.12 a notch, the same angle, 1.5 to 12 m; the game's follow glides it there and keeps it off walls and under ceilings; needs Camera up / down on "circles the hero"; in the first-person view the wheel narrows or widens that view instead); **field of view**: 2 degrees a notch (the first-person view's own while it is up), written to keys.ini once the wheel rests. A party test (`PS2_CAMERA_ZOOM_TEST=-0.6`): the camera came nearer and stayed |
+| "make possible to use the mouse to click on things, MENU etc" | the pause box (v0.10.33) and the F1 menu took clicks already. Now also **the title screen's list** (START GAME, LOAD GAME, TUTORIAL, OPTION, EXIT: the pointer moves the cursor, a click chooses; rows measured at x 496 to 640, y 279 and every 22 in the game's picture) and **the game's Options list** with the PC rows (the pointer moves the cursor; a click on a PC row sets the word clicked, or steps a spinner back left of its value and forward right of it; on the game's own rows a click is Cross, or Left / Right on its two words). While one of these menus is up the left button is its click and not the game button it is bound to (Circle by default, which backed out of the menu) |
+
 ## v0.10.57: the Debug tab tidied, the live map's settings, the characters' shadows, cut subtitles
 
 | Note | Done |

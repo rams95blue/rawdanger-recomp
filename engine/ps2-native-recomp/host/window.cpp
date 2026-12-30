@@ -298,6 +298,16 @@ void set_cursor(int c) {
 }
 // v0.10.33: the row under the pointer (window pixels), -1 none. The box draws its rows in the game's 640 x 448 picture from
 // x 241 to 401, the first (CONTINUE) at y 243.5 and one every 17.9 (measured at 2x)
+int row_at(int x, int y, int w, int h, bool wide);
+}  // namespace pause_rows
+// v0.10.57: a point of the window's pixels in the game's 640 x 448 picture (the picture letterboxed to 4:3 or 16:9 in the middle)
+void game_point(int x, int y, int w, int h, float &gx, float &gy) {
+    const float aspect = ps2::g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+    const float vw = std::min(static_cast<float>(w), h * aspect), vh = vw / aspect;
+    const float ox = (w - vw) * 0.5f, oy = (h - vh) * 0.5f;
+    gx = (x - ox) * 640.0f / vw, gy = (y - oy) * 448.0f / vh;
+}
+namespace pause_rows {
 int row_at(int x, int y, int w, int h, bool wide) {
     const float aspect = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
     const float vw = std::min(static_cast<float>(w), h * aspect), vh = vw / aspect;
@@ -393,7 +403,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kWarpGoRow = static_cast<std::size_t>(-63),      //   go
                       kSlowWatchRow = static_cast<std::size_t>(-64),   // v0.10.43: the slow watchdog
                       kHeadingRow = static_cast<std::size_t>(-200),    // v0.10.57: a group's title (nothing to switch)
-                      kHiddenRow0 = static_cast<std::size_t>(-210);    // v0.10.57: kHiddenRow0 - n is kHiddenSwitches[n]
+                      kHiddenRow0 = static_cast<std::size_t>(-210),    // v0.10.57: kHiddenRow0 - n is kHiddenSwitches[n]
+                      kLiveMapStaysRow = static_cast<std::size_t>(-201), kLiveMapScenesRow = static_cast<std::size_t>(-202),   // v0.10.57: Settings > Game
+                      kLiveMapCarRow = static_cast<std::size_t>(-203), kLiveMapNameRow = static_cast<std::size_t>(-204);
 // v0.10.57: Settings > Debug "From the next start": the project's switches read once at the start (environment variables, docs/DEBUG.md),
 // kept in keys.ini debug_env and set to 1 when the game starts again (a variable already set by hand is left as it is)
 struct HiddenSwitch { const char *env, *label, *detail; };
@@ -2156,6 +2168,9 @@ void play_pad_script() {
 
 bool mouse_look_on();
 void window_pixels(int &w, int &h);   // below
+bool options_list_up();   // v0.10.57: the game's Options list is up with the PC rows (nopt)
+std::uint16_t g_click_press = 0;   // v0.10.57: buttons a click on a game menu presses (the Options list's rows), for 100 ms
+Uint32 g_click_press_at = 0;
 bool g_pause_click = false;   // v0.10.33: a left click came while the game's pause box was open (poll_port takes it)
 void apply_mouse_mode() {
     // a mouse that pushes a stick needs the pointer locked in the window, else it runs into the window's edge
@@ -2436,6 +2451,7 @@ void show_key_card(const char *why) {
 // switches between the two: down walks, up runs (the walk keys then hold Cross, only while playing)
 constexpr int kPushSteps = 1, kWalkSteps = 2;
 int g_walk_step = kPushSteps;   // walking
+Uint32 g_fov_wheel_save = 0;    // v0.10.57: the wheel changed a field of view: keys.ini written at this tick (once the wheel rests)
 double walk_push() { return 127.0; }
 bool wheel_is_a_button() {
     for (const auto &list : g_keys.inputs)
@@ -2608,7 +2624,10 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     const Uint8 *keys = SDL_GetKeyboardState(nullptr);
     // mouse buttons only count while the window is the one in front (a click on another window is not for the game)
     const bool focus = !g_window || (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
-    const Uint32 mouse = focus ? SDL_GetMouseState(nullptr, nullptr) : 0;
+    Uint32 mouse = focus ? SDL_GetMouseState(nullptr, nullptr) : 0;
+    // v0.10.57: while a game menu takes the pointer (the pause box, the title's list, the Options list) the left button is its click,
+    // not the game button it is bound to (Circle by default: it backed out of the menu clicked)
+    if (!g_menu.is_open() && (native_pause() || title_menu() || options_list_up())) mouse &= ~static_cast<Uint32>(SDL_BUTTON_LMASK);
     const Uint32 now = SDL_GetTicks();
     const auto down = [&](int input) {
         switch (input) {
@@ -2842,6 +2861,10 @@ void poll_port(int port) {
         stick(pad, SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, lx, ly);
         stick(pad, SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, rx, ry);
     }
+    if (port == 0 && g_click_press) {   // v0.10.57: a click on a game menu (nopt::mouse)
+        if (SDL_GetTicks() - g_click_press_at < 100) pressed |= g_click_press;
+        else g_click_press = 0;
+    }
     // v0.10.33: the pointer on the game's pause box: over a row moves its cursor there, a left click chooses it (Cross)
     if (port == 0 && !g_menu.is_open() && native_pause() && pause_rows::cursor() >= 0) {
         static int last_x = -1, last_y = -1;
@@ -2859,6 +2882,35 @@ void poll_port(int port) {
         last_x = px, last_y = py;
         static Uint32 chosen_at = 0;   // Cross held a tenth of a second, so the game's next frame sees it
         if (click && r >= 0) chosen_at = SDL_GetTicks() | 1u;
+        if (chosen_at && SDL_GetTicks() - chosen_at < 100) pressed |= kCross;
+        else chosen_at = 0;
+    }
+    // v0.10.57 (asked: "make possible to use the mouse to click on things, MENU etc"): the pointer on the title screen's list:
+    // over a row moves the game's cursor there (EXIT too), a left click chooses it (Cross for a tenth of a second). The rows are in
+    // the game's 640 x 448 picture at x 500 to 640, START GAME centred at y 279 and one every 22 (measured, with the list lifted)
+    if (port == 0 && !g_menu.is_open() && title_menu()) {
+        static int last_x = -1, last_y = -1;
+        static bool left_was = false;
+        static Uint32 chosen_at = 0;
+        int mx = 0, my = 0, ww = 1, wh = 1, pw = 0, ph = 0;
+        const Uint32 buttons = SDL_GetMouseState(&mx, &my);
+        SDL_GetWindowSize(g_window, &ww, &wh);
+        window_pixels(pw, ph);
+        const int px = mx * pw / std::max(ww, 1), py = my * ph / std::max(wh, 1);
+        float gx = 0, gy = 0;
+        game_point(px, py, pw, ph, gx, gy);
+        const float k = (gy - 279.0f) / 22.0f;
+        const int r = static_cast<int>(std::lround(k));
+        const int row = gx >= 496.0f && gx <= 640.0f && r >= 0 && r <= 4 && std::fabs(k - r) < 0.5f ? r : -1;
+        const bool left = (buttons & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0 && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
+        const bool click = left && !left_was;
+        left_was = left;
+        if (row >= 0 && (px != last_x || py != last_y || click)) {
+            if (row == 4) g_title_quit = true;
+            else g_title_quit = false, ps2::st16(0x490798u, static_cast<std::uint16_t>(row));
+        }
+        last_x = px, last_y = py;
+        if (click && row >= 0) chosen_at = SDL_GetTicks() | 1u;
         if (chosen_at && SDL_GetTicks() - chosen_at < 100) pressed |= kCross;
         else chosen_at = 0;
     }
@@ -3268,6 +3320,7 @@ void menu_paint(bool show_again) {
         v.mouse_speed = g_keys.look_speed;
         v.mouse_invert_y = (g_keys.mouse_invert & 2) != 0;
         v.mouse_invert_x = (g_keys.mouse_invert & 1) != 0;
+        v.mouse_wheel = g_keys.mouse_wheel;
         // v0.10.33: the rows that were on the game's Options screen only
         v.game_fov = keymap::game_field_of_view(ps2::g_options.widescreen);
         v.first_person_fov = ps2::first_view_available() ? std::max(0, g_keys.first_person_fov) : -1;
@@ -3520,6 +3573,33 @@ void menu_paint(bool show_again) {
                     debug_row(kHiddenRow0 - n, kHiddenSwitches[n].label, on_off(on) + (on != now ? " *" : ""),
                               std::string(kHiddenSwitches[n].detail) + " (" + kHiddenSwitches[n].env + (now ? ", on in this run" : ", off in this run") + ")");
                 }
+            }
+            else {
+                // v0.10.57 (a note: "I can't find the minimap options"): the live map's settings on Settings > Game, under their own title
+                // (they are in the game's Options too); Enter or the arrows step each one round
+                const auto on_off = [](bool on) { return std::string(on ? "<  on  >" : "<  off >"); };
+                g_recomp_row_section.push_back(kHeadingRow);
+                {
+                    quickmenu::Values::RecompRow row;
+                    row.label = "LIVE MAP";
+                    row.heading = true;
+                    v.recomp_rows.push_back(row);
+                }
+                const keymap::Config &k = g_keys;
+                debug_row(kLiveMapRow, "Live map", "<  " + std::string(keymap::live_map_size_word(k.live_map)) + "  >", "Live map: the map screen's page in a corner (M opens the map), its size or off");
+                debug_row(kLiveMapZoomRow, "Live map scale", std::string(k.live_map_zoom == 1 ? "<  1:1  >" : k.live_map_zoom == 2 ? "<  3/4  >" : "<  1/2  >"),
+                          "Live map scale: 1:1 is the map screen's own");
+                debug_row(kLiveMapCornerRow, "Live map corner", "<  " + std::string(keymap::live_map_corner_word(k.live_map_corner)) + "  >", "Live map corner: where it is on the screen");
+                debug_row(kLiveMapOpacityRow, "Live map opacity", "<  " + std::to_string(k.live_map_opacity) + " %  >", "Live map opacity: how see-through it is (40 to 100 %)");
+                debug_row(kLiveMapNameRow, "Live map name", on_off(k.live_map_name != 0), "Live map name: the floor's name in a bar along its top");
+                debug_row(kLiveMapShowRow, "Live map shows", std::string(k.live_map_show ? "<  moving  >" : "<  always  >"), "Live map shows: while the hero moves, or always");
+                if (k.live_map_show)
+                    debug_row(kLiveMapStaysRow, "Live map stays", "<  " + std::to_string(k.live_map_after) + " s  >", "Live map stays: the seconds it stays once he stops");
+                debug_row(kLiveMapScenesRow, "Live map in scenes", on_off(k.live_map_events != 0), "Live map in scenes: also while the game plays a scene");
+                debug_row(kLiveMapCarRow, "Live map driving", on_off(k.live_map_car != 0), "Live map driving: also while driving");
+                debug_row(kLiveMapTurnRow, "Live map turns", std::string(k.live_map_turn ? "<  with the hero  >" : "<  north up  >"), "Live map turns: with the hero, or north up");
+                debug_row(kLiveMapAllRow, "Live map floor parts", std::string(livemap::g_all ? "<  every part  >" : "<  found  >"),
+                          "Live map floor parts: the parts found (as the game's map screen), or every part of the floor");
             }
             g_menu.set_recomp_rows(static_cast<int>(v.recomp_rows.size()));
             {
@@ -4160,6 +4240,7 @@ void make_list() {
 
 // each frame of the window: on the Options screen, point its list at the rows on screen, scroll them with the cursor
 void frame_body();
+void mouse(int &cursor, int shown, int total);   // v0.10.57
 // v0.10.3: the window's overlay is painted again when the spinner values it shows change (or go)
 void frame() {
     std::string before;
@@ -4243,11 +4324,58 @@ void frame_body() {
         g_offset -= by, cursor += by;
     }
     build_window();
+    mouse(cursor, shown, total);
     if (cursor != static_cast<int>(ps2::ld32(g_list_at + 8))) ps2::st32(g_list_at + 8, static_cast<std::uint32_t>(cursor));
     g_last_cursor = cursor;
     layer_texts(cursor);
 }
+
+// v0.10.57 (asked: "make possible to use the mouse to click on things, MENU etc"): the pointer on the game's Options list. Over a
+// row the cursor goes there (not onto the first or last row shown while the list can scroll that way: it would scroll under the
+// pointer); a left click there takes it, and on a PC row sets the value clicked (a two-value row: the word nearer the pointer; a
+// spinner: left of its value steps back, right of it forward); on one of the game's rows the click is Cross, or Left / Right on
+// its two words. Rows in the game's 640 x 448 picture: one every 30 from y 72, from x 60 to 600.
+void mouse(int &cursor, int shown, int total) {
+    static int last_x = -1, last_y = -1;
+    static bool left_was = false;
+    if (g_menu.is_open() || !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS) || SDL_GetRelativeMouseMode()) { left_was = true; return; }
+    int mx = 0, my = 0, ww = 1, wh = 1, pw = 0, ph = 0;
+    const Uint32 buttons = SDL_GetMouseState(&mx, &my);
+    SDL_GetWindowSize(g_window, &ww, &wh);
+    window_pixels(pw, ph);
+    const int px = mx * pw / std::max(ww, 1), py = my * ph / std::max(wh, 1);
+    const bool left = (buttons & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0, click = left && !left_was;
+    left_was = left;
+    const bool moved = px != last_x || py != last_y;
+    last_x = px, last_y = py;
+    if (!moved && !click) return;
+    float gx = 0, gy = 0;
+    game_point(px, py, pw, ph, gx, gy);
+    const float k = (gy - static_cast<float>(kTop + 4)) / static_cast<float>(kSpacing);
+    const int s = static_cast<int>(std::lround(k));
+    if (gx < 60.0f || gx > 600.0f || s < 0 || s >= shown || std::fabs(k - s) >= 0.5f) return;
+    const bool scrolls = (s == 0 && g_offset > 0) || (s == shown - 1 && g_offset + shown < total);
+    if (scrolls && !click) return;
+    cursor = s;
+    if (!click) return;
+    const int item = g_list[static_cast<std::size_t>(g_offset + s)];
+    if (item < 0) {
+        Row &row = g_rows[static_cast<std::size_t>(-1 - item)];
+        if (row.spinner()) {
+            if (row.step) row.step(gx < static_cast<float>(kSpinX) ? -1 : 1);
+        } else if (row.set) {
+            const int now = row.get ? row.get() : 0;
+            const int want = gx < static_cast<float>(kPairX[0] - 40) ? 1 - now : (std::fabs(gx - kPairX[0]) <= std::fabs(gx - kPairX[1]) ? 0 : 1);
+            if (want != now) row.set(want);
+        }
+        menu_paint();
+    } else {
+        g_click_press = gx >= static_cast<float>(kPairX[0] - 40) ? (std::fabs(gx - kPairX[0]) <= std::fabs(gx - kPairX[1]) ? kLeft : kRight) : kCross;
+        g_click_press_at = SDL_GetTicks();
+    }
+}
 }  // namespace nopt
+bool options_list_up() { return nopt::g_list_at != 0; }
 
 void keep_scene_request() {
     if (!g_scene_request) return;
@@ -4703,6 +4831,8 @@ void native_option_rows() {
             }, command(Command::mouse_speed));
         const auto get_x = [] { return (g_keys.mouse_invert & 1) ? 1 : 0; };
         pick("Mouse left/right", "The mouse's left and right", {"NORMAL", "INVERTED"}, get_x, toggle_to(Command::mouse_invert_x, get_x));
+        spin("Mouse wheel", "What the wheel does: walk / run, camera zoom, field of view", [] { return std::string(g_keys.mouse_wheel == 1 ? "ZOOM" : g_keys.mouse_wheel == 2 ? "FOV" : "WALK / RUN"); },
+             [](int d) { menu_command(Command::mouse_wheel, d); });
         const auto get_y = [] { return (g_keys.mouse_invert & 2) ? 1 : 0; };
         pick("Mouse up/down", "The mouse's up and down", {"NORMAL", "INVERTED"}, get_y, toggle_to(Command::mouse_invert, get_y));
     }
@@ -5087,6 +5217,11 @@ void menu_command(quickmenu::Command c, int step) {
         rewrite_keys_file([](const std::string &t) { return keymap::with_mouse_speed(t, g_keys.look_speed); }, "mouse look speed");
         break;
     }
+    case Command::mouse_wheel:   // v0.10.57
+        g_keys.mouse_wheel = (g_keys.mouse_wheel + (step < 0 ? 2 : 1)) % 3;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_mouse_wheel(t, g_keys.mouse_wheel); }, "mouse wheel");
+        set_notice(std::string("Mouse wheel: ") + (g_keys.mouse_wheel == 1 ? "camera zoom (with the orbit camera; the first-person view's width when it is up)" : g_keys.mouse_wheel == 2 ? "field of view" : "walk / run pace"));
+        break;
     case Command::mouse_invert_x:
         g_keys.mouse_invert ^= 1;
         rewrite_keys_file([](const std::string &t) { return keymap::with_mouse_invert(t, g_keys.mouse_invert); }, "mouse left and right");
@@ -5454,7 +5589,8 @@ void menu_command(quickmenu::Command c, int step) {
         if (row < g_recomp_row_section.size()) {
             const std::size_t sec = g_recomp_row_section[row];
             const int what = sec == kLiveMapRow ? 0 : sec == kLiveMapZoomRow ? 1 : sec == kLiveMapCornerRow ? 2 : sec == kLiveMapOpacityRow ? 3
-                             : sec == kLiveMapTurnRow ? 5 : sec == kLiveMapShowRow ? 6 : -1;
+                             : sec == kLiveMapTurnRow ? 5 : sec == kLiveMapShowRow ? 6 : sec == kLiveMapStaysRow ? 7 : sec == kLiveMapScenesRow ? 8
+                             : sec == kLiveMapCarRow ? 9 : sec == kLiveMapNameRow ? 10 : -1;
             if (what >= 0) {
                 set_live_map(what, 1);
                 break;
@@ -6299,9 +6435,30 @@ void poll() {
             // a turn of the wheel is a press of about a tenth of a second, which the game sees for a few frames
             (e.wheel.y > 0 ? g_wheel_up_until : g_wheel_down_until) = SDL_GetTicks() + 100;
             // rawdanger-recomp: or, when no button has the wheel, the walk speed of the walk keys
+            // v0.10.57: Settings > Camera > Mouse wheel picks what it does: the walk keys' pace, the camera nearer or farther, or the
+            // field of view (the first-person view's own while it is up)
             if (!g_menu.is_open() && e.wheel.y != 0 && !wheel_is_a_button()) {
-                g_walk_step = std::clamp(g_walk_step + (e.wheel.y > 0 ? 1 : -1), 1, kWalkSteps);
-                set_notice(g_walk_step == kWalkSteps ? "Walk keys: run (they hold Cross; wheel down: walk)" : "Walk keys: walk (wheel up: run)");
+                const bool up = e.wheel.y > 0;
+                if (g_keys.mouse_wheel == 1) {
+                    if (ps2::first_view_now()) {
+                        g_keys.first_person_fov = std::clamp((g_keys.first_person_fov > 0 ? g_keys.first_person_fov : 58) + (up ? -3 : 3), 30, 130);
+                        set_notice("First-person view: " + std::to_string(g_keys.first_person_fov) + " deg across (wheel)");
+                        g_fov_wheel_save = SDL_GetTicks() + 1500;
+                    } else if (ps2::add_camera_zoom(up ? -0.12f : 0.12f)) {
+                        set_notice(up ? "Camera: nearer (wheel)" : "Camera: farther (wheel)");
+                    } else {
+                        set_notice("Camera zoom: with Settings > Camera > Camera up / down on \"circles the hero\"");
+                    }
+                } else if (g_keys.mouse_wheel == 2) {
+                    int &fov = ps2::first_view_now() ? g_keys.first_person_fov : g_keys.field_of_view;
+                    const int from = fov > 0 ? fov : keymap::game_field_of_view(ps2::g_options.widescreen);
+                    fov = std::clamp(from + (up ? -2 : 2), 30, 130);
+                    set_notice(std::string(&fov == &g_keys.first_person_fov ? "First-person view: " : "Field of view: ") + std::to_string(fov) + " deg across (wheel)");
+                    g_fov_wheel_save = SDL_GetTicks() + 1500;   // written to keys.ini once the wheel rests
+                } else {
+                    g_walk_step = std::clamp(g_walk_step + (up ? 1 : -1), 1, kWalkSteps);
+                    set_notice(g_walk_step == kWalkSteps ? "Walk keys: run (they hold Cross; wheel down: walk)" : "Walk keys: walk (wheel up: run)");
+                }
             }
         }
         if (e.type == SDL_CONTROLLERDEVICEADDED) {
@@ -6321,6 +6478,11 @@ void poll() {
     window_stage("reading the controllers");
     const auto after_events = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
     for (int port = 0; port < ps2::pad_count(); ++port) poll_port(port);
+    if (g_fov_wheel_save && SDL_GetTicks() >= g_fov_wheel_save) {   // v0.10.57: the wheel's field of view, kept
+        g_fov_wheel_save = 0;
+        const int fov = g_keys.field_of_view, first = g_keys.first_person_fov;
+        rewrite_keys_file([fov, first](const std::string &t) { return keymap::with_first_person_fov(keymap::with_field_of_view(t, fov), first); }, "field of view");
+    }
     show_notice();
     g_gain.set(wanted_gain());  // (upstream: the window may have come to the front or left it: mute in the background)
     {

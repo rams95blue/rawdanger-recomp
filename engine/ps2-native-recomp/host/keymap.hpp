@@ -65,6 +65,7 @@ struct Config {
     int mouse_stick = 0;       // 0 the mouse moves no stick, 1 it pushes the left stick, 2 the right stick
     double mouse_speed = 1.0;  // 0.1 to 10
     int mouse_invert = 0;      // 0 none, 1 left-right, 2 up-down, 3 both
+    int mouse_wheel = 0;       // v0.10.57: keys.ini mouse_wheel = pace | zoom | fov: what the wheel does when no button has it
     double mouse_deadzone = 0; // 0 to 0.9: how far the stick jumps out as soon as the mouse moves
     int look = -1;             // the picture look (F2) written in keys.ini, -1 when the file has no 'look' line
     int scale = 0;             // the inner resolution (1 to 4 times the console's, or kScaleAuto) used at the next start, 0 when the file has no 'scale' line
@@ -233,6 +234,8 @@ std::string with_subtitles(const std::string &file_text, int japanese);   // the
 std::string with_free_camera(const std::string &file_text, int on);    // the 'free_camera' line  // the 'camera_orbit' line
 std::string with_mouse_speed(const std::string &file_text, double speed);
 std::string with_mouse_invert(const std::string &file_text, int invert);
+std::string with_mouse_wheel(const std::string &file_text, int mode);   // v0.10.57
+const char *mouse_wheel_word(int mode);                                 // "pace", "zoom", "fov"
 // rawdanger-recomp: a key's name in at most 3 capitals for the caps drawn in the game's font ("E", "SP", "ML", "F10")
 std::string short_input_name(int input);
 std::string with_window_size(const std::string &file_text, int w, int h);   // the 'menu_skin' line: hazard / japanese

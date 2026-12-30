@@ -180,6 +180,11 @@ std::string with_mouse_speed(const std::string &file_text, double speed) {
     std::snprintf(text, sizeof text, "look_speed = %.2g", speed);
     return with_line(file_text, "lookspeed", text);
 }
+const char *mouse_wheel_word(int mode) {
+    static const char *const kWords[3] = {"pace", "zoom", "fov"};
+    return kWords[std::clamp(mode, 0, 2)];
+}
+std::string with_mouse_wheel(const std::string &file_text, int mode) { return with_line(file_text, "mousewheel", std::string("mouse_wheel = ") + mouse_wheel_word(mode)); }
 std::string with_mouse_invert(const std::string &file_text, int invert) {
     static const char *const kNames[4] = {"off", "x", "y", "both"};
     return with_line(file_text, "mouseinvert", std::string("mouse_invert = ") + kNames[invert & 3]);
@@ -772,6 +777,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else if (v == "left") config.mouse_stick = 1;
             else if (v == "right") config.mouse_stick = 2;
             else bad("mouse_stick is off, left or right, ignored");
+            continue;
+        }
+        if (name == "mousewheel") {   // v0.10.57: the wheel: the walk keys' pace, the camera's distance or the field of view
+            const std::string v = squash(value);
+            const int m = (v == "pace" || v == "speed" || v == "walk") ? 0 : (v == "zoom" || v == "distance" || v == "camera") ? 1 : (v == "fov" || v == "fieldofview") ? 2 : -1;
+            if (m < 0) { bad("mouse_wheel is pace, zoom or fov, ignored"); continue; }
+            config.mouse_wheel = m;
             continue;
         }
         if (name == "mouseinvert") {
