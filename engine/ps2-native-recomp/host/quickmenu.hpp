@@ -48,6 +48,7 @@ enum class Command {
     drive_steer,         // v0.10.33: Settings > Controls: car steering
     fog,                 // v0.10.33: Settings > Picture: the distance fog (game / light / off)
     wet_sheen,           // v0.10.33: Settings > Picture: soaked clothes glisten
+    crowd_cards,         // v0.10.62: Settings > Picture: the crowd's cut-out people stand upright or face the camera
     sound_quality,       // v0.10.33: Settings > Sound: the voices read on a curve or the PS2's line
     sound_space,         // v0.10.35: Settings > Sound: 3D sound (off, wide for speakers, headphones)
     bloom, depth_of_field, motion_blur, colour_grade, contact_shadows, hero_shadow,   // v0.10.36: Settings > Picture: the picture's effects (keymap post[])
@@ -105,7 +106,7 @@ struct Values {
     int ambient_occlusion = 1;     // 0 off, 1 light, 2 strong
     // v0.10.33: rows the F1 menu lacked (they were on the game's Options screen only); -1: not in this game
     int first_person_fov = -1;     // degrees across, 0 the game's
-    int first_person_body = -1, drive_steer = -1, drive_back = -1, wet_sheen = -1, fog = -1;   // fog: 0 game, 1 light, 2 off
+    int first_person_body = -1, drive_steer = -1, drive_back = -1, wet_sheen = -1, fog = -1, crowd_cards = -1;   // fog: 0 game, 1 light, 2 off
     int sound_quality = 1;         // 1 high, 0 original
     int sound_space = 0;           // v0.10.35: 0 off, 1 wide, 2 headphones
     int post[6] = {};              // v0.10.36: bloom, depth of field, motion blur, colour grade, contact shadows, (v0.10.38) the hero's shadow

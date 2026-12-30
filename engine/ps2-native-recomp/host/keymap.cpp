@@ -342,6 +342,7 @@ std::string with_tile_thread(const std::string &file_text, int mode) {
 std::string with_fog(const std::string &file_text, int mode) {
     return with_line(file_text, "fog", std::string("fog = ") + (mode == 2 ? "off" : mode == 1 ? "light" : "game"));
 }
+std::string with_crowd_cards(const std::string &file_text, int upright) { return with_line(file_text, "crowdcards", std::string("crowd_cards = ") + (upright ? "upright" : "game")); }
 std::string with_wet_sheen(const std::string &file_text, int on) { return with_line(file_text, "wetsheen", std::string("wet_sheen = ") + (on ? "on" : "off")); }
 const char *rim_light_word(int mode) { return mode == 2 ? "strong" : mode == 1 ? "soft" : "off"; }
 std::string with_rim_light(const std::string &file_text, int mode) { return with_line(file_text, "rimlight", std::string("rim_light = ") + rim_light_word(mode)); }
@@ -1272,6 +1273,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else if (v == "light" || v == "half" || v == "1") config.fog = 1;
             else if (v == "off" || v == "none" || v == "2") config.fog = 2;
             else bad("fog is game, light or off, ignored");
+            continue;
+        }
+        if (name == "crowdcards") {   // v0.10.62: the crowd's cut-out people
+            const std::string v = squash(value);
+            if (v == "upright" || v == "on" || v == "1" || v == "stand" || v == "standing") config.crowd_cards = 1;
+            else if (v == "game" || v == "off" || v == "0" || v == "camera") config.crowd_cards = 0;
+            else bad("crowd_cards is upright or game, ignored");
             continue;
         }
         if (name == "wetsheen") {   // v0.10.29: the wet sheen

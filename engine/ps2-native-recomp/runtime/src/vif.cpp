@@ -7,10 +7,12 @@
 #include "hw.hpp"
 #include "vu_micro.hpp"
 
+#include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <map>
 #include <string>
@@ -530,6 +532,100 @@ constexpr FastUnpack kFastMode[4][4][2] = {
 
 constexpr const FastUnpack (*kFastUnpack[4])[4][2] = {kFastMode<0>, kFastMode<1>, kFastMode<2>, kFastMode<3>};
 
+
+// rawdanger-recomp v0.10.62: the crowd's cut-outs stand upright. Raw Danger draws the far people of a crowd (the banquet hall's
+// NPC_PARTY_BLBSET_* and *_BLB models) as pictures on a card that faces the camera: each card's matrix is the camera's rotation
+// (its three rows copied from 0x60BF60, the camera-to-world matrix without its place) with the person's place, sent by VIF1 as one
+// V4-32 UNPACK of four quadwords before the card's vertices. Seen from above (the free camera, the orbit camera looking down) the
+// cards stood up towards the camera: whole people lying on the floor ("2D sprites following the camera"). With the setting on, a
+// matrix whose rows are the camera's rotation of one of the last frames (the emulation thread notes it each frame: the packet is
+// built a frame before VU1 reads it) gets its rows turned round the camera's right axis until the card stands upright, leaning
+// back towards the camera by at most PS2_CROWD_LEAN degrees (15): the person's feet stay where they were, the card turns with the
+// camera only round the vertical. PS2_CROWD_CARDS=0/1 (the setting), PS2_CROWD_CAMERA=60BF60 (the game's rows; unset: off).
+namespace crowdcards {
+std::atomic<int> g_mode{-1};
+std::atomic<std::uint32_t> g_address{0};
+std::atomic<std::uint64_t> g_seen{0}, g_turned{0};
+float g_lean = 15.0f;
+struct Rows { std::uint32_t w[9]; };
+Rows g_recent[4] = {};
+std::atomic<std::uint32_t> g_recent_at{0};
+
+void init() {
+    static const bool done = [] {
+        if (const char *a = std::getenv("PS2_CROWD_CAMERA"); a && *a) g_address = static_cast<std::uint32_t>(std::strtoul(a, nullptr, 16));
+        if (const char *m = std::getenv("PS2_CROWD_CARDS"); m && *m && g_mode.load() < 0) g_mode = std::atoi(m) ? 1 : 0;
+        if (g_mode.load() < 0) g_mode = 1;   // upright unless the setting or PS2_CROWD_CARDS=0 says otherwise
+        if (const char *l = std::getenv("PS2_CROWD_LEAN"); l && *l) g_lean = std::max(0.0f, std::min(80.0f, static_cast<float>(std::atof(l))));
+        return true;
+    }();
+    (void)done;
+}
+
+// the emulation thread, once a frame: the camera's rotation rows as they stand
+void note() {
+    init();
+    const std::uint32_t a = g_address.load(std::memory_order_relaxed);
+    if (!a || g_mode.load(std::memory_order_relaxed) != 1) return;
+    Rows r;
+    for (int row = 0; row < 3; ++row)
+        for (int k = 0; k < 3; ++k) r.w[row * 3 + k] = ps2::ld32(a + row * 16 + k * 4);
+    const std::uint32_t at = g_recent_at.load(std::memory_order_relaxed);
+    if (std::memcmp(&g_recent[(at + 3) & 3], &r, sizeof r) == 0) return;   // unchanged
+    g_recent[at & 3] = r;
+    g_recent_at.store(at + 1, std::memory_order_release);
+}
+
+float f(std::uint32_t w) { float v; std::memcpy(&v, &w, 4); return v; }
+std::uint32_t u(float v) { std::uint32_t w; std::memcpy(&w, &v, 4); return w; }
+
+// a V4-32 UNPACK of 4 quadwords just written at q (VU1 data memory): a card's matrix when its rows are the camera's
+void look(std::uint8_t *q) {
+    if (g_mode.load(std::memory_order_relaxed) != 1) return;
+    std::uint32_t m[12];
+    for (int row = 0; row < 3; ++row) std::memcpy(m + row * 4, q + row * 16, 16);
+    bool match = false;
+    const std::uint32_t at = g_recent_at.load(std::memory_order_acquire);
+    for (std::uint32_t k = 0; k < 4 && k < at && !match; ++k) {
+        const Rows &r = g_recent[(at - 1 - k) & 3];
+        match = true;
+        for (int row = 0; row < 3 && match; ++row)
+            for (int c = 0; c < 3; ++c)
+                if (m[row * 4 + c] != r.w[row * 3 + c]) { match = false; break; }
+    }
+    g_seen.fetch_add(1, std::memory_order_relaxed);
+    if (!match) return;
+    // rows: 0 the camera's right (level), 1 its screen down, 2 its forward; y points down in the game's world
+    float r0[3], r1[3], r2[3];
+    for (int c = 0; c < 3; ++c) { r0[c] = f(m[c]); r1[c] = f(m[4 + c]); r2[c] = f(m[8 + c]); }
+    // the level forward: the forward with its height taken out (looking straight down: the screen's down taken level instead)
+    float h[3] = {r2[0], 0.0f, r2[2]};
+    float hl = std::sqrt(h[0] * h[0] + h[2] * h[2]);
+    if (hl < 1e-4f) { h[0] = r1[0]; h[2] = r1[2]; hl = std::sqrt(h[0] * h[0] + h[2] * h[2]); }
+    if (hl < 1e-4f) return;
+    h[0] /= hl; h[2] /= hl;
+    // how far the camera looks down (0 level) and how far the card may lean back towards it
+    const float down = std::fabs(r2[1]) > 1.0f ? 1.0f : std::fabs(r2[1]);
+    const float pitch = std::asin(down);
+    const float lean = std::min(pitch, g_lean * 3.14159265f / 180.0f);
+    const float sgn = r2[1] >= 0.0f ? 1.0f : -1.0f;   // looking down: the forward's y is positive (y down)
+    // the card's forward: level, tipped by the lean towards where the camera looks; its down: at right angles to it, in the same
+    // plane (the camera's right stays the card's right)
+    const float cl = std::cos(lean), sl = std::sin(lean);
+    float n2[3] = {h[0] * cl, sgn * sl, h[2] * cl};
+    float n1[3] = {-h[0] * sl * sgn, cl, -h[2] * sl * sgn};
+    if (n1[0] * r1[0] + n1[1] * r1[1] + n1[2] * r1[2] < 0.0f) for (float &v : n1) v = -v;   // the same way round as the screen's down
+    float n0[3] = {r0[0], r0[1], r0[2]};
+    for (int c = 0; c < 3; ++c) {
+        const std::uint32_t a = u(n0[c]), b = u(n1[c]), d = u(n2[c]);
+        std::memcpy(q + c * 4, &a, 4);
+        std::memcpy(q + 16 + c * 4, &b, 4);
+        std::memcpy(q + 32 + c * 4, &d, 4);
+    }
+    g_turned.fetch_add(1, std::memory_order_relaxed);
+}
+}  // namespace crowdcards
+
 void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
     Unit &u = c.u;
     const bool dry = c.dry;
@@ -564,6 +660,10 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c
         const auto *const bytes = reinterpret_cast<const std::uint8_t *>(data);
         if (masked) kMaskedUnpack[u.mode * 32 + vn * 8 + vl * 2 + (usn ? 1 : 0)](mem, wrap - 1, addr, wl, cl - wl, bytes, num, u);
         else kFastUnpack[u.mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, bytes, num, u.row);
+        // v0.10.62: a crowd card's matrix (crowdcards above)
+        if (unit == 1 && !dry && num == 4 && vn == 3 && vl == 0 && !masked && u.mode == 0 && wl == cl && (addr % wrap) + 4 <= wrap &&
+            crowdcards::g_mode.load(std::memory_order_relaxed) == 1) [[unlikely]]
+            crowdcards::look(mem + (addr % wrap) * 16);
         u.num = 0;
         return;
     }
@@ -1082,6 +1182,10 @@ void state(ps2::state::Stream &s) {
 }
 
 namespace ps2 {
+void set_crowd_cards(int mode) { vif::crowdcards::init(); vif::crowdcards::g_mode = mode ? 1 : 0; }
+int crowd_cards() { vif::crowdcards::init(); return vif::crowdcards::g_mode.load() == 1 ? 1 : 0; }
+void note_crowd_camera() { vif::crowdcards::note(); }
+void crowd_cards_counts(std::uint64_t &seen, std::uint64_t &turned) { seen = vif::crowdcards::g_seen.load(); turned = vif::crowdcards::g_turned.load(); }
 void set_vu_side_piece(std::uint32_t flags) { vif::g_side_piece = flags; }
 std::uint32_t vu1_running_piece() { return vif::t_running_piece; }
 void set_vu1_running_piece(std::uint32_t flags) { vif::t_running_piece = flags; }

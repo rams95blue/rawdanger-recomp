@@ -139,6 +139,12 @@ int ambient_occlusion();
 // shadows (0 off, 1 light, 2 strong)
 void set_post_effect(int which, int value);
 int post_effect(int which);
+// rawdanger-recomp v0.10.62: the crowd's cut-out people (cards that face the camera) stand upright (1) or face the camera as the game
+// draws them (0); vif.cpp crowdcards. note_crowd_camera: the emulation thread, once a frame
+void set_crowd_cards(int mode);
+int crowd_cards();
+void note_crowd_camera();
+void crowd_cards_counts(std::uint64_t &seen, std::uint64_t &turned);
 int mesh_shadow_mode();   // rawdanger-recomp v0.10.48: the characters' own shadows (0 the game's, 1 soft, 2 dark; vu_micro.cpp)
 void set_post_motion(float dx, float dy);   // how far the picture moved since the last game step (the camera's turn), game pixels
 // rawdanger-recomp: the wet look: how wet the hero is (0 to 1) and the hero's limbs as capsules in GS window coordinates, 7 floats

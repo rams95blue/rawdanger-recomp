@@ -519,3 +519,31 @@ What was tried first and why not: the strips drawn again as they are (the clothi
 times: black patches); the depth written and tested "nearer" (the same plane's triangles differ by a unit here and there:
 speckles); the destination alpha test (the painter takes a draw's triangles together, so it does not stop a second one in the
 same draw); only the triangles facing the light (the clothes are not closed shells).
+
+## The crowd's cut-out people (v0.10.62, reverse engineered)
+
+The far people of a crowd are not models but pictures of people on a card: the banquet hall's `NPC_PARTY_BLBSET_01` to `_08`,
+`NPC_HOUDOU_006_BLB`, `NPC02_BLB` and the like ("BLB": billboard) in AREA01\M1_01_00_O02.DAT, small IMD models (one card, about
+1.4 m wide and 2.6 m tall, its feet at the model's origin, y down) drawn with an atlas of people (TEX0 0x3E37, 256 x 128, and three
+others in the hall).
+
+- **How the game turns them to the camera.** Each card is sent to VU1 (the lit program run from 0x318) like any model: a
+  V4-32 UNPACK of four quadwords, the card's matrix, then the model's vertices. Its three rotation rows are copied from 0x60BF60,
+  the camera-to-world matrix without its place (built each frame at 0x18C5F0 from the inverse of the view, 0x60BFA0); the fourth row
+  is the person's place (each card's own placement matrix, a turn round the vertical, is in a table at 0x700340 and is not used for
+  the rotation). So the card always faces the camera, whatever its pitch: from above (the orbit or free camera looking down) the
+  people stood up towards the camera and looked like whole figures lying on the floor ("2D sprites following the camera", recording
+  f046138). Found with the draw trace (constant depth on the card's three vertices), `PS2_TRACE_DMA1=2` (the matrix in the packet
+  right after the card's TEX0) and a RAM dump (the rows' other copies: 0x60B020, 0x60BF60, 0x60BFA0).
+- **Upright (Settings > Picture > Crowd cut-outs, keys.ini `crowd_cards = upright`, the default).** The engine looks at every
+  four-quadword V4-32 UNPACK into VU1 (vif.cpp `crowdcards`); one whose three rows are the camera's rotation of one of the last
+  four frames (the emulation thread notes it each frame, `PS2_CROWD_CAMERA=60BF60` from the launcher) is a card, and its rows are
+  turned round the camera's right axis: the card's down becomes the world's down, leaning back towards the camera by at most 15
+  degrees (`PS2_CROWD_LEAN`). The person stands on the same feet and turns with the camera only round the vertical, as the 3D people
+  around them do; seen from above the card is foreshortened like a standing person. `face the camera` (keys.ini `crowd_cards =
+  game`, `PS2_CROWD_CARDS=0`) leaves the game's matrix. Checked with the recording's state from above (only the cards change) and
+  with the party scene's own camera (the back of the crowd only, a few pixels).
+- **What it cannot do.** The cards are still flat: they turn round the vertical to face the camera, so circling the crowd still
+  shows the same side of each person. Making them real people would mean new characters in the scene (docs/ROADMAP.md, "High-detail
+  people").
+

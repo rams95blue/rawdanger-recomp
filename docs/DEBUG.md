@@ -185,6 +185,15 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.62: the crowd's cut-out people stand upright
+
+| Note (recording) | Done |
+|---|---|
+| "2d sprits following camera, could something be done?" (f046138, the banquet hall seen from above) | the far people are cards that the game turns to face the camera (their matrix is the camera's rotation, docs/GRAPHICS.md, "The crowd's cut-out people"): from above they stood up towards the camera. Settings > Picture > **Crowd cut-outs**: *upright* (the default; the card stands on its feet and turns only round the vertical, leaning back towards the camera 15 degrees at most) or *face the camera* (the game's). Also in the game's Options list |
+
+Switches for tests: `PS2_CROWD_CARDS=0/1` (the setting), `PS2_CROWD_CAMERA=60BF60` (the camera's rotation rows; the launcher sets
+it for the US program and the Enhanced Edition, none: the setting is not offered), `PS2_CROWD_LEAN=degrees` (0 to 80, 15).
+
 ## v0.10.61: every Japanese picture checked against the discs
 
 `rd.py texdiff [--us-iso US.iso --jp-iso JP.iso] [report.tsv]` (tools/rd_tex_diff.py) compares the US and Japanese discs file by
@@ -212,7 +221,7 @@ The launcher makes the Japanese pictures' list again once (`jp_index.v4`, in the
 | "add option by default to use mouse look while crouching inside a hole, right now it's wasd to look around" (f068782) | the crawl space's camera is mode 9 (data.csv `camera_mode`), which looks with the left stick like first person; the mouse now drives it the same way (`PS2_MOUSE_LOOK_STICK_MODE`, 9 by default, 0 off) |
 | "player and partners and npcs should have a more alive facial expression doing stuff in game, for example running" (f063744) | out of breath: each body's head speed (its jaw region's centre) builds an effort while above about 3 m/s, fading over several seconds after; with it the mouth opens and closes with each breath, faster the harder (under any line spoken). Checked on the recording (`PS2_BREATH_LOG=1`): the hero ran at 4 to 6 m/s, the effort rose to 0.58 and the mouth to 0.24 |
 | "fast water physics" (f173594) | the flowing water's scrolls (floats in the map's data that move by a fixed amount each step, -0.0017 to -0.01) are moved by the animation player (0x324ED0), whose rate the 60-step table already scales (0x48DC74); not shown to be wrong yet |
-| "make sure every jp texture is imported" (f076058), "light emitters", "2d sprites following camera" (f046138) | not done in this build (the textures: v0.10.61) |
+| "make sure every jp texture is imported" (f076058), "light emitters", "2d sprites following camera" (f046138) | not done in this build (the textures: v0.10.61; the 2D sprites: v0.10.62) |
 
 ## v0.10.59: wet and cold at the PS2's pace, fixed cameras in rooms, water seams, high frame rates
 

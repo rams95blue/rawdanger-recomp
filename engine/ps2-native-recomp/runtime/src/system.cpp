@@ -598,6 +598,7 @@ void apply_patches(bool boot) {
         std::fprintf(stderr, "[wide] frame %llu: widescreen %s\n", static_cast<unsigned long long>(g_frames), wide ? "on" : "off");
     }
     if (g_other_program) return;   // the patches are for the boot program's memory
+    if (!boot) note_crowd_camera();   // v0.10.62: the camera's rotation for the crowd's cards (vif.cpp crowdcards)
     // rawdanger-recomp v0.10.29: PS2_POKE_AT="FRAME:ADDRESS=VALUE[;FRAME:ADDRESS=VALUE...]" (decimal frame, hex address and word): one
     // write of a word at that frame (tests: a scene asked for once, e.g. 0x48F48C=9 the opening film; a patch of place 1 would ask for
     // it every frame)
