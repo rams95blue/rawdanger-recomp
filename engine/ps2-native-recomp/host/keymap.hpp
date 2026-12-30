@@ -81,14 +81,14 @@ struct Config {
     // v0.10.36: the picture's effects (keys.ini bloom, depth_of_field, motion_blur, colour_grade, contact_shadows; order of
     // ps2::set_post_effect): bloom off/soft/strong, depth of field off/scenes/always, motion blur off/light/strong, colour grade
     // off/film/cold/warm/bleach/noir, contact shadows off/light/strong
-    int post[6] = {0, 0, 0, 0, 0, 0};   // (v0.10.37: depth of field off by default, was "in scenes"; [5] the characters' shadows: v0.10.57 the game's by default, or improved)
+    int post[6] = {0, 0, 0, 0, 1, 0};   // (v0.10.65: contact shadows light by default)   // (v0.10.37: depth of field off by default, was "in scenes"; [5] the characters' shadows: v0.10.57 the game's by default, or improved)
     int popup_size = 1;        // rawdanger-recomp: pop-ups (achievements, notes, the keys on screen): 0 small, 1 normal, 2 large, 3 huge
     int keys_on_screen = 0;    // rawdanger-recomp: the list of the player's keys stays on the screen while playing (F10)
     int pause_unfocused = 0;   // rawdanger-recomp: the quick menu opens (the game waits) when the window goes to the background (v0.10.3: off by default)
     int master_volume = 100;
     int menu_skin = -1;        // rawdanger-recomp: the F1 menu's look: 0 hazard (yellow on black), 1 Japanese (blue on white, the
                                // launcher's Japanese skin); -1 = from the game's language (PS2_LANGUAGE / PS2_MENU_SKIN)
-    int reverb = 1;            // rawdanger-recomp: the sound chip's reverb (0 off)
+    int reverb = 2;            // rawdanger-recomp: the sound chip's reverb (0 off)
     int sound_space = 0;       // v0.10.35: keys.ini sound_space = off / wide (speakers) / headphones (host/space_sound.cpp)
     int sound_quality = 1;     // v0.10.29: keys.ini sound_quality = high (cubic: the voices read between their samples on a curve) / original (linear)
     int ai_voices = 1;         // rawdanger-recomp v0.10.28: Extra voices on (keys.ini extra_voices, ai_voices before v0.10.29; the launcher reads it at a build)
@@ -104,6 +104,9 @@ struct Config {
     int live_map = 2, live_map_zoom = 1, live_map_corner = 1, live_map_opacity = 100;   // (v0.10.57: top left by default)
     int live_map_name = 1;   // v0.10.57: keys.ini live_map_name = on / off: the floor's name in its bar along the live map's top
     int live_map_labels = 1; // v0.10.60: keys.ini live_map_labels = on / off: the points' names beside their notes
+    int live_map_paper = 1;  // v0.10.65: keys.ini live_map_paper = on / off: the paper sheet behind the live map (off: the drawing alone)
+    int live_map_notes = 0;  // v0.10.65: keys.ini live_map_notes = hidden / shown: the strip of note paper stuck at each note and point of interest
+    int live_map_saves = 0;  // v0.10.65: keys.ini live_map_saves = found / all: the survival points once he has been near them, or every one marked
     // v0.10.64: the names' look: live_map_label_size = small / normal / large / huge, live_map_label_colour = paper / white / yellow / orange /
     // green / cyan, live_map_label_style = band / outline / shadow, live_map_label_range = 5 / 10 / 20 / 40 (metres) or all
     int live_map_label_size = 1, live_map_label_colour = 0, live_map_label_style = 0, live_map_label_range = 0;
@@ -111,6 +114,8 @@ struct Config {
     int submit_thread = 0;   // v0.10.64: keys.ini submit_thread = auto / on / off (0 / 1 / 2): pictures handed to the graphics card on a thread of their own, from the next start
     int tile_thread = 0;     // v0.10.29: keys.ini tile_thread = auto / on / off (0 / 1 / 2): the GPU's tile lists built on a helper thread, from the next start
     int fog = 0;             // v0.10.29: keys.ini fog = game / light / off (the GS's distance fog)
+    int steady_speed = 1;    // v0.10.65: keys.ini steady_speed = on / off: a lower resolution step while the graphics card cannot hold full speed
+    int rain_look = 1;       // v0.10.65: keys.ini rain_look = improved / game (more rain in the air and rings on the ground, or the game's own streaks alone)
     int hand_light = 1;      // v0.10.63: keys.ini hand_light = soft / game (the flashlight's and the lanterns' light per pixel, or flat as the game lays it)
     int crowd_cards = 1;     // v0.10.62: keys.ini crowd_cards = upright / game (the crowd's cut-out people stand, or face the camera as the game draws them)
     int wet_sheen = 1;       // v0.10.29: keys.ini wet_sheen = on / off (the player's clothes glisten as they get wet, with the wet look)
@@ -203,6 +208,8 @@ const char *hud_word(int mode);   // "always", "moving", "needed", "off"
 std::string with_hud_shape(const std::string &file_text, int kept);   // v0.10.29: the 'hud_shape' line (4:3 / stretched)
 std::string with_rim_light(const std::string &file_text, int mode);
 std::string with_wet_sheen(const std::string &file_text, int on);
+std::string with_steady_speed(const std::string &file_text, int on);   // v0.10.65
+std::string with_rain_look(const std::string &file_text, int improved);   // v0.10.65
 std::string with_hand_light(const std::string &file_text, int soft);   // v0.10.63: the 'hand_light' line (soft / game)
 std::string with_crowd_cards(const std::string &file_text, int upright);   // v0.10.62: the 'crowd_cards' line (upright / game)
 std::string with_fog(const std::string &file_text, int mode);   // v0.10.29: the 'fog' line (game / light / off)   // v0.10.29: the 'wet_sheen' line (on / off)

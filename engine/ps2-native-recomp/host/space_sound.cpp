@@ -3,11 +3,16 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+#include "ps2/env_reverb.hpp"
+#include "ps2/video.hpp"
 
 namespace space_sound {
+std::atomic<int> g_sky{-1};
 namespace {
 std::atomic<int> g_mode{0};
-std::atomic<int> g_sky{-1};
 
 constexpr float kRate = 48000.0f;
 constexpr int kRing = 2048;   // past samples kept (43 ms): the crossfeed's delay and the reflections
@@ -89,3 +94,78 @@ void process(std::int16_t *samples, std::size_t frames) {
     }
 }
 }  // namespace space_sound
+
+namespace surroundings {
+namespace {
+struct Kind { const char *word; const char *name; float hard; float wet; };   // hard: 0 cloth and carpet ... 1 bare tiles and concrete
+constexpr Kind kKinds[] = {
+    {"kitchen", "tiles", 0.72f, 1.0f}, {"restroom", "tiles", 0.95f, 1.15f}, {"toilet", "tiles", 0.95f, 1.15f}, {"bath", "tiles", 0.95f, 1.15f},
+    {"tunnel", "tunnel", 1.0f, 1.35f}, {"underground", "concrete", 0.95f, 1.25f}, {"subway", "concrete", 0.9f, 1.2f}, {"platform", "concrete", 0.85f, 1.15f},
+    {"station", "concrete", 0.8f, 1.1f}, {"parking", "concrete", 0.95f, 1.2f}, {"garage", "concrete", 0.95f, 1.2f}, {"sewer", "tunnel", 1.0f, 1.35f},
+    {"stair", "concrete", 0.9f, 1.15f}, {"corridor", "corridor", 0.6f, 1.0f}, {"hall", "hall", 0.5f, 1.0f}, {"lobby", "hall", 0.6f, 1.0f},
+    {"church", "stone", 0.95f, 1.3f}, {"gym", "hall", 0.8f, 1.2f}, {"warehouse", "concrete", 0.85f, 1.2f}, {"factory", "concrete", 0.8f, 1.15f},
+    {"hotel", "carpet", 0.35f, 0.8f}, {"room", "furnished", 0.35f, 0.8f}, {"office", "furnished", 0.35f, 0.8f}, {"store", "furnished", 0.45f, 0.85f},
+    {"house", "furnished", 0.35f, 0.8f}, {"apartment", "furnished", 0.35f, 0.8f}, {"convention", "hall", 0.5f, 1.0f}, {"center", "furnished", 0.45f, 0.9f}};
+float g_all[16] = {}, g_top[16] = {};
+float g_next = 0.0f;
+std::string g_text = "not measured yet", g_said;
+}  // namespace
+
+std::string text() { return g_text; }
+
+void frame(float seconds, bool on, const std::string &floor, bool driving) {
+    float all[16], top[16];
+    static const bool log = std::getenv("PS2_ECHO_LOG") != nullptr;
+    if (!on || !ps2::far_shares(all, top)) {
+        ps2::env_reverb::set({});
+        g_text = on ? "no graphics card picture to measure" : "off";
+        return;
+    }
+    // the last three seconds or so, whichever way the camera looked
+    const float ease = 1.0f - std::exp(-seconds / 3.0f);
+    for (int i = 0; i < 16; ++i) g_all[i] += (all[i] - g_all[i]) * ease, g_top[i] += (top[i] - g_top[i]) * ease;
+    if ((g_next -= seconds) > 0.0f) return;
+    g_next = 0.25f;
+    float sum = 0.0f, high = 0.0f, far_ = 0.0f, roof = 0.0f, mean = 0.0f;
+    for (int i = 0; i < 16; ++i) {
+        const float metres = std::exp2(i * 0.5f + 0.25f);
+        const float w = i < 3 ? 0.35f : 1.0f;   // (nearer than three metres is mostly people and tables)
+        sum += g_all[i] * w, high += g_top[i], mean += g_all[i] * w * std::log(std::min(metres, 90.0f));
+        if (metres > 34.0f) far_ += g_all[i] * w;
+        if (metres < 24.0f) roof += g_top[i];
+    }
+    if (sum < 2000.0f) { ps2::env_reverb::set({}); g_text = "nothing to measure"; return; }
+    const float walls = std::exp(mean / sum), open = far_ / sum, cover = high > 1000.0f ? roof / high : 0.0f;
+    const int sky = space_sound::g_sky.load(std::memory_order_relaxed);
+    float inside = std::clamp((cover - 0.35f) / 0.4f, 0.0f, 1.0f) * std::clamp(1.35f - open * 1.6f, 0.0f, 1.0f);
+    if (sky == 1) inside = 0.0f;                              // rained on: no roof, whatever the picture says
+    else if (sky == 0) inside = std::max(inside, 0.45f);      // raining, and he stays dry
+    std::string low = floor;
+    for (char &c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    Kind kind{"", "plain", 0.5f, 0.95f};
+    for (const Kind &k : kKinds)
+        if (low.find(k.word) != std::string::npos) { kind = k; break; }
+    ps2::env_reverb::Place p;
+    const char *name = kind.name;
+    if (driving) {   // in a car: a small dull box
+        p = {0.05f, 0.30f, 0.22f, 2600.0f, 1.0f}, name = "car";
+    } else {
+        // inside: the tail by Sabine's rule for a box with walls that far (volume / surface grows with it), the harder the longer;
+        // outside: hardly a tail, a clear slap from walls near by, less from far ones
+        const float size = std::clamp(walls, 2.0f, 40.0f), soak = 0.40f - 0.31f * kind.hard;
+        const float tail = std::clamp(0.161f * size * 0.42f / soak, 0.25f, 3.8f);
+        const float in_wet = (0.10f + 0.16f * kind.hard) * kind.wet, in_early = 0.34f + 0.22f * kind.hard;
+        const float out_wet = 0.035f * (1.0f - open), out_early = 0.16f * std::clamp(1.0f - open * 1.3f, 0.0f, 1.0f);
+        p.wet = out_wet + (in_wet - out_wet) * inside, p.early = out_early + (in_early - out_early) * inside;
+        p.seconds = 0.9f + (tail - 0.9f) * inside;
+        p.bright = (2200.0f + 4200.0f * kind.hard) * (sky == 1 ? 0.7f : 1.0f);
+        p.metres = size;
+        if (inside < 0.3f) name = open > 0.5f ? "open" : "street";
+    }
+    ps2::env_reverb::set(p);
+    char line[200];
+    std::snprintf(line, sizeof line, "%s, walls %.0f m, %.0f %% inside: echo %.2f, tail %.1f s", name, walls, driving ? 100.0f : inside * 100.0f, p.wet, p.seconds);
+    g_text = line;
+    if (log && g_text != g_said) g_said = g_text, std::fprintf(stderr, "[echo] %s: %s (far %.2f, cover %.2f)\n", floor.c_str(), line, open, cover);
+}
+}  // namespace surroundings

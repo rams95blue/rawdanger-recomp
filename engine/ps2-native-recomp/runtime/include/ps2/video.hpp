@@ -151,6 +151,8 @@ void note_crowd_camera();
 void note_crowd_camera_sent();   // v0.10.64: the emulation thread, as the game starts VIF1's transfer
 void crowd_cards_counts(std::uint64_t &seen, std::uint64_t &turned);
 int mesh_shadow_mode();   // rawdanger-recomp v0.10.48: the characters' own shadows (0 the game's, 1 soft, 2 dark; vu_micro.cpp)
+bool far_shares(float (&all)[16], float (&top)[16]);   // v0.10.65: how much of the picture (its top third) lies at 1 m x 2^(i/2); false: no graphics card
+void set_rain(const float *v);   // v0.10.65: ten numbers: how hard (0 none ... 1), time, yaw, pitch, pixels a slope across / down, slant, the camera's x y z
 void set_post_motion(float dx, float dy);   // how far the picture moved since the last game step (the camera's turn), game pixels
 // rawdanger-recomp: the wet look: how wet the hero is (0 to 1) and the hero's limbs as capsules in GS window coordinates, 7 floats
 // each (x0, y0, x1, y1, radius, nearest depth, farthest depth); darkened in the AO pass (the GPU only)

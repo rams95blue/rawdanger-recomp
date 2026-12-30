@@ -185,6 +185,28 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.65: the recordings of December 30, second round: options that switched themselves, the shadow's flicker, water, rain, echo
+
+| Note (recording) | Done |
+|---|---|
+| "the options are bugged in the game, it keeps switching on and off on it's own" (f022830) | the game's Options list had 68 rows and room for 64 since v0.10.64: each frame the value of every row is looked for in a table, and the rows past its end read what lies behind it as a value just set. "Debug tools" opened at the start, the names' look, texture packs and Extra voices switched. Reproduced with the old limit, gone with the new (96, and the list is cut at it) |
+| "map names still with issue, still flashing" (f022830) | of two overlapping names only the nearer showed, and they took turns while the map turned with the hero. No name is hidden for another now: they slide apart, and each fades only by its own distance to the sheet's edge (or to him, with Names shown) |
+| "a toggle enabled by default that hide the note texture" (f025470) | **Live map note strips** (keys.ini `live_map_notes = hidden / shown`): the strip of paper at each note and point of interest is left out, a dot marks the place. **Live map paper** (`live_map_paper = on / off`): the drawing alone, its pencil turned pale |
+| "it's showing on minimap a save point, but there still no way to acess it" (f050734) | the game marks it from the story. **Live map survival points** (`live_map_saves = found / all`): shown once he has been within 12 m |
+| "minimap text corruption" (f098087) | not seen here in his state. The floor's name is written with the game's font as last uploaded, and eight good letters were enough to take a sheet for it: the whole alphabet must be the one seen before now. The big "ZD =" lines in that picture are the developers' debug text (Settings > Debug); a state saved with it on brought it back, no longer |
+| "weird shadow flikering" (f068211) | the shadow is the floor's pieces drawn again, cut anew, where they are not behind the floor. The two cuts are up to 40 depth units (a centimetre) apart, so part of a piece lost its shadow along a slanted line that jumped. The pieces are lifted by a fifth of a percent of their distance (`PS2_SHADOW_LIFT=UNITS`) |
+| "check if water physics needs an adjustment due to high fps" (f061549) | it did: the waves are a grid moved once a step with the maps' own numbers (0x23BDB0: 0.02 a step, 0.97 left), so at 60 steps they ran three times as fast. Host calls 210 and 211 take a step of the right length and a third of the drops (measured: 7.2 swings a second before, 2.1 now). `PS2_WATER_STEPS=1` is the old way |
+| "bad performance", "audit engine" (f090879, f102714) | at 3x the card is the limit: his own "Measure the graphics card" gave 16.8 ms a picture, a whole 60th. (1) That measurement left the submit thread off for the rest of the session (1 to 2 ms a picture): fixed. (2) **Hold full speed** (keys.ini `steady_speed = on / off`, on): below 57 pictures with the card the reason for three seconds, one resolution step down; up again when there is room, never above the one chosen; `[steady]` in the log |
+| "improve rain shader" (f095949) | **Rain** (`rain_look = improved / game`): five shells of fine streaks from 1.6 to 26 m, behind whatever is nearer, and rings where drops meet the ground; as hard as the map's rain, only where he is rained on (gs.wgsl `rain_air`, `rain_ring`) |
+| "expand sounds reverb effects, EAX ... based on the environment dinamically" (f055301) | **Reverb: the place's / the game's / off** (`reverb = place / game / off`). How far the walls and the ceiling are is measured from the picture (areas of what is drawn, by distance), what they are made of comes from the floor's name; first reflections as far apart as the walls, then a tail. For steps, doors, shouts and noises (the chip's voices), not the streamed sound |
+| "contact shadows defaults to ON, extra voices defaults to ON" (f027638) | both, and once in an existing keys.ini (`keys_version = 3`) |
+| "this GUI have priority and can be only closed by a ENTER or ESC" (f093086) | F9, the mouse and a controller no longer close it, no other note takes its place, and it shows over the menus |
+| "on noclip mode, the player is invincible to wetness" (f095232) | clothes get wet and dry, warmth goes as the game has it (never under a tenth); only his health is kept |
+| "more lively facial expressions" (f043236) | a start: sighs, lips that part, teeth that chatter in the cold. The faces while playing have six to eight points and are painted: brows and eyes need the picture itself bent (ROADMAP 23) |
+| "replaces 2d textures cards of humans with 3d identical low poly models" (f065516) | ROADMAP 24 |
+
+Tests: `PS2_RAIN_TEST=0..1`, `PS2_STEADY_TEST=FPS,BUSY`, `PS2_ECHO_LOG=1` (each place as measured), `PS2_FACE_LOG=1` (the faces' points), `PS2_LIVEMAP_LOG=1` (also the font sheet).
+
 ## v0.10.64: the recordings of December 30: one-second freezes, the drawing thread, the live map's names, the crowd
 
 | Note (recording) | Done |

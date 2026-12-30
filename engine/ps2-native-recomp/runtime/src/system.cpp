@@ -3464,6 +3464,62 @@ void shadow_fit_call(Cpu &c) {
     if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
 }
+// v0.10.65 (a recording: "check if water physics needs an adjustment due to high fps engine modification"; it did): the water's
+// surface is a grid of heights moved on by the wave equation once a step (0x23BDB0 for each piece of water: +0 how far a wave goes in a
+// step, +4 what is left of it after one, +0xC its drag, +0x14 the grid's spacing; the steppers get f12 = (speed / spacing)^2, f13 the
+// drag). The numbers are the maps' data (0.02 and 0.97 in the hotel's kitchen), which the 60-step tables do not reach, so at 60 steps the
+// waves ran and died three times as fast, with three times the drops falling in. The 30 and 60 patches make the stepper's call (0x23BE08,
+// host call 210) and the drop's (0x23BD6C, host call 211) go here: a third of the way a step, a third of the drops. What is left after a
+// step is multiplied into the whole of the sum, which makes it a spring as much as a drag (1 - left is the square of its swing a step):
+// a ninth of it a step keeps the swing's time, and the drag that is then missing is taken from the heights' speed after the step.
+float water_steps() {   // how many of our steps make one of the game's own (20 a second)
+    static const char *forced = std::getenv("PS2_WATER_STEPS");
+    if (forced && *forced) return std::max(1.0f, std::strtof(forced, nullptr));
+    const std::uint32_t g = ld32(0x490000u);
+    const std::uint32_t vblanks = g >= 0x100000u && g < 0x2000000u ? ld32(g + 0x24Cu) : 0u;
+    return vblanks == 1 ? 3.0f : vblanks == 2 ? 1.5f : 1.0f;
+}
+void water_step_call(Cpu &c) {
+    const std::uint32_t back = c.r[31].w[0], stepper = c.r[3].w[0], piece = c.r[4].w[0], left = ld32(piece + 4u);
+    const float n = water_steps(), kept = word_float(left);
+    if (n > 1.0f) {
+        c.f[12] = float_word(word_float(c.f[12]) / (n * n)), c.f[13] = float_word(word_float(c.f[13]) / n);
+        if (kept > 0.0f && kept < 1.0f) st32(piece + 4u, float_word(1.0f - (1.0f - kept) / (n * n)));
+    }
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+    call(c, stepper, 1);
+    if (n > 1.0f) st32(piece + 4u, left);
+    if (guest_unwound(c)) return;
+    if (n > 1.0f && kept > 0.0f && kept < 1.0f) {   // the rest of the waves' dying away (see above)
+        const std::uint32_t now = ld32(piece + 0x3Cu), next = ld32(piece + 0x40u);
+        if (now >= 0x100000u && now < 0x1FFFF00u && next >= 0x100000u && next < 0x1FFFF00u) {
+            const bool part = (ld32(now) & 1u) != 0;
+            const std::uint32_t width = ld32(part ? now + 0x88u : piece + 0x18u), height = ld32(part ? now + 0x8Cu : piece + 0x1Cu), stride = ld32(now + 0x7Cu) & ~3u;
+            const std::uint32_t from = ld32(now + (part ? 0x9Cu : 0x84u)), to = ld32(next + (part ? 0x9Cu : 0x84u));
+            const float drag = (1.0f - kept) * (1.0f / n - 1.0f / (n * n));
+            const std::uint64_t bytes = static_cast<std::uint64_t>(stride) * height;
+            if (width >= 3 && width <= 256 && height >= 3 && height <= 256 && stride >= width * 4u && stride <= 4096u && from >= 0x100000u && to >= 0x100000u && from + bytes < kRamSize && to + bytes < kRamSize)
+                for (std::uint32_t y = 1; y + 1 < height; ++y)
+                    for (std::uint32_t x = 1; x + 1 < width; ++x) {
+                        const std::uint32_t at = to + y * stride + 4u * x;
+                        const float h = word_float(ld32(at)), was = word_float(ld32(from + y * stride + 4u * x));
+                        st32(at, float_word(h - drag * (h - was)));
+                    }
+        }
+    }
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+}
+void water_drop_call(Cpu &c) {
+    static float due = 0.0f;
+    const float n = water_steps();
+    due += 1.0f;
+    if (due < n) { c.f[0] = 0u; return; }
+    due -= n;
+    const std::uint32_t back = c.r[31].w[0];
+    call(c, 0x23E430u, 1);
+    if (guest_unwound(c)) return;
+    c.r[31].sd[0] = static_cast<std::int32_t>(back);
+}
 void object_cull_call(Cpu &c) { cull_call(c, 0x2D8720u, false); }
 void tree_cull_call(Cpu &c) { cull_call(c, 0x2D8680u, true); }
 struct CullSetup {
@@ -3471,6 +3527,8 @@ struct CullSetup {
         register_host_call(207, &object_cull_call);
         register_host_call(208, &tree_cull_call);
         register_host_call(209, &shadow_fit_call);
+        register_host_call(210, &water_step_call);
+        register_host_call(211, &water_drop_call);
         if (const char *m = std::getenv("PS2_CULL"); m && *m >= '0' && *m <= '3') g_cull_mode = *m - '0';
     }
 };
@@ -5271,6 +5329,8 @@ struct SoftModel {
     float jaw = 0.0f, jaw_spd = 0.0f;                       // v0.10.42: the mouth's opening (0 ... 1), a quick spring
     float head_prev[3] = {}, head_speed = 0.0f, exert = 0.0f, breath = 0.0f;   // v0.10.60: running out of breath (the jaw below)
     bool head_seen = false;
+    float sigh_at = 0.0f, sigh_wait = 0.0f, chatter = 0.0f;   // v0.10.65: sighs, chattering teeth
+    std::uint32_t sigh_n = 1;
 };
 std::unordered_map<std::uint32_t, SoftModel> g_soft;   // by the character's record
 std::atomic<bool> g_soft_on{[] { const char *v = std::getenv("PS2_SOFT"); return !(v && *v == '0'); }()};
@@ -5662,6 +5722,10 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
         reg.bone = head_bone, reg.kind = 3;
         const float face = ymax - ymin;
         if (log) std::fprintf(stderr, "[soft]   the face's front: y %.3f..%.3f (%.3f)\n", ymin, ymax, face);
+        if (static const bool flog = std::getenv("PS2_FACE_LOG") != nullptr; flog)   // (each front vertex: across, down the face 0 ... 1, forward)
+            for (std::size_t q = 0; q < all.size(); ++q)
+                if (const V &v = all[q]; head_w[q] >= 0.9f && front(v.p) - front(head) > 0.02f && v.p[1] >= ymin && v.p[1] <= ymax)
+                    std::fprintf(stderr, "[face] %08X %.3f %.2f %.3f\n", file, v.p[0] - head[0], (v.p[1] - ymin) / std::max(face, 0.001f), front(v.p) - front(head));
         if (face > 0.04f && face < 0.40f) {
             float c[3] = {}, n = 0.0f;
             for (std::size_t q = 0; q < all.size(); ++q) {
@@ -5900,6 +5964,28 @@ void soft_step_inner(float dt) {
                     if (m.exert > 0.05f && g_anim_on.load(std::memory_order_relaxed)) {
                         const float in_out = 0.5f - 0.5f * std::cos(m.breath * 6.2831853f);   // (0 shut, 1 open, each breath)
                         want = std::max(want, m.exert * (0.15f + 0.35f * in_out));
+                    }
+                }
+                // v0.10.65 (a recording: "add more lively facial expressions across the whole player/partner/npc poll"): the faces are a
+                // drawing on six to eight points (forehead, cheeks, chin), so the mouth is what can move. At rest each person now
+                // sighs now and then (every 14 to 50 seconds, each at their own time, longer after a run), the lips part a little as
+                // they wait, and the hero's teeth chatter when he is cold
+                if (g_anim_on.load(std::memory_order_relaxed) && dt > 0.0f) {
+                    if (m.sigh_wait <= 0.0f) m.sigh_wait = 4.0f + static_cast<float>((m.model * 2654435761u >> 8) % 3000u) / 100.0f;
+                    m.sigh_at += dt;
+                    if (m.sigh_at > m.sigh_wait) {
+                        const float t = (m.sigh_at - m.sigh_wait) / 1.7f;   // in (a third of it), held, out
+                        if (t < 1.0f) want = std::max(want, 0.30f * std::min(1.0f, t * 3.0f) * std::min(1.0f, (1.0f - t) * 2.0f));
+                        else {
+                            m.sigh_n = m.sigh_n * 1103515245u + 12345u + m.model;
+                            m.sigh_at = 0.0f, m.sigh_wait = (14.0f + static_cast<float>((m.sigh_n >> 16) % 3600u) / 100.0f) * (1.0f - 0.5f * m.exert);
+                        }
+                    }
+                    want = std::max(want, 0.05f + 0.04f * std::sin(m.sigh_at * 0.9f + static_cast<float>(m.model % 628u) / 100.0f));
+                    if (static_cast<std::uint32_t>(m.index) == ld32(g_head.player) && g_hb.cold > 0.45f) {
+                        m.chatter = std::fmod(m.chatter + dt * 8.5f, 1.0f);
+                        const float gust = 0.5f + 0.5f * std::sin(m.sigh_at * 1.7f) * std::sin(m.sigh_at * 0.63f + 1.0f);   // (in fits, not all the time)
+                        want = std::max(want, (g_hb.cold - 0.3f) * 0.45f * gust * std::fabs(std::sin(m.chatter * 6.2831853f)));
                     }
                 }
                 m.jaw_spd += ((want - m.jaw) * 900.0f - m.jaw_spd * 50.0f) * dt;

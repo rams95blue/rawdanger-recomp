@@ -16,3 +16,12 @@ int mode();
 void set_exposure(int sky);   // 1 out in the rain, 0 under a roof, -1 / -2 not known (the room's reflections follow it)
 void process(std::int16_t *samples, std::size_t frames);
 }  // namespace space_sound
+
+// v0.10.65 (asked: "expand sounds reverb effects, add some EAX realistic and immersive effects based on the environment dynamically"):
+// where the hero is, for the place's echo (ps2/env_reverb.hpp). How far the walls and the ceiling are is measured from the picture
+// itself (video.hpp far_shares), what they are made of comes from the floor's name (a tiled kitchen rings, a carpeted hall does not).
+#include <string>
+namespace surroundings {
+void frame(float seconds, bool on, const std::string &floor, bool driving);   // once a video frame, the window's thread
+std::string text();   // what it made of the place, for Settings > Debug
+}

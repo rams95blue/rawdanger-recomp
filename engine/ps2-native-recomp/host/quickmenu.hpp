@@ -48,6 +48,8 @@ enum class Command {
     drive_steer,         // v0.10.33: Settings > Controls: car steering
     fog,                 // v0.10.33: Settings > Picture: the distance fog (game / light / off)
     wet_sheen,           // v0.10.33: Settings > Picture: soaked clothes glisten
+    steady_speed,        // v0.10.65: Settings > Display: a lower resolution step while the graphics card cannot hold full speed
+    rain_look,           // v0.10.65: Settings > Picture: more rain in the air and rings on the ground, or the game's own streaks alone
     hand_light,          // v0.10.63: Settings > Picture: the flashlight's and lanterns' light, soft or the game's flat one
     crowd_cards,         // v0.10.62: Settings > Picture: the crowd's cut-out people stand upright or face the camera
     sound_quality,       // v0.10.33: Settings > Sound: the voices read on a curve or the PS2's line
@@ -107,7 +109,7 @@ struct Values {
     int ambient_occlusion = 1;     // 0 off, 1 light, 2 strong
     // v0.10.33: rows the F1 menu lacked (they were on the game's Options screen only); -1: not in this game
     int first_person_fov = -1;     // degrees across, 0 the game's
-    int first_person_body = -1, drive_steer = -1, drive_back = -1, wet_sheen = -1, fog = -1, crowd_cards = -1, hand_light = -1;   // fog: 0 game, 1 light, 2 off
+    int first_person_body = -1, drive_steer = -1, drive_back = -1, wet_sheen = -1, fog = -1, crowd_cards = -1, hand_light = -1, rain_look = -1, steady_speed = 1, steady_scale = 0;   // fog: 0 game, 1 light, 2 off
     int sound_quality = 1;         // 1 high, 0 original
     int sound_space = 0;           // v0.10.35: 0 off, 1 wide, 2 headphones
     int post[6] = {};              // v0.10.36: bloom, depth of field, motion blur, colour grade, contact shadows, (v0.10.38) the hero's shadow
@@ -127,7 +129,7 @@ struct Values {
     int menu_skin = 0;             // 0 hazard, 1 Japanese
     std::string window_size;       // "1600 x 900", or "full screen"
     int game_blur = -1;            // the game's post processing: -1 this build has no switch for it, 0 off, 1 on (as on the console)
-    bool reverb = true;
+    int reverb = 2;   // 0 off, 1 the game's, 2 the place's (v0.10.65)
     int ai_voices = -1;            // -1: no Extra voices in dub\, 0 off, 1 on
     int subtitles = -1;            // -1: not in this game or no Japanese subtitles file, 0 English, 1 Japanese
     int key_prompts = -1;
@@ -272,6 +274,8 @@ public:
         const std::vector<Label> *labels = nullptr;
         // v0.10.64: how the names look and from how far they show (keys.ini live_map_label_*)
         int label_size = 1, label_colour = 0, label_style = 0;   // small..huge; paper, white, yellow, orange, green, cyan; band, outline, shadow
+        bool dots = false;               // v0.10.65: the notes' strips are left out: a dot at each named place
+        bool hide_paper = false;         // v0.10.65: the drawing alone, without the note paper
         float label_range = 0;           // in the page's units; 0: every name on the sheet
     };
     static bool live_map_settling();     // v0.10.64: a name is fading in or out: the map wants another painting

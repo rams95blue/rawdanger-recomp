@@ -408,6 +408,7 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kLiveMapStaysRow = static_cast<std::size_t>(-201), kLiveMapScenesRow = static_cast<std::size_t>(-202),   // v0.10.57: Settings > Game
                       kLiveMapCarRow = static_cast<std::size_t>(-203), kLiveMapNameRow = static_cast<std::size_t>(-204),
                       kLiveMapLabelsRow = static_cast<std::size_t>(-205),   // v0.10.60
+                      kLiveMapPaperRow = static_cast<std::size_t>(-207), kLiveMapSavesRow = static_cast<std::size_t>(-208), kLiveMapNotesRow = static_cast<std::size_t>(-209),   // v0.10.65
                       kLiveMapLabelLookRow0 = static_cast<std::size_t>(-70),   // v0.10.64: kLiveMapLabelLookRow0 - n: the names' size, colour, style and distance
                       kSubmitThreadRow = static_cast<std::size_t>(-206);    // v0.10.64: pictures handed over on a thread of their own
 // v0.10.57: Settings > Debug "From the next start": the project's switches read once at the start (environment variables, docs/DEBUG.md),
@@ -518,7 +519,10 @@ void debug_text_step() {
             if (ps2::ld32(a) != 1u) ps2::st32(a, 1u);
         }
     } else if (was) {
-        for (std::uint32_t i = 0; i < d.count; ++i) ps2::st32(d.first + i * d.stride, kept[i]);
+        for (std::uint32_t i = 0; i < d.count; ++i) ps2::st32(d.first + i * d.stride, kept[i] == 1u ? 0u : kept[i]);
+    } else {   // v0.10.65: a state saved with it on brought it back with the switch off (the released game never sets these words)
+        for (std::uint32_t i = 0; i < d.count; ++i)
+            if (const std::uint32_t a = d.first + i * d.stride; ps2::ld32(a) == 1u) ps2::st32(a, 0u);
     }
     was = g_debug_text;
 }
@@ -700,6 +704,17 @@ bool heal_hero() {
     ps2::set_hero_wetness(0.0f);   // v0.9.5: and dry
     return true;
 }
+// v0.10.65 (a recording: "while on noclip mode, the player is invincible to wetness, it's status becomes froze"): noclip filled both
+// bars and dried him every step. It only keeps the fall and the cold from ending the game now: his health stays full (what it moves him
+// through would hurt), his warmth goes as the game has it but not under a tenth, his clothes get wet and dry as ever.
+void keep_flying_hero() {
+    const DebugHero &d = debug_hero();
+    const std::uint32_t hero = d.set ? hero_address() : 0u;
+    if (!hero) return;
+    ps2::st32(hero + d.now1, ps2::ld32(hero + d.most1));   // health (a float)
+    const std::int32_t least = static_cast<std::int32_t>(ps2::ld32(hero + d.most2)) / 10;   // warmth (a whole number)
+    if (least > 0 && static_cast<std::int32_t>(ps2::ld32(hero + d.now2)) < least) ps2::st32(hero + d.now2, static_cast<std::uint32_t>(least));
+}
 // rawdanger-recomp (v0.9.1): "Where am I" for reports: PS2_DEBUG_INFO="SCENE,CAMERA,MODE,PIVOT,PLAYER" (hex: the scene word, the
 // word with the active camera block, the mode's and the follow point's offsets in it, the word with the player's character)
 struct DebugInfo {
@@ -768,6 +783,8 @@ void set_hud_shape(bool kept);
 void set_char_light(bool soft);
 void set_rim_light(int mode);
 void set_wet_sheen(bool on);
+void set_steady_speed(bool on);
+void set_rain_look(bool improved);   // v0.10.65
 void set_hand_light_mode(bool soft);
 void set_crowd_cards_mode(bool upright);
 // v0.10.62: the game has crowd cards the engine can stand up (the launcher names the camera's rotation rows)
@@ -942,6 +959,7 @@ bool g_block_input[4] = {};
 int g_stick_step[4] = {};  // the left stick moving the highlight: -1 up, 1 down, 0 near the middle
 // The inner resolution (PS2_SCALE): the one of this run, and the one keys.ini holds for the next start (the menu changes that one).
 int g_scale_now = 1, g_scale_next = 1;
+int g_steady_scale = 0;   // v0.10.65: the step "Hold full speed" has gone down to (0: the one chosen)
 bool g_renderer_locked = false, g_other_renderer = false;  // PS2_GS was set before the start; PCSX2's renderer drew when the scale was last looked at
 bool g_scale_locked = false;  // PS2_SCALE was set before the start: keys.ini does not count
 // The filter of upscaled 2D art (PS2_SHARP_2D: 0 soft, 1 sharp, 2 sharpest), the same way: this run's and keys.ini's for the next start.
@@ -1337,6 +1355,25 @@ void put_sprite(std::vector<std::uint32_t> &page, const Tex &t, int u0, int v0, 
         }
 }
 
+// v0.10.65 (a recording: "it's showing on minimap a save point, but in this point of the map there still no way to access it"): the
+// game marks a survival point (kind 4) from the story, long before the way there is open. The corner map shows one once the hero has
+// been within twelve metres of it, and from then on (the marks' addresses, by page; keys.ini live_map_saves = all shows each as marked).
+std::set<std::pair<std::uint32_t, std::uint32_t>> g_saves_met;
+bool save_met(std::uint32_t rec, std::uint32_t m) { return g_keys.live_map_saves || g_all || g_saves_met.count({rec, m}) != 0; }
+bool meet_saves(std::uint32_t rec, float x, float y) {   // true when there is a new one
+    const std::uint32_t sprites = ps2::ld32(rec + 0x48), nspr = ps2::ld32(rec + 0x4C), marks = ps2::ld32(rec + 0x50), nmark = ps2::ld32(rec + 0x54);
+    if (!ram(sprites) || !ram(marks) || nspr > 256 || nmark > 256) return false;
+    const float metre = f32(rec + 4) / std::max(0.001f, f32(rec));
+    bool any = false;
+    for (std::uint32_t m = 0; m < nmark; ++m) {
+        const std::uint32_t a = marks + 0x24 * m, sp = ps2::ld32(a + 4);
+        if (ps2::ld8(a) != 4 || sp >= nspr || !flag(static_cast<std::int32_t>(ps2::ld32(a + 8)))) continue;
+        const float dx = static_cast<float>(static_cast<std::int32_t>(ps2::ld32(sprites + 0x2C * sp + 4))) - x, dy = static_cast<float>(static_cast<std::int32_t>(ps2::ld32(sprites + 0x2C * sp + 8))) - y;
+        if (std::hypot(dx, dy) <= 12.0f * metre) any = g_saves_met.insert({rec, m}).second || any;
+    }
+    return any;
+}
+
 // the page's drawing from its record: every sprite whose mark's first flag is set, in the record's order
 void build(Page &p, std::uint32_t rec, std::uint64_t hash) {
     p.flags_hash = hash;
@@ -1372,13 +1409,15 @@ void build(Page &p, std::uint32_t rec, std::uint64_t hash) {
         // blocked ways (the icons 3, 4 and 5), waits for its flag too: ATL_01_01_01 has fifteen of them, one per story moment, and in
         // the recording only one's flag was set; all fifteen were drawn
         const bool gated = kind == 3 || kind == 4 || kind == 5 || kind == 6 || stamp;
-        if (s < nspr && (g_all || !gated || flag(static_cast<std::int32_t>(ps2::ld32(a + 8))))) {
-            shown[s] = 1;
+        if (s < nspr && (g_all || !gated || flag(static_cast<std::int32_t>(ps2::ld32(a + 8)))) && (kind != 4 || save_met(rec, m))) {
+            // v0.10.65 (asked: "a toggle enabled by default that hide the note texture on the minimap"): the strips of note paper at
+            // the notes and points of interest (kinds 5 and 6) are left out; their names stay. Survival points and barricades keep theirs
+            shown[s] = (kind == 5 || kind == 6) && !g_keys.live_map_notes ? 0 : 1;
             // v0.10.60 (a recording: "these little reminders on the map would be useful to appear on the minimap also with the text
             // they represent"): a point's mark (kinds 4 to 6) has its name at +0x14 (then its three descriptions, by state): the
             // map screen shows it when the point is picked ("Table 9", "Center Table"); "NULL" and empty ones have none. One label a
             // place: two marks of one point (its states) share the sprite and the name
-            if (kind >= 4 && kind <= 6 && g_keys.live_map_labels) {
+            if (kind >= 4 && kind <= 6) {
                 const std::uint32_t name = ps2::ld32(a + 0x14);
                 std::string text;
                 for (std::uint32_t k = 0; ram(name) && k < 40; ++k) {
@@ -1438,6 +1477,9 @@ std::uint64_t marks_hash(std::uint32_t rec) {
     if (!ram(marks) || nmark > 256) return 0;
     std::uint64_t h = (1469598103934665603ull ^ rec) + (g_all ? 0x9E3779B97F4A7C15ull : 0ull);
     for (std::uint32_t m = 0; m < nmark; ++m) h = (h ^ (flag(static_cast<std::int32_t>(ps2::ld32(marks + 0x24 * m + 8))) ? m + 1 : 0)) * 1099511628211ull;
+    for (std::uint32_t m = 0; m < nmark; ++m) if (g_saves_met.count({rec, m})) h = (h ^ (0x5A00u + m)) * 1099511628211ull;   // v0.10.65
+    h = (h ^ (g_keys.live_map_notes ? 0x5BFFu : 0x5BFEu)) * 1099511628211ull;
+    h = (h ^ (g_keys.live_map_saves ? 0x5AFFu : 0x5AFEu)) * 1099511628211ull;
     h = (h ^ 0x0A42u) * 1099511628211ull;   // (v0.10.42: the pages built before the kind rule are built again)
     return h;
 }
@@ -1483,8 +1525,20 @@ bool game_font(const std::string &text, Tex &out) {
             if (ink(ch) < 4 || ink(ch) <= ink('.')) return false;
         return true;
     };
-    if (got && reads_as_font()) {
-        good_sheet = sheet, good_pal = pal, good_w = w, good_pw = pw;
+    // v0.10.65 (a recording: "minimap text corruption", after a jump to another map): eight good letters do not make a whole font. The
+    // letters' cells (the ASCII rows) as one number: once two sheets seen at different times had the same, only that one is taken
+    static std::map<std::uint64_t, int> seen_fonts;
+    static std::uint64_t good_print = 0, last_print = 0;
+    std::uint64_t print = 1469598103934665603ull;
+    if (got)
+        for (int ch = 33; ch < 127; ++ch)
+            for (int y = 0; y < 24; ++y)
+                for (int x = 0; x < 24; ++x) print = (print ^ (sheet[static_cast<std::size_t>((ch / 16) * 24 + y) * w + (ch % 16) * 24 + x] & 15u)) * 1099511628211ull;
+    if (static const bool log = std::getenv("PS2_LIVEMAP_LOG") != nullptr; log && got && print != last_print) std::fprintf(stderr, "[live map] font sheet %016llx (%ux%u)\n", static_cast<unsigned long long>(print), w, h);
+    last_print = print;
+    if (got && reads_as_font() && (good_sheet.empty() || ++seen_fonts[print] > seen_fonts[good_print] || print == good_print)) {
+        good_sheet = sheet, good_pal = pal, good_w = w, good_pw = pw, good_print = print;
+        ++seen_fonts[print];
     } else {
         if (good_sheet.empty()) return false;
         if (got) {
@@ -1594,6 +1648,7 @@ bool frame() {
             entry = best, rec = ps2::ld32(best), file = entry_file(best), x = bx, y = by, fx = bfx, fy = bfy;
         }
     }
+    meet_saves(rec, x, y);
     Page *pp = &page(file);
     std::uint64_t hash = marks_hash(rec);
     bool rebuilt = hash != pp->flags_hash;
@@ -1604,6 +1659,7 @@ bool frame() {
         float ax = 0, ay = 0, afx = 0, afy = 0;
         if (area && hero_on_page(ps2::ld32(area), ax, ay, afx, afy)) {
             entry = area, rec = ps2::ld32(area), file = entry_file(area), x = ax, y = ay, fx = afx, fy = afy;
+            meet_saves(rec, x, y);
             pp = &page(file);
             hash = marks_hash(rec);
             const bool again = hash != pp->flags_hash;
@@ -1642,7 +1698,7 @@ bool frame() {
                          std::fabs(std::remainder(g_angle - g_view.angle, 6.2831853f)) > 0.01f ||
                          std::fabs(std::remainder(face - g_view.face, 6.2831853f)) > 0.03f || std::fabs(g_fade - g_fade_shown) > 0.02f ||
                          quickmenu::Menu::live_map_settling() || g_view.label_size != g_keys.live_map_label_size || g_view.label_colour != g_keys.live_map_label_colour ||
-                         g_view.label_style != g_keys.live_map_label_style || g_label_metres != g_keys.live_map_label_range || (g_view.labels != nullptr) != (g_keys.live_map_labels != 0) ||
+                         g_view.label_style != g_keys.live_map_label_style || g_label_metres != g_keys.live_map_label_range || (g_view.labels != nullptr) != (g_keys.live_map_labels != 0) || g_view.hide_paper != !g_keys.live_map_paper ||
                          g_view.size != g_keys.live_map || g_view.zoom != g_keys.live_map_zoom || g_view.corner != g_keys.live_map_corner ||
                          g_view.opacity != static_cast<int>(g_keys.live_map_opacity * g_fade) || g_view.title.empty() == (g_keys.live_map_name && !g_title.empty());   // (v0.10.57: the opacity and the name's bar changed while it stood still)
     g_showing = visible;
@@ -1656,6 +1712,7 @@ bool frame() {
     g_key = file, g_last_x = x, g_last_y = y, g_fade_shown = g_fade;
     g_view.art = &p.px;
     g_view.labels = g_keys.live_map_labels ? &p.labels : nullptr;
+    g_view.hide_paper = !g_keys.live_map_paper, g_view.dots = !g_keys.live_map_notes;
     g_view.label_size = g_keys.live_map_label_size, g_view.label_colour = g_keys.live_map_label_colour, g_view.label_style = g_keys.live_map_label_style;
     g_view.label_range = static_cast<float>(g_keys.live_map_label_range) * f32(rec + 4) / std::max(0.001f, f32(rec));   // (page units a metre: hero_on_page)
     const Tex *sheet = shared(13004);
@@ -2326,8 +2383,8 @@ bool waiting(std::string &text) {
 // the window's thread, before it looks for a change made by hand: true while a write of its own is on its way
 bool settle() {
     State &s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);   // (v0.10.65: taken first: a write that ended in between was read back as a change made by hand)
     if (s.saved.exchange(false)) remember_keys_time();
-    std::lock_guard<std::mutex> lock(s.mutex);
     return s.dirty || s.busy;
 }
 }  // namespace keys_writer
@@ -2359,7 +2416,7 @@ void load_keys() {
             if (std::FILE *out = ps2::os::open(g_keys_path, "wb")) {
                 std::fwrite(fixed.data(), 1, fixed.size(), out);
                 std::fclose(out);
-                std::fprintf(stderr, "[keys] %s: the old default keys took the new ones (keys_version = 2)\n", g_keys_path.c_str());
+                std::fprintf(stderr, "[keys] %s: the old default keys took the new ones (keys_version = 3)\n", g_keys_path.c_str());
             }
             text = fixed;
         }
@@ -2853,7 +2910,8 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
         const std::uint32_t g = ps2::ld32(debug_steps().pointer);
         if (g >= 0x100000u && g < 0x2000000u) ps2::st32(g + debug_steps().offset, static_cast<std::uint32_t>(g_force_vblanks));
     }
-    if (g_keep_hero || g_noclip.load()) heal_hero();
+    if (g_keep_hero) heal_hero();
+    else if (g_noclip.load()) keep_flying_hero();
     noclip_step();
     // (v0.10.33-v0.10.36 showed a tip once a session, "F1 opens the settings...": taken out in v0.10.37, asked for; the settings are
     // in the game's pause box)
@@ -3465,7 +3523,7 @@ void menu_paint(bool show_again) {
             }
         }
         if (const int blur = blur_section(); blur >= 0) v.game_blur = post_filter_on() ? 1 : 0;
-        v.reverb = ps2::reverb();
+        v.reverb = g_keys.reverb;
         v.ai_voices = text_voice::available() ? g_keys.ai_voices : -1;
         v.subtitles = ps2::subtitles_available() && subtitles_jp::loaded() ? g_keys.subtitles_jp : -1;
         v.key_prompts = std::getenv("PS2_PROMPT_FONT_KEY") ? g_keys.key_prompts : -1;
@@ -3488,6 +3546,8 @@ void menu_paint(bool show_again) {
         v.drive_back = ps2::drive_back_available() ? g_keys.drive_back : -1;
         v.fog = g_keys.fog;
         v.wet_sheen = g_keys.wet_sheen ? 1 : 0;
+        v.steady_speed = g_keys.steady_speed, v.steady_scale = g_steady_scale;
+        v.rain_look = lens_rain::knows_when() ? (g_keys.rain_look ? 1 : 0) : -1;
         v.hand_light = ps2::hand_light_available() ? (g_keys.hand_light ? 1 : 0) : -1;
         v.crowd_cards = crowd_cards_available() ? (g_keys.crowd_cards ? 1 : 0) : -1;
         v.sound_quality = g_keys.sound_quality ? 1 : 0;
@@ -3761,6 +3821,9 @@ void menu_paint(bool show_again) {
                 debug_row(kLiveMapCornerRow, "Live map corner", "<  " + std::string(keymap::live_map_corner_word(k.live_map_corner)) + "  >", "Live map corner: where it is on the screen");
                 debug_row(kLiveMapOpacityRow, "Live map opacity", "<  " + std::to_string(k.live_map_opacity) + " %  >", "Live map opacity: how see-through it is (40 to 100 %)");
                 debug_row(kLiveMapNameRow, "Live map name", on_off(k.live_map_name != 0), "Live map name: the floor's name in a bar along its top");
+                debug_row(kLiveMapPaperRow, "Live map paper", std::string(k.live_map_paper ? "<  shown  >" : "<  hidden  >"), "Live map paper: the paper sheet behind the map, or the drawing alone");
+                debug_row(kLiveMapNotesRow, "Live map note strips", std::string(k.live_map_notes ? "<  shown  >" : "<  hidden  >"), "Live map note strips: the strip of note paper at each note and point of interest (their names stay)");
+                debug_row(kLiveMapSavesRow, "Live map survival points", std::string(k.live_map_saves ? "<  all  >" : "<  found  >"), "Live map survival points: once he has been near them, or every one the game marks");
                 debug_row(kLiveMapLabelsRow, "Live map notes' names", on_off(k.live_map_labels != 0), "Live map notes' names: each point's name beside its note (\"Table 9\", \"Kitchen\"), as the map screen names it");
                 if (k.live_map_labels) {
                     debug_row(kLiveMapLabelLookRow0, "Names' size", "<  " + live_map_label_text(0) + "  >", "Live map names' size: small, normal, large or huge");
@@ -3882,6 +3945,12 @@ void menu_paint(bool show_again) {
         quickmenu::Menu::draw_note(w, h, g_note_text, note);
         merge_picture(note, g_menu_picture);
         g_menu_picture = std::move(note);
+    }
+    if (g_rec_prompt && (g_menu.is_open() || g_debug_menu_on.load(std::memory_order_relaxed))) {   // v0.10.65: over the menus too
+        quickmenu::Picture note;
+        quickmenu::Menu::draw_note(w, h, g_note_text, note);
+        if (g_menu_picture.rgba.empty()) g_menu_picture = std::move(note);
+        else merge_picture(note, g_menu_picture), g_menu_picture = std::move(note);
     }
     add_subtitle_picture(w, h, g_menu_picture);
     const quickmenu::Picture &p = g_menu_picture;
@@ -4025,7 +4094,7 @@ constexpr std::uint32_t kWorkPtr = 0x48F504u, kTable = 0x73C8A0u, kRows = 7, kSt
 constexpr std::uint32_t kFree = 0x80000u, kSpriteArea = kFree + 0x1000u, kSpriteMax = 0x300u, kHelpArea = kFree + 0x4000u, kTextArea = kFree + 0x5000u;
 constexpr std::uint32_t kGlow = 0x19, kBar = 0x29, kCursor = 0x34, kOnWhite = 0x11, kOffWhite = 0x12, kOnDark = 0x15, kOffDark = 0x16;
 constexpr std::uint32_t kNone = 0xFFFFFFFFu;
-constexpr int kTop = 72, kSpacing = 30, kVisible = 11, kMaxRows = 64;
+constexpr int kTop = 72, kSpacing = 30, kVisible = 11, kMaxRows = 96;   // (v0.10.65: 64 before, and the rows had grown to 70 and more: see native_option_rows' end; a row takes two host calls, 0 to 199 are free)
 constexpr int kPairX[2] = {321, 463}, kSpinX = 392, kArrowDx = 128;
 struct Art { char tex = 'S'; int x = 0, y = 0, w = 0, h = 0, scale = 1; };   // x, y, w, h: in the picture's pixels (scale: its HD factor, v0.10.20)
 struct Row {
@@ -4892,6 +4961,8 @@ void native_option_rows() {
     // Display
     spin("Resolution", "Internal resolution", [] { return g_scale_next == keymap::kScaleAuto ? std::string("AUTO") : std::to_string(g_scale_next) + "x"; },
          command(Command::scale));
+    spin("Hold full speed", "A lower resolution step while the graphics card cannot keep up; never higher than chosen", [] { return std::string(g_keys.steady_speed ? "ON" : "OFF"); },
+         [](int) { set_steady_speed(!g_keys.steady_speed); });
     spin("Graphics API", "Vulkan or Direct3D 12, at the next start (Vulkan allows more than 4x)", [] {
             const std::string now = ps2::graphics_api();
             if (g_keys.graphics_api == 1) return std::string("VULKAN");
@@ -4980,6 +5051,9 @@ void native_option_rows() {
         // v0.10.29: the wet sheen
         spin("Wet sheen", "Soaked clothes glisten in the light", [] { return std::string(g_keys.wet_sheen ? "ON" : "OFF"); }, [](int) { set_wet_sheen(!g_keys.wet_sheen); });
         // v0.10.63: the hand lamps
+        if (lens_rain::knows_when())
+            spin("Rain", "Improved: finer and denser, with rings on the ground; or the game's own streaks", [] { return std::string(g_keys.rain_look ? "IMPROVED" : "GAME"); },
+                 [](int) { set_rain_look(!g_keys.rain_look); });
         if (ps2::hand_light_available())
             spin("Hand light", "The flashlight and the lanterns: a soft light, or the game's flat patch", [] { return std::string(g_keys.hand_light ? "SOFT" : "GAME"); },
                  [](int) { set_hand_light_mode(!g_keys.hand_light); });
@@ -4998,8 +5072,8 @@ void native_option_rows() {
             return v == 0 ? std::string("MUTE") : std::to_string(v) + " %";
         }, command(Command::master_volume));
     {
-        const auto get = [] { return ps2::reverb() ? 0 : 1; };
-        pick("Reverb", "Echo of rooms and tunnels", {"ON", "OFF"}, get, toggle_to(Command::reverb, get));
+        spin("Reverb", "The place's: the echo of the room, street or tunnel he is in; the game's own; or none", [] { return std::string(g_keys.reverb == 2 ? "THE PLACE'S" : g_keys.reverb ? "THE GAME'S" : "OFF"); },
+             command(Command::reverb));
     }
     // v0.10.29: how the sound chip reads its voices between their samples
     spin("Sound quality", "High: voices read on a curve (clearer, less harsh); Original: the PS2's straight line",
@@ -5114,8 +5188,7 @@ void native_option_rows() {
         if (ps2::hud_fade_known()) {
             spin("HUD shows", "Always, while moving, only when it tells something (wet, cold, hurt), or never",
                  [] { return nopt::upper(keymap::hud_word(g_keys.hud_show)); }, [](int d) { set_hud_show(g_keys.hud_show + d); });
-            if (g_keys.hud_show == 1 || g_keys.hud_show == 2)
-                spin("HUD stays", "Seconds it stays once he stops, or once nothing needs it", [] { return std::to_string(g_keys.hud_after) + " S"; },
+            spin("HUD stays", "Seconds it stays once he stops, or once nothing needs it", [] { return std::to_string(g_keys.hud_after) + " S"; },
                      [](int d) { set_hud_after(d); });
         }
         // v0.10.29: the HUD's shape in widescreen
@@ -5128,8 +5201,7 @@ void native_option_rows() {
              [](int d) { set_live_map(1, d); });
         spin("Live map shows", "While moving, or always", [] { return std::string(g_keys.live_map_show ? "MOVING" : "ALWAYS"); },
              [](int d) { set_live_map(6, d); });
-        if (g_keys.live_map_show)
-            spin("Live map stays", "Seconds it stays once he stops", [] { return std::to_string(g_keys.live_map_after) + " S"; },
+        spin("Live map stays", "Seconds it stays once he stops", [] { return std::to_string(g_keys.live_map_after) + " S"; },
                  [](int d) { set_live_map(7, d); });
         spin("Live map in scenes", "Also while the game plays a scene", [] { return std::string(g_keys.live_map_events ? "ON" : "OFF"); },
              [](int d) { set_live_map(8, d); });
@@ -5146,7 +5218,13 @@ void native_option_rows() {
              [](int d) { set_live_map(10, d); });
         spin("Live map notes", "Each point's name beside its note", [] { return std::string(g_keys.live_map_labels ? "NAMED" : "PLAIN"); },
              [](int d) { set_live_map(11, d); });
-        if (g_keys.live_map_labels) {   // v0.10.64
+        spin("Live map paper", "The paper sheet behind the map, or the drawing alone", [] { return std::string(g_keys.live_map_paper ? "SHOWN" : "HIDDEN"); },
+             [](int d) { set_live_map(16, d); });
+        spin("Live map note strips", "The strip of note paper at each note and point of interest", [] { return std::string(g_keys.live_map_notes ? "SHOWN" : "HIDDEN"); },
+             [](int d) { set_live_map(18, d); });
+        spin("Live map saves", "Survival points once he has been near them, or every one", [] { return std::string(g_keys.live_map_saves ? "ALL" : "FOUND"); },
+             [](int d) { set_live_map(17, d); });
+        {   // v0.10.64 (v0.10.65: always there: the list is made once)
             static const char *const kLook[4][2] = {{"Names size", "How big the points' names are"}, {"Names colour", "The colour of the points' names"},
                                                     {"Names style", "On a dark band, outlined, or with a shadow"}, {"Names shown", "Every name on the sheet, or only those near the hero"}};
             for (int n = 0; n < 4; ++n) spin(kLook[n][0], kLook[n][1], [n] { return nopt::upper(live_map_label_text(n)); }, [n](int d) { set_live_map(12 + n, d); });
@@ -5192,6 +5270,14 @@ void native_option_rows() {
         };
         rows.push_back(std::move(r));
     }
+    // v0.10.65 (a recording: "the options are bugged in the game, it keeps switching on and off on it's own"): the list had more rows
+    // than kMaxRows since v0.10.64 (the names' four). The values the game sets are looked for in g_pending[row] for every row each
+    // frame, so the rows past its end read whatever lies behind it as a value just set: they switched by themselves ("Debug tools"
+    // opened at the start of the game), and their own reset wrote there. The list is never longer than the table now.
+    if (rows.size() > static_cast<std::size_t>(nopt::kMaxRows)) {
+        std::fprintf(stderr, "[options] %zu rows, room for %d: the last ones are left out\n", rows.size(), nopt::kMaxRows);
+        rows.resize(static_cast<std::size_t>(nopt::kMaxRows));
+    }
 }
 
 // rawdanger-recomp v0.10.29: softer character lighting, kept in keys.ini
@@ -5209,6 +5295,58 @@ void set_post_effect_value(int which, int value) {   // v0.10.36
     const std::string word = which == 1 && value == 1 ? "in scenes (while the black bars are up)" : which == 3 && value == 4 ? "bleach bypass" :
                              which == 5 && value == 0 ? "the game's (its blob from above)" : keymap::post_effect_value(which, value);
     set_notice(std::string(kWhat[which]) + ": " + word);
+}
+// v0.10.65 (recordings: "bad performance", at 3x with the card 85 to 97 % busy and 28 to 54 pictures a second): "Hold full speed". Each
+// second: below 57 pictures with the card the reason, three seconds in a row, one resolution step down; back up one step once the
+// higher one would fit (the card's time grows with the pixels) for eight seconds. A climb that had to be undone within half a minute
+// is not tried again for two minutes. Only while playing at the game's full speed, never above the resolution chosen, never saved.
+int chosen_scale() {
+    int use = g_scale_next;
+    if (use == keymap::kScaleAuto) {
+        SDL_DisplayMode mode;
+        use = SDL_GetDesktopDisplayMode(0, &mode) == 0 && mode.h > 0 ? std::clamp((mode.h + 447) / 448, 1, 6) : 2;
+    }
+    return std::min(use, static_cast<int>(ps2::max_internal_scale()));
+}
+void steady_speed_step(double pictures, double busy) {
+    static int slow = 0, fine = 0;
+    static Uint32 climbed_at = 0, wait_until = 0;
+    static const char *test = std::getenv("PS2_STEADY_TEST");   // "FPS,BUSY": those numbers in place of the measured ones
+    if (test) std::sscanf(test, "%lf,%lf", &pictures, &busy);
+    const int chosen = chosen_scale(), now = g_steady_scale ? g_steady_scale : chosen;
+    const auto go = [&](int to, const char *why) {
+        g_steady_scale = to >= chosen ? 0 : to, slow = fine = 0;
+        ps2::set_internal_scale(static_cast<unsigned>(std::min(to, chosen)));
+        std::fprintf(stderr, "[steady] %dx to %dx: %s (%.0f pictures a second, the card %.0f %% busy)\n", now, std::min(to, chosen), why, pictures, busy);
+    };
+    if (!g_keys.steady_speed || g_scale_locked || g_keys.low_res || g_other_renderer || g_scale_next == keymap::kScaleAuto) {   // ("auto" has dynamic_scale)
+        if (g_steady_scale) go(chosen, "switched off");
+        return;
+    }
+    if (g_menu.is_open() || ps2::ld32(0x48F488u) != 21u) { slow = fine = 0; return; }
+    const double full = ps2::g_options.pal ? 50.0 : 60.0;
+    slow = pictures < full * 0.95 && busy >= 72.0 ? slow + 1 : 0;
+    const double higher = busy * (now + 1.0) * (now + 1.0) / (now * static_cast<double>(now));
+    fine = now < chosen && pictures > full * 0.985 && higher < 78.0 ? fine + 1 : 0;
+    const Uint32 at = SDL_GetTicks();
+    if (slow >= 3 && now > 1) {
+        if (climbed_at && at - climbed_at < 30000) wait_until = at + 120000;
+        go(now - 1, "the card cannot hold it");
+    } else if (fine >= 8 && static_cast<Sint32>(at - wait_until) >= 0) {
+        climbed_at = at;
+        go(now + 1, "there is room");
+    }
+}
+void set_steady_speed(bool on) {
+    g_keys.steady_speed = on ? 1 : 0;
+    rewrite_keys_file([](const std::string &t) { return keymap::with_steady_speed(t, g_keys.steady_speed); }, "hold full speed");
+    set_notice(on ? "Hold full speed: on (a lower resolution step when the card cannot keep up)" : "Hold full speed: off (always the resolution chosen)");
+    if (!on) steady_speed_step(60.0, 0.0);
+}
+void set_rain_look(bool improved) {   // v0.10.65
+    g_keys.rain_look = improved ? 1 : 0;
+    rewrite_keys_file([](const std::string &t) { return keymap::with_rain_look(t, g_keys.rain_look); }, "rain");
+    set_notice(improved ? "Rain: improved" : "Rain: the game's own streaks alone");
 }
 void set_hand_light_mode(bool soft) {
     g_keys.hand_light = soft ? 1 : 0;
@@ -5297,7 +5435,10 @@ void set_live_map(int what, int d) {
         int &v = what == 12 ? k.live_map_label_size : what == 13 ? k.live_map_label_colour : k.live_map_label_style;
         const int n = what == 12 ? 4 : what == 13 ? 6 : 3;
         v = (v + d + n) % n;
-    } else if (what == 15) {
+    } else if (what == 16) k.live_map_paper = !k.live_map_paper;   // v0.10.65
+    else if (what == 18) k.live_map_notes = !k.live_map_notes;
+    else if (what == 17) k.live_map_saves = !k.live_map_saves;
+    else if (what == 15) {
         static constexpr int kMetres[5] = {5, 10, 20, 40, 0};
         int at = 4;
         for (int i = 0; i < 5; ++i) if (kMetres[i] == k.live_map_label_range) at = i;
@@ -5307,6 +5448,9 @@ void set_live_map(int what, int d) {
     rewrite_keys_file([](const std::string &t) { return keymap::with_live_map(t, g_keys); }, "live map");
     g_recomp_note = std::string("Live map: ") + keymap::live_map_size_word(k.live_map) + ", zoom " + std::to_string(k.live_map_zoom) + ", " +
                     keymap::live_map_corner_word(k.live_map_corner) + ", " + std::to_string(k.live_map_opacity) + " %";
+    if (what == 16) g_recomp_note = k.live_map_paper ? "Live map paper: shown" : "Live map paper: hidden, the drawing alone";
+    if (what == 18) g_recomp_note = k.live_map_notes ? "Live map note strips: shown" : "Live map note strips: hidden (the names stay)";
+    if (what == 17) g_recomp_note = k.live_map_saves ? "Live map survival points: every one" : "Live map survival points: once he has been near them";
     if (what >= 12 && what <= 15) g_recomp_note = std::string("Live map names: ") + live_map_label_text(what - 12);
 }
 
@@ -5539,10 +5683,10 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(g_keys.ai_voices ? "Extra voices: on (the silent English lines follow at the next Enhanced build)" : "Extra voices: off (the silent English lines leave at the next Enhanced build)");
         break;
     case Command::reverb:
-        g_keys.reverb = ps2::reverb() ? 0 : 1;
+        g_keys.reverb = (g_keys.reverb + (step < 0 ? 2 : 1)) % 3;
         ps2::set_reverb(g_keys.reverb != 0);
         rewrite_keys_file([](const std::string &t) { return keymap::with_reverb(t, g_keys.reverb); }, "reverb");
-        set_notice(g_keys.reverb ? "Reverb: on (rooms and tunnels echo)" : "Reverb: off (dry sound)");
+        set_notice(g_keys.reverb == 2 ? "Reverb: the place's (measured round him: rooms, streets, tunnels)" : g_keys.reverb ? "Reverb: the game's own" : "Reverb: off (dry sound)");
         break;
     case Command::menu_skin:
         // hazard -> Japanese -> the game's Options look -> the game's pause box (both when the game's font is there) -> hazard
@@ -5588,6 +5732,12 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     case Command::wet_sheen:
         set_wet_sheen(!g_keys.wet_sheen);
+        break;
+    case Command::steady_speed:
+        set_steady_speed(!g_keys.steady_speed);
+        break;
+    case Command::rain_look:
+        set_rain_look(!g_keys.rain_look);
         break;
     case Command::hand_light:   // v0.10.63
         if (ps2::hand_light_available()) set_hand_light_mode(!g_keys.hand_light);
@@ -5874,7 +6024,7 @@ void menu_command(quickmenu::Command c, int step) {
             const std::size_t sec = g_recomp_row_section[row];
             const int what = sec == kLiveMapRow ? 0 : sec == kLiveMapZoomRow ? 1 : sec == kLiveMapCornerRow ? 2 : sec == kLiveMapOpacityRow ? 3
                              : sec == kLiveMapTurnRow ? 5 : sec == kLiveMapShowRow ? 6 : sec == kLiveMapStaysRow ? 7 : sec == kLiveMapScenesRow ? 8
-                             : sec == kLiveMapCarRow ? 9 : sec == kLiveMapNameRow ? 10 : sec == kLiveMapLabelsRow ? 11
+                             : sec == kLiveMapCarRow ? 9 : sec == kLiveMapNameRow ? 10 : sec == kLiveMapLabelsRow ? 11 : sec == kLiveMapPaperRow ? 16 : sec == kLiveMapSavesRow ? 17 : sec == kLiveMapNotesRow ? 18
                              : sec <= kLiveMapLabelLookRow0 && sec >= kLiveMapLabelLookRow0 - 3 ? 12 + static_cast<int>(kLiveMapLabelLookRow0 - sec) : -1;
             if (what >= 0) {
                 set_live_map(what, 1);
@@ -6104,6 +6254,7 @@ void menu_command(quickmenu::Command c, int step) {
             const bool held = use > most;
             if (held) use = most;   // (gpu.cpp holds it too; said here so the player knows why)
             ps2::set_internal_scale(static_cast<unsigned>(use));
+            g_steady_scale = 0;
             g_scale_now = g_scale_next;
             set_notice("Internal resolution " + std::to_string(640 * use) + " x " + std::to_string(448 * use) + (g_scale_next == keymap::kScaleAuto ? " (auto)" : "") +
                        (held ? std::string(" (the most ") + ps2::graphics_api() + " holds; Vulkan allows more)" : std::string()));
@@ -6515,12 +6666,15 @@ bool timed_poll_event(SDL_Event &e) {
 }
 
 // rawdanger-recomp v0.10.28: F9 asks what is being tested before the recording starts (a line over the picture; notes.txt and
-// info.txt of the recording). Enter starts it with the note, Esc / F9 / Cross without; nothing reaches the game meanwhile.
+// info.txt of the recording). Enter starts it with the note, Esc without; nothing reaches the game meanwhile. v0.10.65 (asked: "this
+// GUI have priority and can be only closed by a ENTER or ESC"): F9, the mouse and a controller do not close it, and no other note
+// (a save's answer, a slow moment, REC) takes its place: it is written again when one did (rec_prompt_hold, each pass).
 bool g_rec_prompt = false;
 std::string g_rec_text;
 #define g_rec_ask (g_keys.record_ask != 0)
+std::string rec_prompt_line() { return "WHAT ARE YOU TESTING?  " + g_rec_text + "_      Enter: record   Esc: record without a note"; }
 void rec_prompt_paint() {
-    g_note_text = "WHAT ARE YOU TESTING?  " + g_rec_text + "_      Enter: record   Esc: record without a note";
+    g_note_text = rec_prompt_line();
     g_toast = false;
     g_note_until = SDL_GetTicks() + 600000;
     menu_paint(false);
@@ -6530,6 +6684,11 @@ void rec_prompt_open() {
     g_rec_text.clear();
     SDL_StartTextInput();
     rec_prompt_paint();
+}
+void rec_prompt_hold() {
+    if (!g_rec_prompt) return;
+    if (g_note_text != rec_prompt_line() || g_toast) rec_prompt_paint();
+    if (!SDL_IsTextInputActive()) SDL_StartTextInput();
 }
 void rec_prompt_close(bool with_note) {
     g_rec_prompt = false;
@@ -6551,7 +6710,7 @@ bool rec_prompt_event(const SDL_Event &e) {
     case SDL_KEYDOWN:
         switch (e.key.keysym.scancode) {
         case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: rec_prompt_close(true); break;
-        case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_F9: rec_prompt_close(false); break;
+        case SDL_SCANCODE_ESCAPE: rec_prompt_close(false); break;
         case SDL_SCANCODE_BACKSPACE:
             if (!g_rec_text.empty()) g_rec_text.pop_back();
             rec_prompt_paint();
@@ -6560,8 +6719,6 @@ bool rec_prompt_event(const SDL_Event &e) {
         }
         return true;
     case SDL_CONTROLLERBUTTONDOWN:
-        if (e.cbutton.button == SDL_CONTROLLER_BUTTON_A || e.cbutton.button == SDL_CONTROLLER_BUTTON_START) rec_prompt_close(false);
-        return true;
     case SDL_KEYUP: case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEWHEEL: case SDL_CONTROLLERBUTTONUP: return true;
     default: return false;
     }
@@ -6584,6 +6741,7 @@ void poll() {
     take_key_card_answer();
     keep_scene_request();
     pc_save_texts();   // v0.10.60
+    rec_prompt_hold();   // v0.10.65
     if (debug_scenes().set) {   // rawdanger-recomp: the developers' scenes' text at its own size (gs.cpp, sjis)
         const DebugScenes &d = debug_scenes();
         const std::uint32_t scene = ps2::ld32(d.address - 4);
@@ -7068,6 +7226,18 @@ void post_motion_frame(float seconds) {
 void pace() {
     achievements::frame();
     post_motion_frame(ps2::g_options.pal ? 1.0f / 50.0f : 1.0f / 60.0f);  // rawdanger-recomp: once per video frame, with or without a sound device
+    {   // v0.10.65: the rain in the air needs the picture's focal lengths (game pixels a unit of slope)
+        const int fov = g_keys.field_of_view > 0 ? g_keys.field_of_view : keymap::game_field_of_view(ps2::g_options.widescreen);
+        const float across = 320.0f / std::tan(static_cast<float>(fov) * 0.5f * 0.01745329f);
+        lens_rain::set_air(g_keys.rain_look != 0 && !g_keys.low_res, across, across * (ps2::g_options.widescreen ? 448.0f / 360.0f : 448.0f / 480.0f));
+    }
+    {   // v0.10.65: the place's echo
+        static std::string floor;
+        static std::uint32_t entry_was = 0;
+        const bool playing = ps2::ld32(0x48F488u) == 21u;
+        if (const std::uint32_t entry = ps2::ld32(0x67C294u); entry != entry_was) entry_was = entry, floor = livemap::page_title(entry);
+        surroundings::frame(ps2::g_options.pal ? 1.0f / 50.0f : 1.0f / 60.0f, g_keys.reverb == 2 && playing, floor, dynhud::driving());
+    }
     lens_rain::frame(ps2::g_options.pal ? 1.0f / 50.0f : 1.0f / 60.0f);
     perf::frame();
     if (no_limit()) return;
@@ -7361,6 +7531,7 @@ void show_speed() {
                   (cpu - cpu_start) / seconds * 100.0, (gpu - gpu_start) / (seconds * 10.0), resident_mb(), queued, stretched);
     g_speed_title = title;
     refresh_title();
+    steady_speed_step(static_cast<double>(frames) / seconds, (gpu - gpu_start) / (seconds * 10.0));   // v0.10.65
     {   // v0.10.43: the slow watchdog
         char cg[48];
         std::snprintf(cg, sizeof cg, "%.0f %% / %.0f %%", (cpu - cpu_start) / seconds * 100.0, (gpu - gpu_start) / (seconds * 10.0));

@@ -121,11 +121,11 @@ constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F3", "F4", "", ""};
 // Settings: one page, six tabs (the Game and Debug tabs list rows the window fills: the game's own options, the test switches)
 constexpr const char *kTabNames[Menu::kTabs] = {"DISPLAY", "PICTURE", "SOUND", "CAMERA", "CONTROLS", "GAME", "DEBUG"};
 constexpr int kAchievementRows = 7;   // rawdanger-recomp: achievements lines shown at a time (bigger panel)
-constexpr Command kDisplay[] = {Command::scale, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::popup_size, Command::back};
-constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "F11", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
+constexpr Command kDisplay[] = {Command::scale, Command::steady_speed, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::popup_size, Command::back};
+constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "", "F11", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
 // v0.10.33: grouped by use: the picture's look, the sound, the camera (both views and the mouse), then the controls (keys, driving)
-constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::hand_light, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::lens_rain, Command::back};
-constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::hand_light, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::back};
+constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::sound_space, Command::subtitles, Command::ai_voices, Command::back};
 constexpr const char *kSoundKeys[] = {"", "", "", "", "", "", "Esc"};
 constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::mouse_wheel, Command::back};
@@ -438,12 +438,14 @@ const char *entry_hint(Command c) {
     case Command::fog: return "The game's haze far away: as made, half, or none";
     case Command::wet_look: return "The hero darkens when his clothes are soaked";
     case Command::wet_sheen: return "Soaked clothes glisten in the light";
+    case Command::steady_speed: return "While the graphics card cannot hold full speed at the resolution chosen, one step lower (never higher than chosen); back up when there is room";
+    case Command::rain_look: return "The rain: improved (finer, denser streaks near and far, behind what stands before them, and rings where the drops meet the ground) or the game's own streaks alone";
     case Command::hand_light: return "The flashlight's and the lanterns' light: soft (it fades with distance and angle and lights each surface as it is turned) or the game's (one flat patch with a hard edge)";
     case Command::crowd_cards: return "The far crowd's flat cut-out people: standing upright (they turn only round themselves) or facing the camera as the game draws them (from above they lie on the floor)";
     case Command::anim_layers: return "Breath, shivers, leans, glances and a softer swing on the hero";
     case Command::black_bars: return "The cutscenes' black bars: how opaque";
     case Command::lens_rain: return "Rain drops on the camera when it rains";
-    case Command::reverb: return "The echo of rooms and tunnels";
+    case Command::reverb: return "The echo of the place he is in, measured round him (rooms, streets, tunnels), the game's own, or none";
     case Command::sound_quality: return "High: voices read on a curve (clearer); original: the PS2's straight line";
     case Command::sound_space: return "Wide: wider for speakers; headphones: out of the head, with the room's echoes";
     case Command::subtitles: return "The voiced lines' text (the Japanese ones come with the Enhanced Edition)";
@@ -507,7 +509,7 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
         return std::string("Sharpen the picture:  < ") + kLevels[std::clamp(v.sharpen, 0, 3)] + " >";
     }
     case Command::black_bars: return "Cutscene black bars:  < " + (v.black_bars <= 0 ? std::string("removed") : std::to_string(v.black_bars) + " % opaque") + " >";
-    case Command::reverb: return std::string("Reverb:  < ") + (v.reverb ? "on" : "off") + " >";
+    case Command::reverb: return std::string("Reverb:  < ") + (v.reverb == 2 ? "the place's" : v.reverb ? "the game's" : "off") + " >";
     case Command::ai_voices:
         if (v.ai_voices < 0) return "Extra voices: not installed";
         return std::string("Extra voices:  < ") + (v.ai_voices ? "on" : "off") + " >";
@@ -555,6 +557,11 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::fog:
         if (v.fog < 0) return "Distance fog: not in this game";
         return std::string("Distance fog:  < ") + (v.fog == 2 ? "off" : v.fog == 1 ? "light" : "as made") + " >";
+    case Command::steady_speed:
+        return std::string("Hold full speed:  < ") + (v.steady_speed ? "on" : "off") + " >" + (v.steady_speed && v.steady_scale ? "  (" + std::to_string(v.steady_scale) + "x now)" : "");
+    case Command::rain_look:
+        if (v.rain_look < 0) return "Rain: not in this game";
+        return std::string("Rain:  < ") + (v.rain_look ? "improved" : "the game's") + " >";
     case Command::hand_light:
         if (v.hand_light < 0) return "Hand light: not in this game";
         return std::string("Hand light:  < ") + (v.hand_light ? "soft" : "the game's") + " >";
@@ -888,7 +895,7 @@ Command Menu::side() const {
                    c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::antialias || c == Command::menu_skin ||
                    c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
                    c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::mouse_wheel || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
-                   c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::crowd_cards || c == Command::hand_light || c == Command::sound_quality || c == Command::sound_space ||
+                   c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::rain_look || c == Command::steady_speed || c == Command::crowd_cards || c == Command::hand_light || c == Command::sound_quality || c == Command::sound_space ||
                    c == Command::bloom || c == Command::depth_of_field || c == Command::motion_blur || c == Command::colour_grade || c == Command::contact_shadows ||
                    c == Command::hero_shadow
                ? c : Command::none;
@@ -1260,7 +1267,7 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
                               (commands[i] == Command::free_camera && values.free_camera < 0) || (commands[i] == Command::subtitles && values.subtitles < 0) || (commands[i] == Command::ai_voices && values.ai_voices < 0) || (commands[i] == Command::head_follow && values.head_follow < 0) || (commands[i] == Command::anim_layers && values.anim_layers < 0) ||
                               (commands[i] == Command::first_person_fov && values.first_person_fov < 0) || (commands[i] == Command::first_person_body && values.first_person_body < 0) ||
                               (commands[i] == Command::drive_steer && values.drive_steer < 0) || (commands[i] == Command::drive_back && values.drive_back < 0) ||
-                              (commands[i] == Command::fog && values.fog < 0) || (commands[i] == Command::wet_sheen && values.wet_sheen < 0) || (commands[i] == Command::crowd_cards && values.crowd_cards < 0) || (commands[i] == Command::hand_light && values.hand_light < 0);
+                              (commands[i] == Command::fog && values.fog < 0) || (commands[i] == Command::rain_look && values.rain_look < 0) || (commands[i] == Command::wet_sheen && values.wet_sheen < 0) || (commands[i] == Command::crowd_cards && values.crowd_cards < 0) || (commands[i] == Command::hand_light && values.hand_light < 0);
         c.text((pad + bar_pad) * s, y + 3 * s, s, lines[i], lit ? (quit ? kText : kBarText) : unusable ? kDim : kText);
         const std::string key = keys[i];
         c.text(out.width - (pad + bar_pad) * s - static_cast<int>(key.size()) * 6 * s + s, y + 3 * s, s, key, lit ? (quit ? kText : kBarDim) : kDim);
@@ -1348,7 +1355,7 @@ void Menu::draw_keys_on_screen(int window_width, int window_height, const std::v
 }
 
 namespace {
-struct NameState { float alpha = 0; int side = 0; bool on = false; std::uint32_t seen = 0; };
+struct NameState { float shift = 0; bool placed = false; std::uint32_t seen = 0; };
 std::map<std::string, NameState> g_names;   // the live map's names by their words and place (the window's thread only)
 std::uint32_t g_names_round = 0;
 std::chrono::steady_clock::time_point g_names_at;
@@ -1391,6 +1398,14 @@ Picture name_picture(const std::string &text, float height, int colour, int styl
     return p;
 }
 
+// v0.10.65 (a recording: "map names still with issue, still flashing"): v0.10.64 let only the nearer of two overlapping names show, and
+// while the drawing turns with the hero the names pass over each other all the time: they took turns. No name is hidden for another
+// now, and nothing about one is a yes or no that a small turn could flip:
+//   - how much it shows is a smooth function of its place alone: whole on the sheet's flat part, less and less over the last pixels
+//     before the edge, and (keys.ini live_map_label_range) over the last metres of its distance
+//   - it is always at the right of its note, held inside the sheet
+//   - names that would lie over each other are moved apart, up and down, and slide there (a fifth of a second)
+//   - of points crowded on the page itself (closer than a letter's height, whichever way it is turned) one name stands for all
 void place_live_map_names(const Menu::LiveMap &m, Picture &out, int pw, int ph, int bar_h, float ax, float ay, float cs, float sn, float k, int s) {
     const auto now = std::chrono::steady_clock::now();
     const float dt = std::clamp(std::chrono::duration<float>(now - g_names_at).count(), 0.0f, 0.1f);
@@ -1398,61 +1413,78 @@ void place_live_map_names(const Menu::LiveMap &m, Picture &out, int pw, int ph, 
     if (!m.labels) { g_names.clear(); return; }
     static const float kSize[4] = {0.8f, 1.0f, 1.35f, 1.75f};
     const float height = 9.0f * s * kSize[std::clamp(m.label_size, 0, 3)];
-    struct Item { const Menu::LiveMap::Label *l; NameState *st; float i, j, far_; };
+    struct Item { const Menu::LiveMap::Label *l; NameState *st; float i, j, alpha; Picture p; float x, y, want; };
     std::vector<Item> items;
+    const float left = 3.0f, right = pw * 0.94f, top = bar_h + 2.0f, bottom = ph * 0.93f;
+    const auto smooth = [](float v) { v = std::clamp(v, 0.0f, 1.0f); return v * v * (3.0f - 2.0f * v); };
+    std::vector<const Menu::LiveMap::Label *> kept;
     for (const Menu::LiveMap::Label &l : *m.labels) {
-        const float du = l.x - m.hero_x, dv = l.y - m.hero_y;
+        bool crowded = false;   // (on the page, in the list's order: the same answer wherever he stands and looks)
+        for (const Menu::LiveMap::Label *o : kept) crowded = crowded || std::hypot(l.x - o->x, l.y - o->y) * k < height;
+        if (crowded) continue;
+        kept.push_back(&l);
+        const float du = l.x - m.hero_x, dv = l.y - m.hero_y, far_ = std::hypot(du, dv);
+        const float i = ax + (du * cs + dv * sn) * k, j = ay + (-du * sn + dv * cs) * k;
+        const float edge = std::min({i - left, right - i, j - top, bottom - j});
+        float alpha = smooth(edge / std::max(10.0f, ph * 0.06f));
+        if (m.label_range > 0) alpha *= smooth((m.label_range * 1.15f - far_) / (m.label_range * 0.3f));
+        if (alpha <= 0.004f) continue;
         char key[32];
         std::snprintf(key, sizeof key, "|%d,%d", static_cast<int>(l.x), static_cast<int>(l.y));
         NameState &st = g_names[l.text + key];
-        if (st.seen == g_names_round) continue;
         st.seen = g_names_round;
-        items.push_back({&l, &st, ax + (du * cs + dv * sn) * k, ay + (-du * sn + dv * cs) * k, std::hypot(du, dv)});
+        items.push_back({&l, &st, i, j, alpha, name_picture(l.text, height, m.label_colour, m.label_style), 0, 0, 0});
     }
     for (auto it = g_names.begin(); it != g_names.end();) it = it->second.seen == g_names_round ? std::next(it) : g_names.erase(it);
-    // the nearest first; one that shows counts as a third nearer, so that two at the same distance do not take turns
-    std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.far_ * (a.st->on ? 0.67f : 1.0f) < b.far_ * (b.st->on ? 0.67f : 1.0f); });
-    struct Box { int x, y, w, h; };
-    std::vector<Box> taken;
-    const int left = 3, right = static_cast<int>(pw * 0.94f), top = bar_h + 2, bottom = static_cast<int>(ph * 0.93f);
-    for (const Item &it : items) {
-        NameState &st = *it.st;
-        const float slack = st.on ? -3.0f : 5.0f;   // (in from the edge to come, out past it to go)
-        bool want = it.i >= left + slack && it.i <= right - slack && it.j >= top + slack && it.j <= bottom - slack;
-        if (m.label_range > 0 && it.far_ > m.label_range * (st.on ? 1.12f : 1.0f)) want = false;
-        if (!want && st.alpha <= 0.0f) { st.on = false; continue; }
-        const Picture p = name_picture(it.l->text, height, m.label_colour, m.label_style);
-        const int gap = std::max(3, static_cast<int>(height * 0.45f));
-        const auto at = [&](int side) {
-            Box b{0, 0, p.width, p.height};
-            b.x = side == 0 ? static_cast<int>(it.i) + gap : side == 1 ? static_cast<int>(it.i) - gap - p.width : static_cast<int>(it.i) - p.width / 2;
-            b.y = side < 2 ? static_cast<int>(it.j) - p.height / 2 : side == 2 ? static_cast<int>(it.j) - gap - p.height : static_cast<int>(it.j) + gap;
-            b.x = std::clamp(b.x, left, std::max(left, right - b.w)), b.y = std::clamp(b.y, top, std::max(top, bottom - b.h));
-            return b;
-        };
-        const auto free_at = [&](const Box &b) {
-            for (const Box &o : taken)
-                if (b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h) return false;
-            return true;
-        };
-        Box box = at(st.side);
-        if (want && !free_at(box)) {
-            want = false;
-            if (st.alpha <= 0.02f)   // (another side only while it does not show: a shown one goes, then comes back there)
-                for (int side = 0; side < 4 && !want; ++side)
-                    if (const Box b = at(side); free_at(b)) st.side = side, box = b, want = true;
+    const float gap = std::max(3.0f, height * 0.45f);
+    for (Item &it : items) {
+        it.x = std::clamp(it.i + gap, left, std::max(left, right - it.p.width));
+        const float held = smooth((it.i + gap - it.x) / height) * height * 0.95f;   // (held back by the sheet's edge: up, off its own dot)
+        it.y = it.want = std::clamp(it.j - it.p.height * 0.5f - held, top, std::max(top, bottom - it.p.height));
+    }
+    // apart: each pair that overlaps gives way by half, a few rounds; one that hardly shows yet pushes as little
+    for (int round = 0; round < 12; ++round)
+        for (std::size_t a = 0; a < items.size(); ++a)
+            for (std::size_t b = a + 1; b < items.size(); ++b) {
+                Item &p = items[a], &q = items[b];
+                if (p.x >= q.x + q.p.width || q.x >= p.x + p.p.width) continue;
+                const float over_x = std::min(p.x + p.p.width - q.x, q.x + q.p.width - p.x);
+                const float d = (q.want + q.p.height * 0.5f) - (p.want + p.p.height * 0.5f), need = (p.p.height + q.p.height) * 0.5f;
+                const float push = (need - std::fabs(d)) * 0.5f * smooth(over_x / height) * std::min(p.alpha, q.alpha);
+                if (push <= 0.0f) continue;
+                const float way = d > 0.0f || (d == 0.0f && p.l->text < q.l->text) ? 1.0f : -1.0f;
+                p.want = std::clamp(p.want - way * push, top, std::max(top, bottom - p.p.height));
+                q.want = std::clamp(q.want + way * push, top, std::max(top, bottom - q.p.height));
+            }
+    const float ease = 1.0f - std::exp(-dt * 12.0f);
+    for (Item &it : items) {
+        const float target = it.want - it.y;
+        if (!it.st->placed) it.st->placed = true, it.st->shift = target;
+        else it.st->shift += (target - it.st->shift) * ease;
+        if (std::fabs(target - it.st->shift) > 0.5f) g_names_moving = true;
+        if (m.dots) {   // v0.10.65: its place, where the note's strip would lie
+            static const std::uint32_t kInk[6] = {rgba(235, 228, 196, 255), rgba(255, 255, 255, 255), rgba(255, 221, 84, 255), rgba(255, 158, 66, 255), rgba(140, 232, 130, 255), rgba(120, 214, 255, 255)};
+            const float r = std::max(2.0f, height * 0.24f);
+            for (int y = static_cast<int>(it.j - r - 2); y <= static_cast<int>(it.j + r + 2); ++y)
+                for (int x = static_cast<int>(it.i - r - 2); x <= static_cast<int>(it.i + r + 2); ++x) {
+                    if (x < 0 || y < 0 || x >= pw || y >= ph) continue;
+                    const float d = std::hypot(x + 0.5f - it.i, y + 0.5f - it.j), a = std::clamp(r + 1.5f - d, 0.0f, 1.0f) * it.alpha;
+                    if (a <= 0.0f) continue;
+                    const std::uint32_t q = d < r ? kInk[std::clamp(m.label_colour, 0, 5)] : rgba(18, 22, 30, 255);
+                    std::uint32_t &o = out.rgba[static_cast<std::size_t>(y) * pw + x];
+                    const float da = (o >> 24) / 255.0f, oa = a + da * (1 - a);
+                    int c[3];
+                    for (int ch = 0; ch < 3; ++ch) c[ch] = static_cast<int>((((q >> (8 * ch)) & 0xFF) * a + ((o >> (8 * ch)) & 0xFF) * da * (1 - a)) / std::max(oa, 1e-4f));
+                    o = rgba(c[0], c[1], c[2], static_cast<int>(oa * 255));
+                }
         }
-        st.on = want;
-        const float step = dt * 4.0f;
-        st.alpha = want ? std::min(1.0f, st.alpha + step) : std::max(0.0f, st.alpha - step);
-        if (st.alpha != (want ? 1.0f : 0.0f)) g_names_moving = true;
-        if (want) taken.push_back(box);
-        for (int y = 0; y < p.height; ++y)
-            for (int x = 0; x < p.width; ++x) {
-                const int dx = box.x + x, dy = box.y + y;
+        const int bx = static_cast<int>(std::lround(it.x)), by = static_cast<int>(std::lround(it.y + it.st->shift));
+        for (int y = 0; y < it.p.height; ++y)
+            for (int x = 0; x < it.p.width; ++x) {
+                const int dx = bx + x, dy = by + y;
                 if (dx < 0 || dy < 0 || dx >= pw || dy >= ph) continue;
-                const std::uint32_t q = p.rgba[static_cast<std::size_t>(y) * p.width + x];
-                const float a = (q >> 24) / 255.0f * st.alpha;
+                const std::uint32_t q = it.p.rgba[static_cast<std::size_t>(y) * it.p.width + x];
+                const float a = (q >> 24) / 255.0f * it.alpha;
                 if (a <= 0.0f) continue;
                 std::uint32_t &d = out.rgba[static_cast<std::size_t>(dy) * pw + dx];
                 const float da = (d >> 24) / 255.0f, oa = a + da * (1 - a);
@@ -1510,6 +1542,24 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
                 const float r = line ? 93.f : 103.f, g = line ? 95.f : 105.f, b = line ? 109.f : 122.f;
                 base[0] = r, base[1] = g, base[2] = b, base[3] = 255.0f;
             }
+            if (m.hide_paper) {
+                // v0.10.65 (asked: "hide the note texture on the minimap"): the drawing alone, fading out towards the area's edge, on a
+                // shade so that its lines read on bright ground
+                const float ex = std::min(i + 0.5f, pw - i - 0.5f) / (ph * 0.10f), ey = std::min(j + 0.5f, ph - j - 0.5f) / (ph * 0.10f);
+                const float in = std::clamp(ex, 0.0f, 1.0f) * std::clamp(ey, 0.0f, 1.0f), show = in * in * (3.0f - 2.0f * in);
+                const float dx = (i + 0.5f - ax) / k, dy = (j + 0.5f - ay) / k;
+                float ink[4];
+                sample(art, 640, 448, m.hero_x + dx * cs - dy * sn, m.hero_y + dx * sn + dy * cs, ink);
+                const float ia = ink[3] / 255.0f, shade = 0.46f, a = ia + shade * (1.0f - ia);
+                // the drawing is black pencil for a pale sheet: without it the pencil turns pale (the coloured marks keep their colours)
+                const float hi = std::max({ink[0], ink[1], ink[2]}), lo = std::min({ink[0], ink[1], ink[2]});
+                const float full = std::max(ink[3], 1.0f), pencil = std::clamp((0.55f - hi / full) * 6.0f, 0.0f, 1.0f) * std::clamp((0.22f - (hi - lo) / full) * 10.0f, 0.0f, 1.0f);
+                static const float kPale[3] = {232.0f, 230.0f, 214.0f};
+                for (int c = 0; c < 3; ++c) ink[c] += (kPale[c] * ia - ink[c]) * pencil;
+                if (a * show * 255.0f < 1.0f) continue;
+                out.rgba[static_cast<std::size_t>(j) * pw + i] = rgba(static_cast<int>(ink[0] / a), static_cast<int>(ink[1] / a), static_cast<int>(ink[2] / a), static_cast<int>(a * show * 255.0f));
+                continue;
+            }
             if (base[3] < 1.0f) continue;
             float col[3] = {base[0], base[1], base[2]};   // premultiplied by the sheet's alpha
             if (base[3] > 250.0f) {
@@ -1555,10 +1605,6 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
     }
     Canvas cv{out};
     // v0.10.60: the points' names beside their notes, at the screen's size (the notes' own words are a few pixels at the map's scale).
-    // v0.10.64 (recordings: "minimap flashing names", "add options to change the appearance of the text"): each name keeps its state
-    // between two paintings: it fades in and out over a quarter of a second in place of appearing at once when its point crosses the
-    // sheet's edge (turning, that was a flicker), it needs a little more to come than to stay, it keeps the side of its note it was put on
-    // while it shows, it lies wholly on the sheet's flat part (not over the torn edge), and of two that would overlap only the nearer shows.
     place_live_map_names(m, out, pw, ph, bar_h, ax, ay, cs, sn, k, s);
     // north: the map screen's compass (13306) in the sheet's top left corner, turning with the drawing
     if (m.compass && m.compass->w > 0) {

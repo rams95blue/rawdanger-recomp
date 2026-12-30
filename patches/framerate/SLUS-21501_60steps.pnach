@@ -2503,3 +2503,5 @@ patch=1,EE,003AAFF4,word,3EAAAAAB  // the wetting's factor, normal
 patch=1,EE,003AAFF8,word,3EAAAAAB  // the wetting's factor, hard
 patch=1,EE,0048C0CC,word,40900000  // the body temperature's divisor (gp-0x7DA4): 1.5 -> 4.5
 patch=1,EE,0048C0D0,word,42340000  // the body temperature's divisor (gp-0x7DA0): 15 -> 45
+patch=1,EE,0023BE08,word,0FFC00D2  // the water's surface: its step (jalr $v1) through the engine's host call 210, which takes a step as long as this rate's
+patch=1,EE,0023BD6C,word,0FFC00D3  // the drops that fall in (jal 0x23E430): host call 211, as many a second as at 20

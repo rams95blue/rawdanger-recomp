@@ -778,6 +778,9 @@ int mode() {
 bool enabled() { return mode() != 0; }
 }  // namespace post
 
+float g_far_now[2][16] = {};   // v0.10.65: see far_shares
+std::atomic<float> g_far_shares[2][16] = {};
+
 struct Batch {
     Shapes &prims = g_shapes;
     std::vector<std::uint32_t> setups;
@@ -8282,6 +8285,22 @@ void draw(const State &st, const Vertex *v, int count) {
     // three vertices so even EDGE_CLAMP extrapolation outside the triangle lands strictly on each pixel's own texel (x, y).
     // v0.10.57: the game's shadow picture (the shadow block's pictures at blocks 0x34C0 and 0x38C0, 32-bit, read bilinear by the floor
     // pieces drawn again under the characters; docs/GRAPHICS.md) read softly while Characters' shadows is "improved"
+    // v0.10.65: how far away what is on screen is, for the place's echo (host/surroundings.cpp): the area of the bigger triangles by their
+    // distance, half an octave a step from 1 metre (131072 / z), all of them and those in the picture's top third apart
+    if ((rec[1] & kKindMask) == 0 && rec[24] >= 256u && rec[24] < 0x40000u && std::fabs(u2f(rec[10])) < 0.0033f) {
+        const float z = static_cast<float>(rec[24]), area = std::min(0.5f / std::max(std::fabs(u2f(rec[10])), 1e-7f), 60000.0f);
+        const int step = std::clamp(static_cast<int>(std::log2(131072.0f / z) * 2.0f), 0, 15);
+        g_far_now[0][step] += area;
+        if (std::max({u2f(rec[5]), u2f(rec[7]), u2f(rec[9])}) < 200.0f) g_far_now[1][step] += area;
+    }
+    // v0.10.65 (a recording: "weird shadow flikering"): the shadow is laid on the floor by drawing the floor's pieces again, cut anew at
+    // the picture's edges, wherever they are not behind the depth already there. The two cuts of one floor do not come to the same
+    // depth at every pixel (up to 40 units apart, a centimetre), so part of a piece lost its shadow along a slanted line that jumped as he or the
+    // camera moved. Its pieces are lifted by a fifth of a percent of their distance now (one to three centimetres).
+    static const std::uint32_t shadow_lift = [] { const char *v = std::getenv("PS2_SHADOW_LIFT"); return v && *v ? static_cast<std::uint32_t>(std::atoi(v)) : ~0u; }();
+    if ((flags & 2u) && setup[14] == 0u && (setup[12] == 0x34C0u || setup[12] == 0x38C0u) && (rec[1] & kKindMask) == 0 &&
+        (setup[15] & 0xFFFFu) == (setup[12] == 0x34C0u ? 0x0809u : 0x0708u) && rec[24] < 0xFFFF00u) [[unlikely]]
+        rec[24] += shadow_lift != ~0u ? shadow_lift : 32u + rec[24] / 512u;
     static const std::uint32_t soft_only = [] { const char *v = std::getenv("PS2_SHADOW_SOFT_ONLY"); return v ? static_cast<std::uint32_t>(std::strtoul(v, nullptr, 16)) : 0u; }();   // (tests)
     if ((flags & 2u) && (flags & 16384u) && setup[14] == 0u && (setup[12] == 0x34C0u || setup[12] == 0x38C0u) && (!soft_only || setup[12] == soft_only) &&
         // v0.10.64 (a recording: "character shadow changing more lighting in the scene"): the game keeps its blurred copies of the picture
@@ -8700,7 +8719,7 @@ void game_post(const std::uint32_t *p) {   // (64 words)
     if (hwcache::g_on) hwcache::write_region(p[0], p[1], 0x00, 0, 0, w - 1, h - 1, hwcache::kCopy);
     mark_rendered(frame);
     if (g_dec_on) stamp_pages(frame, true);
-    const bool copy_needed = (p[7] & (7u | 18u | 32u)) != 0;   // v0.10.37: the colour grade alone reads no neighbour: one dispatch
+    const bool copy_needed = (p[7] & (7u | 18u | 32u | 64u)) != 0;   // v0.10.37: the colour grade alone reads no neighbour: one dispatch
     for (std::uint32_t phase = copy_needed ? 0u : 1u; phase < 2; ++phase) {
         std::array<std::uint32_t, kParamStride / 4> record{};
         for (std::size_t i = 0; i < record.size(); ++i) record[i] = p[i];
@@ -8982,7 +9001,15 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
 
 void texflush() { ++g_texflushes; }
 
+void far_shares(float (&all)[16], float (&top)[16]) {   // v0.10.65: the last picture's areas by distance (video.hpp)
+    for (int i = 0; i < 16; ++i) all[i] = g_far_shares[0][i].load(std::memory_order_relaxed), top[i] = g_far_shares[1][i].load(std::memory_order_relaxed);
+}
 void flush() {
+    if (static std::uint64_t last = 0; ps2::frame_count() != last) {
+        last = ps2::frame_count();
+        for (int k = 0; k < 2; ++k)
+            for (int i = 0; i < 16; ++i) g_far_shares[k][i].store(g_far_now[k][i], std::memory_order_relaxed), g_far_now[k][i] = 0.0f;
+    }
     if (g_mode == Mode::off) return;
     flush_all();
     submit();
@@ -9026,8 +9053,13 @@ void flush() {
     }
     if (!g_bench.configured || g_bench.done) return;
     ++g_vblanks;
-    if (g_bench.capturing) bench_run();
-    else if (g_vblanks + 1 == g_bench.vblank) bench_start();
+    static const bool from_env = !os::env("PS2_GPU_BENCH").empty();
+    if (g_bench.capturing) {
+        bench_run();
+        // v0.10.65: a measurement asked for in the menu left "configured" set: the submit thread (and the backend's release while the
+        // window is hidden) stayed off for the rest of the session, which cost the drawing thread 1 to 2 ms a picture
+        if (!from_env) g_bench.configured = false, g_vblanks = 0;
+    } else if (g_vblanks + 1 == g_bench.vblank) bench_start();
 }
 
 void wait_idle(bool submit_pending) {

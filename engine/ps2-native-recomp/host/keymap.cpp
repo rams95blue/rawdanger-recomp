@@ -234,7 +234,7 @@ std::string short_input_name(int input) {
 }
 std::string with_sound_space(const std::string &file_text, int mode) { return with_line(file_text, "soundspace", std::string("sound_space = ") + (mode == 2 ? "headphones" : mode == 1 ? "wide" : "off")); }
 std::string with_sound_quality(const std::string &file_text, int high) { return with_line(file_text, "soundquality", std::string("sound_quality = ") + (high ? "high" : "original")); }
-std::string with_reverb(const std::string &file_text, int on) { return with_line(file_text, "reverb", std::string("reverb = ") + (on ? "on" : "off")); }
+std::string with_reverb(const std::string &file_text, int on) { return with_line(file_text, "reverb", std::string("reverb = ") + (on == 2 ? "place" : on ? "game" : "off")); }
 // rawdanger-recomp v0.10.28: a keys.ini written before Roll lost its keys still says "roll = Left Ctrl, Mouse X1": that exact line
 // (either order) becomes "roll = none" once, so Left Ctrl stops tipping the camera; a roll line the player changed is kept
 std::string without_old_roll(const std::string &file_text) {
@@ -256,6 +256,29 @@ std::string without_old_roll(const std::string &file_text) {
 }
 // rawdanger-recomp v0.10.28: keys.ini lines still at the old defaults take the new ones, once (keys_version = 2 marks it done);
 // a line the player changed stays
+// v0.10.65: contact shadows (light) and Extra voices are on by default: a file from before takes both once (its lines said off because
+// that was the default, or, in v0.10.64, because the game's Options list switched its last rows by itself), keys_version = 3 marks it
+std::string with_v3_defaults(const std::string &file_text) {
+    std::string out;
+    std::size_t at = 0;
+    while (at < file_text.size()) {
+        const std::size_t end = file_text.find('\n', at);
+        std::string line = file_text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        const std::string cr = !line.empty() && line.back() == '\r' ? "\r" : "";
+        if (const std::size_t eq = line.find('='); eq != std::string::npos && line.find('#') != 0) {
+            const std::string name = squash(line.substr(0, eq)), value = squash(line.substr(eq + 1));
+            if (name == "keysversion") {
+                if (std::atoi(value.c_str()) >= 3) return file_text;
+                line = "keys_version = 3" + cr;
+            } else if (name == "contactshadows" && value == "off") line = "contact_shadows = light" + cr;
+            else if ((name == "extravoices" || name == "aivoices") && value == "off") line = "extra_voices = on" + cr;
+        }
+        out += line;
+        if (end == std::string::npos) break;
+        out += '\n', at = end + 1;
+    }
+    return out;
+}
 std::string with_new_defaults(const std::string &file_text) {
     std::string t = file_text;
     {
@@ -265,7 +288,7 @@ std::string with_new_defaults(const std::string &file_text) {
             if (end == std::string::npos) end = t.size();
             const std::string line = t.substr(at, end - at);
             const std::size_t eq = line.find('=');
-            if (eq != std::string::npos && squash(line.substr(0, eq)) == "keysversion") return file_text;
+            if (eq != std::string::npos && squash(line.substr(0, eq)) == "keysversion") return with_v3_defaults(file_text);
             at = end + 1;
         }
     }
@@ -307,7 +330,7 @@ std::string with_new_defaults(const std::string &file_text) {
     if (!out.empty() && out.back() != '\n') out += '\n';
     out += "keys_version = 2\n";
     (void)changed;
-    return out;
+    return with_v3_defaults(out);
 }
 std::string with_slow_watch(const std::string &file_text, int on) { return with_line(file_text, "slowwatch", std::string("slow_watch = ") + (on ? "on" : "off")); }
 std::string with_debug_env(const std::string &file_text, const std::string &names) { return with_line(file_text, "debugenv", "debug_env = " + names); }
@@ -339,6 +362,9 @@ std::string with_live_map(const std::string &file_text, const Config &c) {
     t = with_line(t, "livemapcar", std::string("live_map_car = ") + (c.live_map_car ? "on" : "off"));
     t = with_line(t, "livemapname", std::string("live_map_name = ") + (c.live_map_name ? "on" : "off"));
     t = with_line(t, "livemaplabels", std::string("live_map_labels = ") + (c.live_map_labels ? "on" : "off"));
+    t = with_line(t, "livemappaper", std::string("live_map_paper = ") + (c.live_map_paper ? "on" : "off"));
+    t = with_line(t, "livemapnotes", std::string("live_map_notes = ") + (c.live_map_notes ? "shown" : "hidden"));
+    t = with_line(t, "livemapsaves", std::string("live_map_saves = ") + (c.live_map_saves ? "all" : "found"));
     t = with_line(t, "livemaplabelsize", std::string("live_map_label_size = ") + live_map_label_word(0, c.live_map_label_size));
     t = with_line(t, "livemaplabelcolour", std::string("live_map_label_colour = ") + live_map_label_word(1, c.live_map_label_colour));
     t = with_line(t, "livemaplabelstyle", std::string("live_map_label_style = ") + live_map_label_word(2, c.live_map_label_style));
@@ -355,6 +381,8 @@ std::string with_tile_thread(const std::string &file_text, int mode) {
 std::string with_fog(const std::string &file_text, int mode) {
     return with_line(file_text, "fog", std::string("fog = ") + (mode == 2 ? "off" : mode == 1 ? "light" : "game"));
 }
+std::string with_steady_speed(const std::string &file_text, int on) { return with_line(file_text, "steadyspeed", std::string("steady_speed = ") + (on ? "on" : "off")); }
+std::string with_rain_look(const std::string &file_text, int improved) { return with_line(file_text, "rainlook", std::string("rain_look = ") + (improved ? "improved" : "game")); }
 std::string with_hand_light(const std::string &file_text, int soft) { return with_line(file_text, "handlight", std::string("hand_light = ") + (soft ? "soft" : "game")); }
 std::string with_crowd_cards(const std::string &file_text, int upright) { return with_line(file_text, "crowdcards", std::string("crowd_cards = ") + (upright ? "upright" : "game")); }
 std::string with_wet_sheen(const std::string &file_text, int on) { return with_line(file_text, "wetsheen", std::string("wet_sheen = ") + (on ? "on" : "off")); }
@@ -1145,9 +1173,10 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         }
         if (name == "reverb") {
             const std::string v = squash(value);
-            if (v == "on" || v == "1") config.reverb = 1;
+            if (v == "place" || v == "on" || v == "1") config.reverb = 2;   // (v0.10.65: "on" before)
+            else if (v == "game") config.reverb = 1;
             else if (v == "off" || v == "0") config.reverb = 0;
-            else bad("reverb is on or off, ignored");
+            else bad("reverb is place, game or off, ignored");
             continue;
         }
         if (name == "windowsize") {
@@ -1312,6 +1341,20 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("fog is game, light or off, ignored");
             continue;
         }
+        if (name == "steadyspeed") {   // v0.10.65
+            const std::string v = squash(value);
+            if (v == "on" || v == "1") config.steady_speed = 1;
+            else if (v == "off" || v == "0") config.steady_speed = 0;
+            else bad("steady_speed is on or off, ignored");
+            continue;
+        }
+        if (name == "rainlook") {   // v0.10.65
+            const std::string v = squash(value);
+            if (v == "improved" || v == "on" || v == "1") config.rain_look = 1;
+            else if (v == "game" || v == "off" || v == "0") config.rain_look = 0;
+            else bad("rain_look is improved or game, ignored");
+            continue;
+        }
         if (name == "handlight") {   // v0.10.63: the hand lamps' light
             const std::string v = squash(value);
             if (v == "soft" || v == "on" || v == "1") config.hand_light = 1;
@@ -1368,6 +1411,14 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             const int n = std::atoi(squash(value).c_str());
             if (n < 1 || n > 60) { bad(std::string(name == "hudafter" ? "hud_after" : "live_map_after") + " is 1 to 60 seconds, ignored"); continue; }
             (name == "hudafter" ? config.hud_after : config.live_map_after) = n;
+            continue;
+        }
+        if (name == "livemappaper" || name == "livemapsaves" || name == "livemapnotes") {   // v0.10.65
+            const std::string v = squash(value);
+            const bool paper = name == "livemappaper";
+            const int n = (v == "on" || v == "all" || v == "shown" || v == "1" || v == "yes") ? 1 : (v == "off" || v == "found" || v == "hidden" || v == "0" || v == "no") ? 0 : -1;
+            if (n < 0) { bad(paper ? "live_map_paper is on or off, ignored" : name == "livemapnotes" ? "live_map_notes is hidden or shown, ignored" : "live_map_saves is found or all, ignored"); continue; }
+            (paper ? config.live_map_paper : name == "livemapnotes" ? config.live_map_notes : config.live_map_saves) = n;
             continue;
         }
         if (name == "livemapcutscenes" || name == "livemapcar" || name == "livemapname" || name == "livemaplabels") {   // v0.10.29 (name v0.10.57, labels v0.10.60)
@@ -1573,7 +1624,7 @@ std::string default_file_text() {
         "# input_mode = keyboard_mouse\n"
         "# pad_cross = a\n"
         "\n# (which set of default keys this file was written with: the program updates the lines still at older defaults once)\n"
-        "keys_version = 2\n";
+        "keys_version = 3\n";
     return t;
 }
 

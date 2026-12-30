@@ -351,3 +351,8 @@ Reported: at 60 the hero got wet and cold three times as fast. The clothes' wetn
 map's data x the difficulty factor at 0x3AAFF0) and the body temperature (lowered at 0x14A924: a rate made over 15.0 and 1.5 at
 gp-0x7DA0 / gp-0x7DA4) are per step and outside the European table. The 30 and 60 patches scale them (x2/3 and x1/3); docs/DEBUG.md
 v0.10.59 has the measurements.
+
+## v0.10.65: the water's surface
+
+The waves were three times as fast at 60: the stepper (0x23BDB0) takes its speed and what is left of a wave per step from the maps'
+data, which no table reaches. Host calls 210 (the step) and 211 (the drops) scale them by the step rate; docs/DEBUG.md v0.10.65.

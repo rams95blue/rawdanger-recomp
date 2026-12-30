@@ -168,6 +168,10 @@ void spawn(float strength) {
 
 }  // namespace
 
+// v0.10.65: the rain in the air and on the ground (gs.wgsl rain_air, rain_ring), as hard as the map's rain where the hero is in it
+bool g_air = true;
+float g_air_fx = 320.0f, g_air_fy = 398.0f, g_air_strength = 0.0f, g_air_time = 0.0f, g_air_wind = 0.08f;
+void set_air(bool on, float focal_x, float focal_y) { g_air = on, g_air_fx = focal_x, g_air_fy = focal_y; }
 void set_level(int level) {
     g_level = level ? 1 : 0;
     ps2::set_ui_boxes(g_level > 0);   // the drops stay under the game's HUD and texts
@@ -291,6 +295,7 @@ void read_drift(float seconds) {
 float g_gust = 1.0f, g_gust_goal = 1.0f, g_gust_next = 0.0f;
 float g_strength = 0.0f;   // the map's rain, eased (0 ... 1)
 
+void air(float seconds);
 void frame(float seconds) {
     g_clock += seconds;
     read_drift(seconds);
@@ -371,6 +376,38 @@ void frame(float seconds) {
         ++n;
     }
     ps2::set_lens_drops(data, n, g_mist, g_clock);
+    air(seconds);
+}
+
+void air(float seconds) {
+    static const char *forced = std::getenv("PS2_RAIN_TEST");   // 0 ... 1: that hard whatever the map says
+    static std::uint32_t camera = 0, place = 0;
+    static bool parsed = false;
+    if (!parsed) {
+        parsed = true;
+        if (const char *v = std::getenv("PS2_NOCLIP")) {   // "PLACE,CAMERA+OFFSET,MATRIX": where the camera stands
+            unsigned long p = 0, c = 0, o = 0;
+            if (std::sscanf(v, "%lx,%lx+%lx", &p, &c, &o) == 3) camera = static_cast<std::uint32_t>(c), place = static_cast<std::uint32_t>(o);
+        }
+    }
+    const std::uint32_t block = g_motion_set && playing() ? (g_motion_absolute ? g_motion_pointer : ps2::ld32(g_motion_pointer)) : 0u;
+    float v[3] = {}, at[3] = {};
+    bool fine = block >= 0x100000u && block < 0x2000000u;
+    for (int i = 0; fine && i < 3; ++i) v[i] = read_float(block + g_motion_view + 4u * i), fine = std::isfinite(v[i]);
+    const float flat = std::hypot(v[0], v[2]);
+    fine = fine && flat > 1e-3f;
+    const float target = g_air && fine ? (forced ? static_cast<float>(std::atof(forced)) : g_exposed == 1 || g_exposed == -2 ? rain() : 0.0f) : 0.0f;
+    g_air_strength += (target - g_air_strength) * std::min(1.0f, seconds * (target > g_air_strength ? 0.8f : 2.0f));
+    if (target == 0.0f && g_air_strength < 0.01f) g_air_strength = 0.0f;
+    g_air_time = std::fmod(g_air_time + seconds, 600.0f);
+    g_air_wind += ((0.03f + 0.09f * g_gust) - g_air_wind) * std::min(1.0f, seconds * 0.6f);
+    if (const std::uint32_t c = camera ? ps2::ld32(camera) : 0u; c >= 0x100000u && c < 0x2000000u)
+        for (int i = 0; i < 3; ++i) {
+            const float q = read_float(c + place + 4u * i);
+            at[i] = std::isfinite(q) ? std::remainder(q, 480.0f) : 0.0f;   // (whole cells of the rings, small enough for the shader's floats)
+        }
+    const float out[10] = {fine ? g_air_strength * std::clamp(0.75f + 0.25f * g_gust, 0.7f, 1.15f) : 0.0f, g_air_time, std::atan2(v[0], v[2]), std::atan2(v[1], flat), g_air_fx, g_air_fy, g_air_wind, at[0], at[1], at[2]};
+    ps2::set_rain(out);
 }
 
 }  // namespace lens_rain

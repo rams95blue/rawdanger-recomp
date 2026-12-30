@@ -295,6 +295,14 @@ Asked for and not done yet, roughly by size:
 22. **The wet look, finer**: the shoes and a raised hand can fall outside the capsules; a highlight that follows the light; wet
     ground and walls in the rain.
 
+23. **Faces that show something** (asked December 30). Found: the people while playing have six to eight points for a face (two on
+    the forehead, two cheeks, two to four at the chin) and the rest is painted; the close-up models of the scenes have eyeballs, teeth
+    and lashes of their own, moved by the game. To do: bend the painted face where it is drawn (brows, lids, mouth corners) from the
+    face's place in its texture, driven by the line spoken, the cold, the wounds and the run.
+24. **Experimental: the crowd's cut-out people as 3D low-poly models** (asked December 30). The far crowd is flat cards with a person's
+    picture. To do: find each card's picture and place (known: v0.10.62's upright cards), pick or build a low-poly body with the
+    same clothes and colours, draw it in the card's place with its light and fog, and fall back to the card far away. Off by default.
+
 ## Engine pipeline
 
 The game is not decompiled: its machine code is translated to C++ mechanically (eerecomp), function by function, so it runs natively but reads like the machine code it came from. What is understood is mapped by hand (docs/CAMERA.md, DEBUG.md, NATIVE_RENDERER.md) and changed in two ways: words written into the program before it is translated (the pnach sections), and since v0.9.0 calls into the engine's own C++ from the game (host calls), for logic too big for a few words.

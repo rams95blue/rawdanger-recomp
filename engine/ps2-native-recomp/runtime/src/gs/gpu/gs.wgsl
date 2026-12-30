@@ -2534,6 +2534,98 @@ fn post_z(x: i32, y: i32, w: u32, h: u32) -> f32 {
 fn post_metres(z: f32) -> f32 {
     return select(1000.0, 131072.0 / max(z, 1.0), z >= 64.0);   // the sky and the cleared: far away
 }
+// v0.10.65 (a recording: "improve rain shader"): rain in the air and on the ground, over the game's own (a few dozen long streaks at a
+// tenth's strength). Five shells round the camera, 1.6 to 26 metres away, each with its drops in columns that keep their place in the
+// world while the camera turns: a streak is as long as a drop falls in a 26th of a second, thin, behind whatever is nearer than its
+// shell. Where a drop meets ground seen within 12 metres a small ring opens for a sixth of a second.
+// prm: 20 how hard (0 ... 1), 21 time (s), 22 yaw, 23 pitch (down positive), 24 25 pixels a unit of slope across and down, 26 the wind's
+// slant, 27 28 29 the camera's place (y down); all float bits; flag 64
+fn rain_hash(a: u32, b: u32, c: u32) -> f32 {
+    var v = a * 0x9E3779B1u ^ b * 0x85EBCA77u ^ c * 0xC2B2AE3Du;
+    v = (v ^ (v >> 15u)) * 0x2C1B3C6Du;
+    v = (v ^ (v >> 12u)) * 0x297A2D39u;
+    return f32((v ^ (v >> 15u)) & 0xFFFFFFu) / 16777216.0;
+}
+fn rain_air(px: f32, py: f32, z: f32) -> f32 {
+    let hard = bitcast<f32>(prm(20u));
+    let time = bitcast<f32>(prm(21u));
+    let pitch = bitcast<f32>(prm(23u));
+    let fx = bitcast<f32>(prm(24u));
+    let a = (px - f32(prm(2u)) * 0.5) / fx;
+    let b = (py - f32(prm(3u)) * 0.5) / bitcast<f32>(prm(25u));
+    let ahead = cos(pitch) - b * sin(pitch);
+    let down = sin(pitch) + b * cos(pitch);
+    let flat_len = max(length(vec2<f32>(a, ahead)), 0.05);
+    let turn = bitcast<f32>(prm(22u)) + atan2(a, ahead);
+    var kD = array<f32, 5>(1.6, 3.4, 7.0, 14.0, 26.0);
+    var kA = array<f32, 5>(0.42, 0.55, 0.58, 0.52, 0.42);
+    var out = 0.0;
+    for (var l = 0u; l < 5u; l = l + 1u) {
+        let dist = kD[l];
+        let seen = smoothstep(dist * 0.9, dist * 1.05, z * flat_len);   // (the shell's depth there is dist / flat_len)
+        if (seen <= 0.0) {
+            continue;
+        }
+        let count = ceil(6.2831853 * dist / (0.13 + 0.012 * dist));
+        let cell_w = 6.2831853 * dist / count;
+        let y = down / flat_len * dist;
+        let u = (turn / 6.2831853 + 1.0) * count - bitcast<f32>(prm(26u)) * y / cell_w;
+        let col = u32(floor(u) + count * 4.0) % u32(count);
+        let r0 = rain_hash(col, l, 7u);
+        let speed = 7.5 + 2.0 * r0;
+        let cell_h = 1.25;
+        let v = (y - time * speed) / cell_h + r0 * 13.0;
+        let row = u32(i32(floor(v)) + 0x40000000);
+        let r1 = rain_hash(col, row, l);
+        if (r1 > 0.25 + 0.6 * hard) {
+            continue;
+        }
+        let r2 = rain_hash(row, col, l + 11u);
+        let long_ = speed / 26.0 / cell_h * (0.8 + 0.6 * r2);
+        let along = (v - floor(v)) / long_;
+        if (along >= 1.0) {
+            continue;
+        }
+        let texel = dist / flat_len / (fx * f32(SCALE));                  // metres a drawn pixel there
+        let width = max(0.0028, texel * 0.75);
+        let off = abs(u - floor(u) - (0.15 + 0.7 * r2)) * cell_w;
+        let across = 1.0 - smoothstep(width * 0.35, width, off);
+        let thin = clamp(0.0046 / width, 0.34, 1.0);                      // narrower than a pixel: fainter, not wider
+        out = out + across * smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.55, 1.0, along)) * seen * kA[l] * thin * (0.6 + 0.4 * r1 / 0.85);
+    }
+    return min(out, 0.7) * (0.45 + 0.55 * hard);
+}
+fn rain_place(x: i32, y: i32, w: u32, h: u32) -> vec3<f32> {
+    let z = post_metres(post_z(x, y, w, h));
+    let a = (f32(x) + 0.5 - f32(w) * 0.5) / bitcast<f32>(prm(24u));
+    let b = (f32(y) + 0.5 - f32(h) * 0.5) / bitcast<f32>(prm(25u));
+    let pitch = bitcast<f32>(prm(23u));
+    let yaw = bitcast<f32>(prm(22u));
+    let ahead = (cos(pitch) - b * sin(pitch)) * z;
+    let down = (sin(pitch) + b * cos(pitch)) * z;
+    let side = a * z;
+    return vec3<f32>(sin(yaw) * ahead + cos(yaw) * side, down, cos(yaw) * ahead - sin(yaw) * side)
+           + vec3<f32>(bitcast<f32>(prm(27u)), bitcast<f32>(prm(28u)), bitcast<f32>(prm(29u)));
+}
+fn rain_ring(p: vec2<f32>, texel: f32) -> f32 {
+    let time = bitcast<f32>(prm(21u));
+    let cell = 0.24;
+    let c = floor(p / cell);
+    let ix = u32(i32(c.x) + 0x100000);
+    let iy = u32(i32(c.y) + 0x100000);
+    let t = time * 5.5 + rain_hash(ix, iy, 3u) * 9.0;
+    let slot = u32(floor(t));
+    let age = t - floor(t);
+    let r1 = rain_hash(ix, iy, slot + 17u);
+    if (r1 > 0.10 + 0.32 * bitcast<f32>(prm(20u))) {
+        return 0.0;
+    }
+    let at = vec2<f32>(0.3 + 0.4 * rain_hash(iy, ix, slot + 5u), 0.3 + 0.4 * rain_hash(ix, slot, iy)) * cell;
+    let r = length(p - c * cell - at);
+    let radius = 0.008 + 0.052 * age;
+    let width = max(0.006, texel);
+    return (1.0 - smoothstep(width * 0.4, width, abs(r - radius))) * (1.0 - age) * clamp(0.012 / width, 0.15, 1.0);
+}
 fn grade(col: vec3<f32>, look: u32) -> vec3<f32> {
     let c = clamp(col / 255.0, vec3<f32>(0.0), vec3<f32>(1.0));
     let luma = dot(c, vec3<f32>(0.299, 0.587, 0.114));
@@ -2574,7 +2666,7 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
         if ((prm(7u) & 7u) != 0u) {
             scratch[prm(16u) + i] = load_at(fl, 0u);
         }
-        if ((prm(7u) & 50u) != 0u) {
+        if ((prm(7u) & 114u) != 0u) {
             scratch[prm(16u) + w * h + i] = read_sample(prm(5u), prm(4u), prm(1u), x, y, 0u);
         }
         return;
@@ -2669,6 +2761,26 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
             shade = 1.0 - hit * f32(prm(10u)) / 256.0 * 0.5 * (1.0 - smoothstep(8.0, 14.0, d0));
         }
     }
+    // the rain's ground here: its place, and how it runs across the pixel (for the samples between)
+    var wet_at = vec3<f32>(0.0);
+    var wet_dx = vec3<f32>(0.0);
+    var wet_dy = vec3<f32>(0.0);
+    var wet_level = 0.0;
+    var rain_z = 0.0;
+    if ((flags & 64u) != 0u) {
+        rain_z = post_metres(post_z(xi, yi, w, h));
+        if (rain_z < 12.0 && xi > 0 && yi > 0 && xi < i32(w) - 1 && yi < i32(h) - 1) {
+            wet_at = rain_place(xi, yi, w, h);
+            let l = wet_at - rain_place(xi - 1, yi, w, h);
+            let r = rain_place(xi + 1, yi, w, h) - wet_at;
+            let u = wet_at - rain_place(xi, yi - 1, w, h);
+            let d = rain_place(xi, yi + 1, w, h) - wet_at;
+            wet_dx = select(r, l, dot(l, l) < dot(r, r));   // (the side on the same surface)
+            wet_dy = select(d, u, dot(u, u) < dot(d, d));
+            let n = cross(wet_dx, wet_dy);
+            wet_level = smoothstep(0.86, 0.96, abs(n.y) / max(length(n), 1e-9)) * (1.0 - smoothstep(7.0, 12.0, rain_z));
+        }
+    }
     // (v0.10.38's hero shadow, flag 32, was here: v0.10.42 draws it in the game's own round shadow's place, gs.cpp heroblob)
     let n = SCALE * SCALE;
     for (var k = 0u; k < n; k = k + 1u) {
@@ -2679,6 +2791,17 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         if (mo_amount > 0.0) {
             col = mix(col, mo_col, mo_amount);
+        }
+        if ((flags & 64u) != 0u) {
+            let ox = (f32(k % SCALE) + 0.5) / f32(SCALE);
+            let oy = (f32(k / SCALE) + 0.5) / f32(SCALE);
+            var fall = rain_air(f32(x) + ox, f32(y) + oy, rain_z);
+            if (wet_level > 0.0) {
+                let p = wet_at + wet_dx * (ox - 0.5) + wet_dy * (oy - 0.5);
+                fall = fall + rain_ring(p.xz, max(length(wet_dx), length(wet_dy) * 0.5) / f32(SCALE)) * wet_level * 0.6;
+            }
+            // a drop shows what is behind it, a little of the grey sky on top
+            col = col + (col * 0.45 + vec3<f32>(62.0, 69.0, 82.0)) * fall;
         }
         col = col + bloom;
         if ((flags & 8u) != 0u) {

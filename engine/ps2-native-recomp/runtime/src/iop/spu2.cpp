@@ -1,3 +1,4 @@
+#include "ps2/env_reverb.hpp"
 #include "spu2.hpp"
 
 #include "hw.hpp"
@@ -929,6 +930,7 @@ void tick() {
     const bool output = !snapshot::speculating();
     const bool count = count_enabled && output;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
+    float place_send[2][32] = {};
     if ((g_cores[0].attr | g_cores[1].attr) & 0x40u) check_voice_blocks();
     for (int c = 0; c < 2; ++c) {
         Core &k = g_cores[c];
@@ -978,6 +980,7 @@ void tick() {
             const std::int32_t from_core0 = static_cast<std::int16_t>(k.avol[side]);
             for (unsigned n = 0; n < kBatch; ++n) {
                 const std::int32_t d = clamp16(dry[side][n]), w = clamp16(wet[side][n]), e = core0[side][n] * from_core0 >> 15;
+                if (output) place_send[side][n] += static_cast<float>(d & route.voices_dry[side]) * 0.8f;   // (v0.10.65)
                 rings[c][4 + side][n] = static_cast<std::int16_t>(d);
                 rings[c][6 + side][n] = static_cast<std::int16_t>(w);
                 mix[side][n] = (d & route.voices_dry[side]) + (in[side][n] & route.input_dry[side]) + (e & route.core0_dry[side]);
@@ -1012,6 +1015,15 @@ void tick() {
                 for (unsigned n = 0; n < kBatch; ++n) rings[1][side][n] = static_cast<std::int16_t>(core0[side][n]);
             }
         }
+    }
+    if (output) {   // rawdanger-recomp v0.10.65: the place's echo (env_reverb.hpp): on what leaves the chip only
+        static env_reverb::Engine engine;
+        static_assert(kBatch <= 32);
+        float echo[2][32] = {};
+        engine.run(place_send, echo, kBatch);
+        for (unsigned n = 0; n < kBatch; ++n)
+            for (unsigned side = 0; side < 2; ++side)
+                if (echo[side][n] != 0.0f) out[n * 2 + side] = clamp16(out[n * 2 + side] + static_cast<std::int32_t>(echo[side][n]));
     }
     if (output) note_batch(peak_pre, peak_out);
     write_rings(0, rings[0]);
