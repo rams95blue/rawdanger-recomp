@@ -88,6 +88,24 @@ All 6,000-odd files of ROOT.DAT compared, voices and textures left out (both alr
 | Overlays (`OVERLAY\DISC\*.BIN`) | 79 of 79 | Program code | No: code of each release's own program |
 | Movies | 2 | The opening film and 1-1-5 | Done: "Japanese opening film" (v0.8.1) |
 
+## Every Japanese picture (v0.10.61, `rd.py texdiff`)
+
+Every picture of both discs compared (tools/rd_tex_diff.py), and each one the Japanese disc draws otherwise sorted by what shows it
+in the Enhanced Edition's Japanese look:
+
+| What | Pictures | Shown by |
+|---|---|---|
+| TEX\\*.TM2 the US release redrew | 151 files | the disc's swap (tools/jp_textures.txt, rd_hybrid.py) and their overrides |
+| Japanese-only TEX\\ pictures the US models draw from renamed copies | 17 of 18 | the same list's third column (22001 for 10004 ...): four were missing until v0.10.61 (22013, 22025, 22035, 22123) |
+| pictures inside the maps and shared motions | 1,221 (472 different ones, with the TEX\\ ones) | texture overrides (rd_jp_overrides.py), matched by look: the same place or a few on, then anywhere in the file; another kind (4-bit for 8-bit: 174 signs) or size is drawn at the US size |
+| Japanese only, nowhere to go | 8 | the Columbia banners (5) and logo (TEX\\11717), a clock, a marble wall, a road sign on another sheet: the US maps and models have no picture there |
+| key shared on the US disc | 15 | none (an override would change the other pictures with the same key) |
+| menus and screens | 468 | none by design (v0.10.13): IMENU, CHARSEL, RELATE, TTBL, the maps' screens; a face the character select shares with a model does follow it |
+
+Two things about the Japanese release's files: 827 of its 4-bit map pictures say "32-bit layout" in their header but are stored
+in rows (only its 8-bit ones in that layout are swizzled), and its character models carry their texture numbers in material
+records (1, 0, then the number of TEX\\<number>.TM2) where the US models name their copies.
+
 ## The European release (SLES-54587, v0.10.0, corrected in v0.10.1)
 
 Compared file by file with the US disc (the European one: "Raw Danger (Europe)", SYSTEM.CNF VER 1.02, VMODE PAL):

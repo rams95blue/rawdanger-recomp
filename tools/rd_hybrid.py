@@ -284,6 +284,8 @@ def jp_pixels(usd, q, jpd, qj):
     imtype, w, h = jpd[qj + 19], struct.unpack_from("<H", jpd, qj + 20)[0], struct.unpack_from("<H", jpd, qj + 22)[0]
     if imtype == 5 and pu == 0x13 and pj == 0:
         return unswizzle8(pix, w, h), pal
+    if imtype == 4 and pu == 0x14 and pj == 0:
+        return pix, pal   # v0.10.61: its 4-bit pictures with that format in their header are in rows already (rd_jp_overrides.py)
     return None
 
 

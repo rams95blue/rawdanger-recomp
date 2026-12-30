@@ -2,7 +2,7 @@
 # --jp-textures faces,signs). Name in ROOT.FAT, then the group:
 #   faces  the characters as the Japanese release draws them (black hair, darker eyes and skin, the original clothes colours)
 #   signs  writing in the world in Japanese: shop signs, packets, keys, papers, the game-over screen
-# Made by comparing both discs (same name, other bytes); 151 textures. Other files that differ (maps, models, overlays) are
+# Made by comparing both discs (same name, other bytes); 151 textures (checked again in v0.10.61: rd.py texdiff). Other files that differ (maps, models, overlays) are
 # not swapped: they go with each release's own program code.
 #   logos  the Japanese title logo (絶体絶命都市2) where the US one says RAW DANGER: at the start and behind the title menu
 #          (BOOT.DAT picture 34, TITLE.DAT picture 8; the title menu's words stay English)
@@ -32,6 +32,12 @@ TEX/22111.TM2	faces	TEX/10020.TM2
 TEX/22115.TM2	faces	TEX/10095.TM2
 TEX/22118.TM2	faces	TEX/11205.TM2
 TEX/22124.TM2	faces	TEX/10081.TM2
+# v0.10.61, from rd_tex_diff.py and the models' material records (the texture number at +8 of each record that starts 1, 0):
+# four more heads the US models draw from their own copies, Japanese pictures that were on no list (black hair, brown eyes)
+TEX/22013.TM2	faces	TEX/10019.TM2
+TEX/22025.TM2	faces	TEX/10087.TM2
+TEX/22035.TM2	faces	TEX/11203.TM2
+TEX/22123.TM2	faces	TEX/10089.TM2
 TEX/22127.TM2	faces	TEX/11137.TM2
 TEX/2368.TM2	signs
 TEX/10007.TM2	faces

@@ -15,7 +15,11 @@ has the same size on both but other pixels or other colours, the Japanese one is
   FOLDER\\jp\\<key>.png          the Japanese picture, at the size the game draws it (a power of two each way)
   FOLDER\\jp_index.tsv           its lines for textures_index.tsv (the launcher adds them while the Japanese faces are on)
 
-Pictures whose size changed between the releases are left as they are (the program of each release draws them its own way).
+v0.10.61: the pictures of a map are matched by look (match_file), not only place by place: a US picture the Japanese file still
+has (anywhere) is unchanged; the others go to the Japanese pictures the US file lacks, at the same place or up to three on (the
+8 maps with a picture more or less), then anywhere in the file (AREA04\\M4_03_00 keeps part of its pictures in another order),
+the most alike first. Another kind (4-bit for 8-bit: 174 signs) or size is fine: the Japanese picture is drawn at the US size.
+A face listed in tools\\jp_textures.txt also goes where the character select screen draws the very same picture.
 
 v0.10.13: only the maps and the shared motions (AREAxx\\, MOTCMN\\) are compared. The menus, the documents, the title and the
 other screens (IMENU\\, OPTION\\, CHARSEL\\, RELATE\\, TTBL\\, MEMORIES\\ ...), and in the maps the map screens
@@ -148,13 +152,13 @@ def has_look(name):
     return not base.startswith("ATL_") and not re.search(r"_I\d\d\.DAT$", base)
 
 
-def unsafe_keys(iso):
+def unsafe_keys(iso, split=False):
     """The keys an override must not have, from every picture of the disc: the pictures of the menus and other screens
     (has_look), and the keys shared by pictures that differ (other pixels with the same key: the engine's key samples 64
     places; or the same pixels with another palette, as the crowd's clothes in other colours): an override there would
     put its picture on the others too (v0.10.13: the noise on clothes, the Japanese words on English screens)."""
     ents, de = root(iso)
-    seen, bad = {}, set()
+    seen, bad, clash = {}, set(), set()
     for name in sorted(ents):
         off, size = ents[name]
         if size > 16 << 20:
@@ -170,8 +174,13 @@ def unsafe_keys(iso):
                 bad.add(key)
             what = (zlib.crc32(pix), len(pix), zlib.crc32(pal))
             if seen.setdefault(key, what) != what:
-                bad.add(key)
-    return bad
+                clash.add(key)
+    # split (v0.10.61): the keys of the screens' pictures apart from the keys shared by pictures that differ. A face the US models
+    # draw is also on the character select screen, as the very same picture (CHARSEL.DAT pictures 26, 28 and 30 are TEX\22013,
+    # 22025 and 22123): the Japanese head may go there too, a face has no words
+    if split:
+        return bad - clash, clash
+    return bad | clash
 
 
 def prune(iso_path, index):
@@ -191,15 +200,132 @@ def psm_at(d, i):
     return (struct.unpack_from("<Q", d, i + 16 + 24)[0] >> 20) & 0x3F
 
 
+
+# v0.10.61: the pictures of a map are matched by look, not by their place in the file. The Japanese release keeps some of a map's
+# pictures in another order (AREA04\M4_03_00: the pictures from 110 on), with one more or one less (8 maps), or in another kind
+# (4-bit where the US one is 8-bit, 174 signs: "SAFETY FIRST", "DANGER", the bank signs...) or another size: compared place by
+# place, 229 Japanese signs were never used and a reordered picture could be put on another one.
+MATCH_SCORE = 48.0   # the most two 16x16 thumbnails may differ, on average per channel (0-255), to be the same picture redrawn
+PLACE_SCORE = 110.0  # the same, for a picture at the same place (or one to three on): a redrawn face or sign is far in colour
+
+
+def norm_pixels(d, i, head, pix):
+    """the pixels in rows: an 8-bit picture the Japanese release keeps in the GS's 32-bit layout unswizzled. Its 4-bit pictures
+    with that format in their header (827 in the maps) are in rows already: they decode to the US pictures as they are"""
+    if psm_at(d, i) == 0 and head[2] == 5:
+        return unswizzle8(pix, head[0], head[1])
+    return pix
+
+
+def fit(rows, w, h):
+    """rows resampled to w x h (nearest)"""
+    sh, sw = len(rows), len(rows[0])
+    if (sw, sh) == (w, h):
+        return rows
+    return [[rows[y * sh // h][x * sw // w] for x in range(w)] for y in range(h)]
+
+
+def thumb(rows):
+    """a 16x16 thumbnail of the picture's colours (the mean of each cell)"""
+    h, w = len(rows), len(rows[0])
+    out = []
+    for cy in range(16):
+        y0, y1 = cy * h // 16, max(cy * h // 16 + 1, (cy + 1) * h // 16)
+        for cx in range(16):
+            x0, x1 = cx * w // 16, max(cx * w // 16 + 1, (cx + 1) * w // 16)
+            n, r, g, b = 0, 0, 0, 0
+            for y in range(y0, y1):
+                row = rows[y]
+                for x in range(x0, x1):
+                    p = row[x]
+                    r += p[0]; g += p[1]; b += p[2]; n += 1
+            out += (r / n, g / n, b / n)
+    return out
+
+
+def match_file(a, ta, b, tb):
+    """(US picture, Japanese picture, the Japanese rows at the US size, score) for each picture of a file the Japanese release
+    redrew. A US picture the Japanese file still has (anywhere, same pixels and colours) is unchanged; the others are paired with
+    the Japanese pictures the US file does not have, by how alike they look (the same shape, MATCH_SCORE), the closest first and
+    the same place preferred."""
+    def ident(d, t):
+        pix = norm_pixels(d, t[0], t[1], t[2])
+        return None if pix is None else (t[1][0], t[1][1], zlib.crc32(pix), zlib.crc32(t[3]))
+    ids_a = [ident(a, t) for t in ta]
+    ids_b = [ident(b, t) for t in tb]
+    set_a, set_b = set(ids_a), set(ids_b)
+    changed = [k for k in range(len(ta)) if ids_a[k] not in set_b]
+    fresh = [k for k in range(len(tb)) if ids_b[k] is not None and ids_b[k] not in set_a]
+    if not changed or not fresh:
+        return []
+    cache = {}
+
+    def rows_of(side, k):
+        if (side, k) not in cache:
+            d, t = (a, ta[k]) if side == 0 else (b, tb[k])
+            pix = norm_pixels(d, t[0], t[1], t[2])
+            r = decode(t[1], pix, t[3]) if pix is not None else None
+            cache[(side, k)] = (r, thumb(r) if r else None)
+        return cache[(side, k)]
+    used_a, used_b, out = set(), set(), []
+
+    def take(ku, kj, score):
+        used_a.add(ku)
+        used_b.add(kj)
+        out.append((ku, kj, fit(rows_of(1, kj)[0], ta[ku][1][0], ta[ku][1][1]), score))
+
+    def score_of(ku, kj, any_shape=False):
+        wa, ha = ta[ku][1][:2]
+        wb, hb = tb[kj][1][:2]
+        if wa * hb != wb * ha and not (wb == pow2(wa) and hb == pow2(ha)) and not any_shape:
+            return None   # another shape, unless the Japanese picture fills the whole power of two the US one has a part of (64x48 in 64x64)
+        qa, qb = rows_of(0, ku)[1], rows_of(1, kj)[1]
+        if not qa or not qb:
+            return None
+        return sum(abs(x - y) for x, y in zip(qa, qb)) / 768.0
+    fresh_set = set(fresh)
+    # the same place, or a place or three on where the Japanese file has a picture more or less: the picture redrawn (a face
+    # with black hair, a sign in Japanese: far apart in colour), unless nothing alike at all; the closest first, a place off
+    # counting as a little less alike (two shifted sheets go each to its own, not to the one at the same place)
+    near = []
+    for ku in changed:
+        for kj in range(ku - 3, ku + 4):
+            if kj in fresh_set:
+                sc = score_of(ku, kj)
+                if sc is not None and sc <= PLACE_SCORE:
+                    near.append((sc + 6.0 * abs(ku - kj), sc, ku, kj))
+                elif sc is None and kj == ku:
+                    # the same place in another shape: the same picture only when very alike (the construction notices, 128x64 in
+                    # the US release and 64x64 in the Japanese one, drawn over the same board)
+                    sc = score_of(ku, kj, True)
+                    if sc is not None and sc <= MATCH_SCORE:
+                        near.append((sc + 12.0, sc, ku, kj))
+    near.sort()
+    for _, sc, ku, kj in near:
+        if ku not in used_a and kj not in used_b:
+            take(ku, kj, sc)
+    # the rest by look alone (a file in another order), the closest first
+    pairs = []
+    for ku in changed:
+        if ku in used_a:
+            continue
+        for kj in fresh:
+            if kj in used_b:
+                continue
+            sc = score_of(ku, kj)
+            if sc is not None and sc <= MATCH_SCORE:
+                pairs.append((sc, ku, kj))
+    pairs.sort()
+    for score, ku, kj in pairs:
+        if ku not in used_a and kj not in used_b:
+            take(ku, kj, score)
+    return sorted(out)
+
 def jp_rows(a, ia, ha, b, ib, hb, pb, cb):
     """the Japanese picture's pixels as rows (unswizzled when the Japanese release keeps it in the GS's 32-bit layout,
-    v0.10.13), or None when the two releases give the GS other formats"""
-    pu, pj = psm_at(a, ia), psm_at(b, ib)
-    if pu != pj:
-        if not (hb[2] == 5 and pu == 0x13 and pj == 0):
-            return None
-        pb = unswizzle8(pb, hb[0], hb[1])
-    return decode(hb, pb, cb)
+    v0.10.13), in its own kind (v0.10.61: a 4-bit or 32-bit Japanese picture where the US one is 8-bit, as TEX\\22016, 11198
+    and 11508)"""
+    return decode(hb, norm_pixels(b, ib, hb, pb), cb)
 
 
 def make(us_path, jp_path, out):
@@ -208,11 +334,12 @@ def make(us_path, jp_path, out):
     je, jde = root(jp)
     os.makedirs(os.path.join(out, "jp"), exist_ok=True)
     lines, seen, files = [], set(), 0
-    bad = unsafe_keys(us)
+    screens, clash = unsafe_keys(us, split=True)
+    bad = screens | clash
 
-    def add(a_pix, head_jp, rows):
+    def add(a_pix, head_jp, rows, face=False):
         key = content_key(a_pix)
-        if key in seen or key in bad:
+        if key in seen or key in clash or (key in screens and not face):
             return False
         if rows is None:
             return False
@@ -231,6 +358,7 @@ def make(us_path, jp_path, out):
             if not line:
                 continue
             parts = line.split("\t")
+            face = len(parts) > 1 and parts[1].strip().lower() == "faces"
             uname = parts[0].replace("/", "\\").upper()
             jname = (parts[2] if len(parts) > 2 else parts[0]).strip().replace("/", "\\").upper()
             if uname not in ue or jname not in je:
@@ -246,12 +374,12 @@ def make(us_path, jp_path, out):
                 if ha[:2] != hb[:2] or (pa, ca) == (pb, cb):
                     continue
                 rows = jp_rows(a, ia, ha, b, ib, hb, pb, cb)
-                if add(pa, hb, rows):
+                if add(pa, hb, rows, face):
                     tex += 1
                 # a disc made before v0.10.13 holds these Japanese pixels still in the 32-bit layout under the US header: the
                 # same picture for what the game then sends (so that disc needs no new build)
-                if rows is not None and psm_at(a, ia) != psm_at(b, ib) and pb != pa:
-                    add(pb, hb, rows)
+                if rows is not None and hb[2] == 5 and psm_at(b, ib) == 0 and psm_at(a, ia) != 0 and pb != pa:
+                    add(pb, hb, rows, face)
     for name in sorted(ue):
         if name.startswith("TEX\\") or name not in je or not has_look(name):
             continue   # TEX\ is swapped whole by rd_hybrid.py; the menus and screens keep the US pictures (v0.10.13)
@@ -266,13 +394,10 @@ def make(us_path, jp_path, out):
         if a == b or b"TIM2" not in a:
             continue
         ta, tb = tims(a), tims(b)
-        if len(ta) != len(tb):
-            continue
         changed = 0
-        for (ia, ha, pa, ca), (ib, hb, pb, cb) in zip(ta, tb):
-            if ha[:3] != hb[:3] or (pa == pb and ca == cb):
-                continue
-            if add(pa, hb, jp_rows(a, ia, ha, b, ib, hb, pb, cb)):
+        for ku, kj, rows, score in match_file(a, ta, b, tb):
+            ha = ta[ku][1]
+            if add(ta[ku][2], ha, rows):
                 changed += 1
         if changed:
             files += 1
@@ -280,6 +405,8 @@ def make(us_path, jp_path, out):
         f.writelines(lines)
     with open(os.path.join(out, "jp_index.v3"), "w") as f:
         f.write("made with the maps and motions only, the 32-bit layout pictures put back in rows (v0.10.13)\n")
+    with open(os.path.join(out, "jp_index.v4"), "w") as f:
+        f.write("the maps' pictures matched by look, other kinds and sizes and orders included (v0.10.61)\n")
     print("%d pictures (%d from TEX\\, the rest from %d other files) written to %s" % (len(lines), tex, files, out))
     return 0
 

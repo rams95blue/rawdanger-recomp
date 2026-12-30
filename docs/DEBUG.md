@@ -185,6 +185,24 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.61: every Japanese picture checked against the discs
+
+`rd.py texdiff [--us-iso US.iso --jp-iso JP.iso] [report.tsv]` (tools/rd_tex_diff.py) compares the US and Japanese discs file by
+file and picture by picture, and says for each picture the Japanese disc draws otherwise what shows it in the Enhanced Edition's
+Japanese look, or why nothing does (the kinds are in the tool's help; the report's lines name the file, the picture and the US
+picture it goes on). From the first run (docs/VERSION_DIFFERENCES.md, "Every Japanese picture"):
+
+| Found | Done |
+|---|---|
+| four heads the US character models draw from their own renamed copies (TEX\\22013, 22025, 22035, 22123), whose Japanese pictures (10019, 10087, 11203, 10089: black hair, brown eyes) were on no list; found from the models' material records (1, 0, then the texture's number) | added to tools/jp_textures.txt as faces |
+| 13 face pictures had no override, only the disc's swap (seen once the game loads them again): the same picture is on the character select screen (CHARSEL.DAT 26, 28, 30), which the menus' rule kept out; three more (TEX\\22016, 11198, 11508) are 4-bit or 32-bit in the Japanese release where the US one is 8-bit | faces go there too (a face has no words); the Japanese picture is decoded in its own kind |
+| the maps' pictures were paired place by place, same size and kind only: 174 signs the Japanese release keeps as 4-bit where the US one is 8-bit ("SAFETY FIRST", "DANGER", the banks, the petrol prices...), 8 maps with a picture more or less (every picture after it compared with the wrong one), AREA04\\M4_03_00 in another order, signs drawn at the next power of two (64x48 in 64x64) | matched by look now (tools/rd_jp_overrides.py match_file): 71 more pictures in the list (faces, hair, signs), and 7 wrong ones out (M4_03_00's clouds and sparks put on each other, a juice label on a stone wall) |
+| 827 of the Japanese maps' 4-bit pictures say "32-bit layout" in their header | they are in rows already (they decode to the US pictures as they are); the hybrid disc's swap takes them too (tools/rd_hybrid.py) |
+| left as they are | the Columbia logo (TEX\\11717: only the Japanese models have a material for it) and five Columbia banners the US maps have no picture for; a clock where the US station has its name sign (another shape); a marble wall only the Japanese map has; a road sign drawn on another sheet; 15 pictures whose key the US disc shares with other pictures; the menus' and screens' 468 (English words and layout drawn on them, v0.10.13); the Japanese font and the test films (docs/BETA_FINDINGS.md) |
+| the European disc | no picture of its own in the maps: its credits name 505 Games' team instead of AGETEC's, its menus read BT (body temperature) for TP, and its title and boot screens are PAL; none is a Japanese-look picture |
+
+The launcher makes the Japanese pictures' list again once (`jp_index.v4`, in the background at the next start, a few seconds).
+
 ## v0.10.60: the notes' names on the live map, PC save texts, mouse look in crawl spaces, out of breath
 
 | Note (recording) | Done |
@@ -194,7 +212,7 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 | "add option by default to use mouse look while crouching inside a hole, right now it's wasd to look around" (f068782) | the crawl space's camera is mode 9 (data.csv `camera_mode`), which looks with the left stick like first person; the mouse now drives it the same way (`PS2_MOUSE_LOOK_STICK_MODE`, 9 by default, 0 off) |
 | "player and partners and npcs should have a more alive facial expression doing stuff in game, for example running" (f063744) | out of breath: each body's head speed (its jaw region's centre) builds an effort while above about 3 m/s, fading over several seconds after; with it the mouth opens and closes with each breath, faster the harder (under any line spoken). Checked on the recording (`PS2_BREATH_LOG=1`): the hero ran at 4 to 6 m/s, the effort rose to 0.58 and the mouth to 0.24 |
 | "fast water physics" (f173594) | the flowing water's scrolls (floats in the map's data that move by a fixed amount each step, -0.0017 to -0.01) are moved by the animation player (0x324ED0), whose rate the 60-step table already scales (0x48DC74); not shown to be wrong yet |
-| "make sure every jp texture is imported" (f076058), "light emitters", "2d sprites following camera" (f046138) | not done in this build |
+| "make sure every jp texture is imported" (f076058), "light emitters", "2d sprites following camera" (f046138) | not done in this build (the textures: v0.10.61) |
 
 ## v0.10.59: wet and cold at the PS2's pace, fixed cameras in rooms, water seams, high frame rates
 
