@@ -148,6 +148,7 @@ void set_hand_light(int mode);
 int hand_light();
 int crowd_cards();
 void note_crowd_camera();
+void note_crowd_camera_sent();   // v0.10.64: the emulation thread, as the game starts VIF1's transfer
 void crowd_cards_counts(std::uint64_t &seen, std::uint64_t &turned);
 int mesh_shadow_mode();   // rawdanger-recomp v0.10.48: the characters' own shadows (0 the game's, 1 soft, 2 dark; vu_micro.cpp)
 void set_post_motion(float dx, float dy);   // how far the picture moved since the last game step (the camera's turn), game pixels

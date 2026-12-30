@@ -1,6 +1,8 @@
 #include "quickmenu.hpp"
 #include "keymap.hpp"
 
+#include <chrono>
+#include <map>
 #include <algorithm>
 #include <iterator>
 #include <cmath>
@@ -664,6 +666,7 @@ std::vector<Menu::Line> Menu::lines(const Values &v) const {
                 const char *hint = entry_hint(c);
                 out.push_back({entry_text(c, v, quit_armed_), hint ? hint : ""});
             }
+        if (flows() && !out.empty()) out.back() = {std::string("NEXT PAGE: ") + kTabNames[(tab_ + 1) % kDebugTab], "Cross or Down: next page (also L1 / R1, Tab)"};
         break;
     case Page::recomp:
     case Page::achievements: recomp("Back"); break;
@@ -684,7 +687,9 @@ std::vector<Menu::Line> Menu::lines(const Values &v) const {
 
 std::string Menu::title() const {
     switch (page_) {
-    case Page::graphics: return std::string("SETTINGS  ") + kTabNames[tab_];
+    case Page::graphics:
+        if (flows()) return std::string("SETTINGS  < ") + kTabNames[tab_] + " " + std::to_string(tab_ + 1) + " of " + std::to_string(kDebugTab) + " >";
+        return std::string("SETTINGS  ") + kTabNames[tab_];
     case Page::keys: return "CONTROLS";
     case Page::achievements: return "ACHIEVEMENTS";
     case Page::recomp: return "GAME";
@@ -716,6 +721,14 @@ void Menu::tab(int delta) {
     quit_armed_ = false;
 }
 
+// v0.10.64: the box's pages as one list: the page after (its first line) or before (its last)
+void Menu::turn_page(int delta) {
+    tab_ = (tab_ + delta + kDebugTab) % kDebugTab;
+    quit_armed_ = false, top_ = 0;
+    selected_ = delta > 0 ? 0 : tab_ >= kGameTab ? 0 : kTabLists[tab_].n - 1;
+    to_last_ = delta < 0 && tab_ >= kGameTab;   // (the Game page's lines are counted by the window at its next painting)
+}
+
 void Menu::fit() {
     const int shown = std::min(key_rows_, kVisibleRows);
     if (selected_ < key_rows_) {
@@ -733,7 +746,7 @@ bool Menu::back() {
         // back to Settings > Controls, on Change keys
         keys_from_settings_ = false;
         page_ = Page::graphics;
-        tab_ = 3;
+        tab_ = 4;   // (v0.10.64: 3 is the Camera page since v0.10.33)
         selected_ = 0;
         capturing_ = false;
         defaults_armed_ = false;
@@ -749,6 +762,7 @@ bool Menu::back() {
 void Menu::open() {
     open_ = true;
     native_ = false;
+    flow_ = to_last_ = false;
     quit_armed_ = false;
     page_ = Page::main;
     capturing_ = false;
@@ -761,6 +775,10 @@ void Menu::move(int delta) {
     quit_armed_ = false;
     defaults_armed_ = false;
     const int n = count();
+    if (flows() && (selected_ + delta < 0 || selected_ + delta >= n)) {   // v0.10.64: past the page's end: the next one
+        turn_page(delta > 0 ? 1 : -1);
+        return;
+    }
     selected_ = (selected_ + delta % n + n) % n;
     // v0.10.57: a group's title on Settings > Debug is passed over, the way the cursor went
     if (on_recomp_page() && delta != 0)
@@ -804,6 +822,10 @@ Command Menu::choose() {
         return Command::none;
     }
     if (page_ == Page::graphics) {
+        if (flows() && selected_ == count() - 1) {
+            turn_page(1);
+            return Command::none;
+        }
         if (tab_ >= kGameTab) {
             if (selected_ < recomp_rows_) return Command::recomp_toggle;
             back();
@@ -1325,6 +1347,124 @@ void Menu::draw_keys_on_screen(int window_width, int window_height, const std::v
     if (!note.empty()) c.text(x, y + 2 * s, s, note.substr(0, static_cast<std::size_t>(name_chars + 1 + key_chars)), kDim);
 }
 
+namespace {
+struct NameState { float alpha = 0; int side = 0; bool on = false; std::uint32_t seen = 0; };
+std::map<std::string, NameState> g_names;   // the live map's names by their words and place (the window's thread only)
+std::uint32_t g_names_round = 0;
+std::chrono::steady_clock::time_point g_names_at;
+bool g_names_moving = false;
+
+// a name's picture: its words in the look chosen, with room for the band, the outline or the shadow round them
+Picture name_picture(const std::string &text, float height, int colour, int style) {
+    static const std::uint32_t kInk[6] = {rgba(235, 228, 196, 255), rgba(255, 255, 255, 255), rgba(255, 221, 84, 255), rgba(255, 158, 66, 255), rgba(140, 232, 130, 255), rgba(120, 214, 255, 255)};
+    const std::uint32_t ink = kInk[std::clamp(colour, 0, 5)];
+    const int ts = std::max(1, static_cast<int>(std::ceil(height / 9.0f)));   // drawn at a whole letter size at least as big, then made smaller
+    Picture big;
+    const int pad = 2 * ts;
+    big.width = shown_text_width(ts, text) + 2 * pad, big.height = 9 * ts + 2 * pad;
+    const std::uint32_t dark = rgba(18, 22, 30, 255);
+    big.rgba.assign(static_cast<std::size_t>(big.width) * big.height, style == 0 ? rgba(18, 22, 30, 230) : 0u);
+    Canvas c{big};
+    if (style == 1)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+                if (dx || dy) c.text(pad + dx * ts, pad + dy * ts, ts, text, dark);
+    if (style == 2) c.text(pad + ts, pad + ts, ts, text, dark);
+    c.text(pad, pad, ts, text, ink);
+    const float f = height / (9.0f * ts);
+    if (f > 0.99f) return big;
+    Picture p;
+    p.width = std::max(1, static_cast<int>(big.width * f)), p.height = std::max(1, static_cast<int>(big.height * f));
+    p.rgba.assign(static_cast<std::size_t>(p.width) * p.height, 0u);
+    for (int y = 0; y < p.height; ++y)
+        for (int x = 0; x < p.width; ++x) {   // the mean of the big one's pixels under it, by their alpha
+            const int x0 = static_cast<int>(x / f), y0 = static_cast<int>(y / f), x1 = std::min(big.width, std::max(x0 + 1, static_cast<int>((x + 1) / f + 0.5f))), y1 = std::min(big.height, std::max(y0 + 1, static_cast<int>((y + 1) / f + 0.5f)));
+            std::uint32_t sum[3] = {}, a = 0, n = 0;
+            for (int j = y0; j < y1; ++j)
+                for (int i = x0; i < x1; ++i, ++n) {
+                    const std::uint32_t q = big.rgba[static_cast<std::size_t>(j) * big.width + i], qa = q >> 24;
+                    for (int ch = 0; ch < 3; ++ch) sum[ch] += ((q >> (8 * ch)) & 0xFF) * qa;
+                    a += qa;
+                }
+            if (a) p.rgba[static_cast<std::size_t>(y) * p.width + x] = rgba(static_cast<int>(sum[0] / a), static_cast<int>(sum[1] / a), static_cast<int>(sum[2] / a), static_cast<int>(a / std::max(1u, n)));
+        }
+    return p;
+}
+
+void place_live_map_names(const Menu::LiveMap &m, Picture &out, int pw, int ph, int bar_h, float ax, float ay, float cs, float sn, float k, int s) {
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::clamp(std::chrono::duration<float>(now - g_names_at).count(), 0.0f, 0.1f);
+    g_names_at = now, ++g_names_round, g_names_moving = false;
+    if (!m.labels) { g_names.clear(); return; }
+    static const float kSize[4] = {0.8f, 1.0f, 1.35f, 1.75f};
+    const float height = 9.0f * s * kSize[std::clamp(m.label_size, 0, 3)];
+    struct Item { const Menu::LiveMap::Label *l; NameState *st; float i, j, far_; };
+    std::vector<Item> items;
+    for (const Menu::LiveMap::Label &l : *m.labels) {
+        const float du = l.x - m.hero_x, dv = l.y - m.hero_y;
+        char key[32];
+        std::snprintf(key, sizeof key, "|%d,%d", static_cast<int>(l.x), static_cast<int>(l.y));
+        NameState &st = g_names[l.text + key];
+        if (st.seen == g_names_round) continue;
+        st.seen = g_names_round;
+        items.push_back({&l, &st, ax + (du * cs + dv * sn) * k, ay + (-du * sn + dv * cs) * k, std::hypot(du, dv)});
+    }
+    for (auto it = g_names.begin(); it != g_names.end();) it = it->second.seen == g_names_round ? std::next(it) : g_names.erase(it);
+    // the nearest first; one that shows counts as a third nearer, so that two at the same distance do not take turns
+    std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.far_ * (a.st->on ? 0.67f : 1.0f) < b.far_ * (b.st->on ? 0.67f : 1.0f); });
+    struct Box { int x, y, w, h; };
+    std::vector<Box> taken;
+    const int left = 3, right = static_cast<int>(pw * 0.94f), top = bar_h + 2, bottom = static_cast<int>(ph * 0.93f);
+    for (const Item &it : items) {
+        NameState &st = *it.st;
+        const float slack = st.on ? -3.0f : 5.0f;   // (in from the edge to come, out past it to go)
+        bool want = it.i >= left + slack && it.i <= right - slack && it.j >= top + slack && it.j <= bottom - slack;
+        if (m.label_range > 0 && it.far_ > m.label_range * (st.on ? 1.12f : 1.0f)) want = false;
+        if (!want && st.alpha <= 0.0f) { st.on = false; continue; }
+        const Picture p = name_picture(it.l->text, height, m.label_colour, m.label_style);
+        const int gap = std::max(3, static_cast<int>(height * 0.45f));
+        const auto at = [&](int side) {
+            Box b{0, 0, p.width, p.height};
+            b.x = side == 0 ? static_cast<int>(it.i) + gap : side == 1 ? static_cast<int>(it.i) - gap - p.width : static_cast<int>(it.i) - p.width / 2;
+            b.y = side < 2 ? static_cast<int>(it.j) - p.height / 2 : side == 2 ? static_cast<int>(it.j) - gap - p.height : static_cast<int>(it.j) + gap;
+            b.x = std::clamp(b.x, left, std::max(left, right - b.w)), b.y = std::clamp(b.y, top, std::max(top, bottom - b.h));
+            return b;
+        };
+        const auto free_at = [&](const Box &b) {
+            for (const Box &o : taken)
+                if (b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h) return false;
+            return true;
+        };
+        Box box = at(st.side);
+        if (want && !free_at(box)) {
+            want = false;
+            if (st.alpha <= 0.02f)   // (another side only while it does not show: a shown one goes, then comes back there)
+                for (int side = 0; side < 4 && !want; ++side)
+                    if (const Box b = at(side); free_at(b)) st.side = side, box = b, want = true;
+        }
+        st.on = want;
+        const float step = dt * 4.0f;
+        st.alpha = want ? std::min(1.0f, st.alpha + step) : std::max(0.0f, st.alpha - step);
+        if (st.alpha != (want ? 1.0f : 0.0f)) g_names_moving = true;
+        if (want) taken.push_back(box);
+        for (int y = 0; y < p.height; ++y)
+            for (int x = 0; x < p.width; ++x) {
+                const int dx = box.x + x, dy = box.y + y;
+                if (dx < 0 || dy < 0 || dx >= pw || dy >= ph) continue;
+                const std::uint32_t q = p.rgba[static_cast<std::size_t>(y) * p.width + x];
+                const float a = (q >> 24) / 255.0f * st.alpha;
+                if (a <= 0.0f) continue;
+                std::uint32_t &d = out.rgba[static_cast<std::size_t>(dy) * pw + dx];
+                const float da = (d >> 24) / 255.0f, oa = a + da * (1 - a);
+                int o[3];
+                for (int ch = 0; ch < 3; ++ch) o[ch] = static_cast<int>((((q >> (8 * ch)) & 0xFF) * a + ((d >> (8 * ch)) & 0xFF) * da * (1 - a)) / std::max(oa, 1e-4f));
+                d = rgba(o[0], o[1], o[2], static_cast<int>(oa * 255));
+            }
+    }
+}
+}  // namespace
+bool Menu::live_map_settling() { return g_names_moving; }
+
 void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, Picture &out) {
     static const float kZoom[] = {1.0f, 1.0f, 0.75f, 0.5f}, kHeight[] = {0.f, 0.26f, 0.34f, 0.44f};
     const float k = window_height / 448.0f * kZoom[std::clamp(m.zoom, 1, 3)];   // window pixels per page unit (1:1: the map screen's)
@@ -1414,21 +1554,12 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
         blit(*m.arrow, 1, 1, std::min(15, m.arrow->w), std::min(23, m.arrow->h), ax + fx * 14.0f * unit * 0.8f, ay + fy * 14.0f * unit * 0.8f, unit * 0.8f, t);
     }
     Canvas cv{out};
-    // v0.10.60: the points' names beside their notes, at the screen's size (the notes' own words are a few pixels at the map's scale):
-    // a dark band behind each, placed where the drawing puts the note (turned and scaled like it), kept on the sheet
-    if (m.labels)
-        for (const LiveMap::Label &l : *m.labels) {
-            const float du = l.x - m.hero_x, dv = l.y - m.hero_y;
-            const float i = ax + (du * cs + dv * sn) * k, j = ay + (-du * sn + dv * cs) * k;
-            const int ts = std::max(1, s);
-            const int tw = shown_text_width(ts, l.text), th = 9 * ts;
-            int x = static_cast<int>(i) + static_cast<int>(6 * ts), y = static_cast<int>(j) - th / 2;
-            if (i < 0 || j < 0 || i >= pw || j >= ph) continue;
-            x = std::clamp(x, 2, std::max(2, pw - tw - 4));
-            y = std::clamp(y, bar_h + 2, std::max(bar_h + 2, ph - th - 2));
-            cv.fill(x - 2, y - 1, tw + 4, th + 2, rgba(18, 22, 30, 230));
-            cv.text(x, y, ts, l.text, rgba(235, 228, 196, 255));
-        }
+    // v0.10.60: the points' names beside their notes, at the screen's size (the notes' own words are a few pixels at the map's scale).
+    // v0.10.64 (recordings: "minimap flashing names", "add options to change the appearance of the text"): each name keeps its state
+    // between two paintings: it fades in and out over a quarter of a second in place of appearing at once when its point crosses the
+    // sheet's edge (turning, that was a flicker), it needs a little more to come than to stay, it keeps the side of its note it was put on
+    // while it shows, it lies wholly on the sheet's flat part (not over the torn edge), and of two that would overlap only the nearer shows.
+    place_live_map_names(m, out, pw, ph, bar_h, ax, ay, cs, sn, k, s);
     // north: the map screen's compass (13306) in the sheet's top left corner, turning with the drawing
     if (m.compass && m.compass->w > 0) {
         const float cs2 = std::max(24.0f, ph * 0.16f) / std::max(m.compass->w, m.compass->h);

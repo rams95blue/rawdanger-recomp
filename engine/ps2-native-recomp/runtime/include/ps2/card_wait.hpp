@@ -28,4 +28,17 @@ struct Scope {
     }
 };
 
+// v0.10.64: where the drawing thread's time goes while it hands a picture to the graphics library, always on (a few clock reads a picture):
+// the [slow] line and the slow reports print it. Until now only the two waits above were counted, and a thread held in the submit or the
+// present looked like one that was neither busy nor waiting.
+enum Stage { kFinishing, kSubmitting, kPresenting, kAcquiring, kReadingBack, kSubmitThread, kStages };
+inline std::atomic<std::uint64_t> &stage_ns(int stage) {
+    static std::atomic<std::uint64_t> ns[kStages] = {};
+    return ns[stage];
+}
+inline const char *stage_name(int stage) {
+    static const char *const names[kStages] = {"finish", "submit", "present", "next screen picture", "read-backs", "waiting for the submit thread"};
+    return names[stage];
+}
+
 }  // namespace ps2::card_wait

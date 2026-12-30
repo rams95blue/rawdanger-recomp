@@ -180,6 +180,11 @@ public:
     // Esc on it gives the game back at once
     void open_native() { open(); native_ = true; page_ = Page::graphics; tab_ = 0; selected_ = 0; top_ = 0; }
     // rawdanger-recomp v0.10.28: the keys page straight from the game's Options screen ("Keys and controller"); back returns to the game
+    // v0.10.64 (a recording: "every setting present in the GUI F1 should appear on the native pause menu setting"): they were there, but on
+    // six pages only Tab, L1 and R1 turned, which nothing on the box said. In the box the pages are one list: past a page's end is the
+    // next one, its last line names that ("NEXT PAGE: PICTURE") and the title counts them
+    void set_flow(bool on) { flow_ = on; }
+    bool flows() const { return flow_ && page_ == Page::graphics && tab_ < kDebugTab; }
     void open_native_tab(int tab) { open_native(); tab_ = tab >= 0 && tab < kTabs ? tab : 0; }   // v0.10.28: the pause box's rows
     void open_native_keys() { open(); native_ = true; page_ = Page::keys; keys_from_settings_ = false; selected_ = 0; top_ = 0; }
     bool native() const { return native_; }
@@ -209,7 +214,11 @@ public:
     bool on_achievements_page() const { return page_ == Page::achievements; }
     bool on_graphics_page() const { return page_ == Page::graphics; }
     void show_achievements() { main_selected_ = 5; page_ = Page::achievements; selected_ = 0; top_ = 0; }
-    void set_recomp_rows(int count) { recomp_rows_ = count; }
+    void set_recomp_rows(int count) {
+        recomp_rows_ = count;
+        if (to_last_ && page_ == Page::graphics && tab_ >= kGameTab) selected_ = count;   // (come upon from below: its last line)
+        to_last_ = false;
+    }
     // v0.10.57: which rows are a group's title (Settings > Debug); the cursor leaves one it lands on
     void set_recomp_headings(std::vector<char> headings);
     int recomp_row() const { return selected_; }
@@ -261,14 +270,19 @@ public:
         // v0.10.60: the notes' names (the map screen's points: "Table 9", "Kitchen"), at their place on the page
         struct Label { float x = 0, y = 0; std::string text; };
         const std::vector<Label> *labels = nullptr;
+        // v0.10.64: how the names look and from how far they show (keys.ini live_map_label_*)
+        int label_size = 1, label_colour = 0, label_style = 0;   // small..huge; paper, white, yellow, orange, green, cyan; band, outline, shadow
+        float label_range = 0;           // in the page's units; 0: every name on the sheet
     };
+    static bool live_map_settling();     // v0.10.64: a name is fading in or out: the map wants another painting
     static void draw_live_map(int window_width, int window_height, const LiveMap &m, Picture &out);
     // rawdanger-recomp: the achievement pop-up - its picture (straight RGBA, red in the low byte; may be empty) beside two lines
     static void draw_toast(int window_width, int window_height, const std::string &header, const std::string &title,
                            const std::vector<std::uint32_t> &icon, int icon_width, int icon_height, Picture &out);
 
 private:
-    bool open_ = false;
+    bool open_ = false, flow_ = false, to_last_ = false;   // (v0.10.64: set_flow)
+    void turn_page(int delta);
     int selected_ = 0;
     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
     enum class Page { main, keys, recomp, achievements, graphics } page_ = Page::main;

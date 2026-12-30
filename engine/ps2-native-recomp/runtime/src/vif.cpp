@@ -548,7 +548,7 @@ std::atomic<std::uint32_t> g_address{0};
 std::atomic<std::uint64_t> g_seen{0}, g_turned{0};
 float g_lean = 15.0f;
 struct Rows { std::uint32_t w[9]; };
-Rows g_recent[4] = {};
+Rows g_recent[8] = {};   // (v0.10.64: noted at each VIF1 transfer too)
 std::atomic<std::uint32_t> g_recent_at{0};
 
 void init() {
@@ -571,8 +571,8 @@ void note() {
     for (int row = 0; row < 3; ++row)
         for (int k = 0; k < 3; ++k) r.w[row * 3 + k] = ps2::ld32(a + row * 16 + k * 4);
     const std::uint32_t at = g_recent_at.load(std::memory_order_relaxed);
-    if (std::memcmp(&g_recent[(at + 3) & 3], &r, sizeof r) == 0) return;   // unchanged
-    g_recent[at & 3] = r;
+    if (std::memcmp(&g_recent[(at + 7) & 7], &r, sizeof r) == 0) return;   // unchanged
+    g_recent[at & 7] = r;
     g_recent_at.store(at + 1, std::memory_order_release);
 }
 
@@ -586,14 +586,26 @@ void look(std::uint8_t *q) {
     for (int row = 0; row < 3; ++row) std::memcpy(m + row * 4, q + row * 16, 16);
     bool match = false;
     const std::uint32_t at = g_recent_at.load(std::memory_order_acquire);
-    for (std::uint32_t k = 0; k < 4 && k < at && !match; ++k) {
-        const Rows &r = g_recent[(at - 1 - k) & 3];
+    for (std::uint32_t k = 0; k < 8 && k < at && !match; ++k) {
+        const Rows &r = g_recent[(at - 1 - k) & 7];
         match = true;
+        // v0.10.64: equal to within a rounding (0.0005: a thirtieth of a degree), not bit for bit: some of the cards' matrices go through
+        // the vector unit once more and come out a last digit off, which ones depending on the camera's angle: they snapped to the
+        // game's own turn and back while the camera moved ("2d crowd is flickering")
         for (int row = 0; row < 3 && match; ++row)
             for (int c = 0; c < 3; ++c)
-                if (m[row * 4 + c] != r.w[row * 3 + c]) { match = false; break; }
+                if (m[row * 4 + c] != r.w[row * 3 + c] && !(std::fabs(f(m[row * 4 + c]) - f(r.w[row * 3 + c])) < 0.0005f)) { match = false; break; }
     }
     g_seen.fetch_add(1, std::memory_order_relaxed);
+    if (static const bool log = std::getenv("PS2_CROWD_LOG") != nullptr; log) {   // how near a matrix that did not match came (v0.10.64)
+        float best = 9.0f; int which = -1;
+        for (std::uint32_t k = 0; k < 8 && k < at; ++k) {
+            float most = 0.0f;
+            for (int row = 0; row < 3; ++row) for (int c = 0; c < 3; ++c) most = std::max(most, std::fabs(f(m[row * 4 + c]) - f(g_recent[(at - 1 - k) & 7].w[row * 3 + c])));
+            if (most < best) best = most, which = static_cast<int>(k);
+        }
+        if (match || best < 0.3f) std::fprintf(stderr, "[crowd] frame %llu %s off %.5f note -%d\n", static_cast<unsigned long long>(ps2::frame_count()), match ? "card" : "MISS", best, which);
+    }
     if (!match) return;
     // rows: 0 the camera's right (level), 1 its screen down, 2 its forward; y points down in the game's world
     float r0[3], r1[3], r2[3];
@@ -1252,6 +1264,13 @@ void state(ps2::state::Stream &s) {
 
 namespace ps2 {
 void set_crowd_cards(int mode) { vif::crowdcards::init(); vif::crowdcards::g_mode = mode ? 1 : 0; }
+// v0.10.64 (a recording: "2d crowd is flickering"): the camera also as it stands when the game sends its picture's list (dmac.cpp, channel 1).
+// Once a refresh was not enough: when the game made two steps between two refreshes the first one's camera was never noted, and that
+// picture's cards kept the game's own turn: people snapping flat for one picture while the mouse turned the camera.
+void note_crowd_camera_sent() {
+    static const bool off = [] { const char *v = std::getenv("PS2_CROWD_SENT"); return v && *v == '0'; }();   // (tests)
+    if (!off) vif::crowdcards::note();
+}
 int crowd_cards() { vif::crowdcards::init(); return vif::crowdcards::g_mode.load() == 1 ? 1 : 0; }
 void note_crowd_camera() { vif::crowdcards::note(); vif::handlamps::note(); }
 bool hand_light_available() { return vif::handlamps::g_have; }

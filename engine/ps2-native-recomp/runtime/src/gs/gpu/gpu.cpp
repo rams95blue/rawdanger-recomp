@@ -464,11 +464,19 @@ struct Scope {
     std::chrono::steady_clock::time_point from;
     std::uint64_t cpu_from = 0;
     explicit Scope(Kind k) : kind(k) {
-        if (!g_on) return;
+        if (!g_on && light(k) < 0) return;
         from = std::chrono::steady_clock::now();
-        if (kClocked[k]) cpu_from = cpu_ticks();
+        if (g_on && kClocked[k]) cpu_from = cpu_ticks();
+    }
+    // v0.10.64: the few calls a picture that can hold the thread are timed always (card_wait.hpp, the [slow] line); -1: not one of them
+    static constexpr int light(Kind k) {
+        return k == kFinish ? ps2::card_wait::kFinishing : k == kSubmit ? ps2::card_wait::kSubmitting : k == kPresent ? ps2::card_wait::kPresenting
+             : k == kAcquire ? ps2::card_wait::kAcquiring : k == kWait ? ps2::card_wait::kReadingBack : k == kDrain ? ps2::card_wait::kSubmitThread : -1;
     }
     ~Scope() {
+        if (const int stage = light(kind); stage >= 0)
+            ps2::card_wait::stage_ns(stage).fetch_add(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count()),
+                                                      std::memory_order_relaxed);
         if (!g_on) return;
         if (kClocked[kind]) g_cpu[kind] += cpu_ticks() - cpu_from;
         g_ns[kind] += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
@@ -751,11 +759,17 @@ int mode() {
         if (std::getenv("PS2_PRESENT_LOG")) return 0;
 #ifdef __linux__
         const int def = 1;
+#elif defined(_WIN32)
+        // v0.10.64: on by default on a PC with 12 or more logical processors: the note above is about a laptop with two fast cores. The
+        // December 30 reports (i7-12700, 20 logical, RTX 3060 at 2x): 34 to 45 pictures a second with the card a third to a half busy, the
+        // game waiting for the drawing thread, and that thread 60 to 80 % of a core with the rest of its time held in calls nobody counted.
+        const int def = std::thread::hardware_concurrency() >= 12 ? 1 : 0;
 #else
         const int def = 0;
 #endif
-        const int r = v ? std::atoi(v) : def;
-        if (r != 0 && !v) std::fprintf(stderr, "[gpu] submit thread on by default (PS2_GPU_SUBMIT_THREAD=0 turns it off)\n");
+        const int r = v && *v ? std::atoi(v) : def;
+        std::fprintf(stderr, "[gpu] submit thread %s%s (%u logical processors; keys.ini submit_thread or PS2_GPU_SUBMIT_THREAD picks)\n", r ? "on" : "off", v && *v ? "" : " by default here",
+                     std::thread::hardware_concurrency());
         return r;
     }();
     return m;
@@ -8270,8 +8284,17 @@ void draw(const State &st, const Vertex *v, int count) {
     // pieces drawn again under the characters; docs/GRAPHICS.md) read softly while Characters' shadows is "improved"
     static const std::uint32_t soft_only = [] { const char *v = std::getenv("PS2_SHADOW_SOFT_ONLY"); return v ? static_cast<std::uint32_t>(std::strtoul(v, nullptr, 16)) : 0u; }();   // (tests)
     if ((flags & 2u) && (flags & 16384u) && setup[14] == 0u && (setup[12] == 0x34C0u || setup[12] == 0x38C0u) && (!soft_only || setup[12] == soft_only) &&
-        ps2::post_effect(5) == 1) [[unlikely]]
+        // v0.10.64 (a recording: "character shadow changing more lighting in the scene"): the game keeps its blurred copies of the picture
+        // in those blocks too, laid over the screen: read softly they changed every edge in the room. The shadow is the 256 x 128
+        // picture on triangles (the floor's pieces).
+        // (the first floor pass declares it 512 x 256)
+        (rec[1] & kKindMask) == 0 && (setup[15] & 0xFFFFu) == (setup[12] == 0x34C0u ? 0x0809u : 0x0708u) && ps2::post_effect(5) == 1) [[unlikely]] {
         rec[1] |= kSoftShadow;
+        if (static const bool log = std::getenv("PS2_SHADOW_SOFT_LOG") != nullptr; log) {
+            static std::map<std::array<std::uint32_t, 4>, int> seen;
+            if (++seen[{setup[12], setup[13], setup[15], flags}] == 1) std::fprintf(stderr, "[shadow] soft: block %X width %u size %04X flags %08X\n", setup[12], setup[13], setup[15], flags);
+        }
+    }
     if (self_read_tri) b.has_self_read = true;
     if (self_tex) {
         rec[1] |= kSelfTex;
@@ -8906,7 +8929,29 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
         const bool eight = rec[6] != 0;
         const std::uint32_t csa = rec[5], start = csm ? (csa * 16u) & 511u : eight ? 0u : (csa & 15u) * 16u;
         const std::uint32_t count = eight ? 256u : 16u;
-        for (std::uint32_t k = 0; k < count; ++k) {
+        // v0.10.64: the usual palette (32-bit, in the console's own order) by a table of its 256 places in the page: this ran 110 times a
+        // picture, each colour's place worked out anew (4 % of the emulation's and drawing's time in a slow scene). Checked against the
+        // long way with PS2_CLUT_CHECK=1
+        const bool quick = !csm && cpsm == PSMCT32;
+        if (quick) {
+            static const std::array<std::uint32_t, 256> places = [&] {
+                std::array<std::uint32_t, 256> t{};
+                const std::uint32_t pws = f[3] & 15u;
+                for (std::uint32_t k = 0; k < 256; ++k) {
+                    const std::uint32_t j = (k & ~0x18u) | ((k & 0x08u) << 1u) | ((k & 0x10u) >> 1u);
+                    t[k] = g_swizzle[f[2] + ((j >> 4u) << pws) + (j & 15u)];
+                }
+                return t;
+            }();
+            auto &to = g_dump_clut[next];
+            const std::uint8_t *vram = g_state_vram_1x.data();
+            for (std::uint32_t k = 0; k < count; ++k) {
+                // (a 16-colour palette's two rows of 8 are the first 16 of the 256)
+                std::memcpy(&to[(start + k) & 511u], vram + ((f[0] + places[k]) & (kMemorySize - 4u)), 4);
+            }
+        }
+        static const bool check = std::getenv("PS2_CLUT_CHECK") != nullptr;
+        for (std::uint32_t k = 0; k < count && (!quick || check); ++k) {
             std::uint32_t x = 0, y = 0;
             if (csm) {
                 x = cou * 16u + k;
@@ -8919,7 +8964,13 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
                 x = k & 7u;
                 y = k >> 3u;
             }
-            g_dump_clut[next][(start + k) & 511u] = read_pixel_1x(f, x, y);
+            const std::uint32_t colour = read_pixel_1x(f, x, y);
+            if (quick) {
+                static std::uint64_t bad = 0, all = 0;
+                bad += g_dump_clut[next][(start + k) & 511u] != colour;
+                if (++all % 1000000u == 0) std::fprintf(stderr, "[clut] %llu colours checked, %llu different\n", static_cast<unsigned long long>(all), static_cast<unsigned long long>(bad));
+            }
+            g_dump_clut[next][(start + k) & 511u] = colour;
         }
     }
     if (track_ids()) id_clut(op.rec);

@@ -315,6 +315,11 @@ std::string with_low_res(const std::string &file_text, int on) { return with_lin
 std::string with_record_ask(const std::string &file_text, int on) { return with_line(file_text, "recordnote", std::string("record_note = ") + (on ? "on" : "off")); }
 std::string with_record_pictures(const std::string &file_text, int on) { return with_line(file_text, "recordpictures", std::string("record_pictures = ") + (on ? "on" : "off")); }
 std::string with_texture_packs(const std::string &file_text, int on) { return with_line(file_text, "texturepacks", std::string("texture_packs = ") + (on ? "on" : "off")); }
+const char *live_map_label_word(int what, int value) {
+    static const char *const kSize[] = {"small", "normal", "large", "huge"}, *const kColour[] = {"paper", "white", "yellow", "orange", "green", "cyan"}, *const kStyle[] = {"band", "outline", "shadow"};
+    const int n = what == 0 ? 4 : what == 1 ? 6 : 3;
+    return value < 0 || value >= n ? nullptr : what == 0 ? kSize[value] : what == 1 ? kColour[value] : kStyle[value];
+}
 const char *live_map_size_word(int size) {
     static const char *const w[] = {"off", "small", "medium", "large"};
     return w[size < 0 || size > 3 ? 0 : size];
@@ -334,8 +339,16 @@ std::string with_live_map(const std::string &file_text, const Config &c) {
     t = with_line(t, "livemapcar", std::string("live_map_car = ") + (c.live_map_car ? "on" : "off"));
     t = with_line(t, "livemapname", std::string("live_map_name = ") + (c.live_map_name ? "on" : "off"));
     t = with_line(t, "livemaplabels", std::string("live_map_labels = ") + (c.live_map_labels ? "on" : "off"));
+    t = with_line(t, "livemaplabelsize", std::string("live_map_label_size = ") + live_map_label_word(0, c.live_map_label_size));
+    t = with_line(t, "livemaplabelcolour", std::string("live_map_label_colour = ") + live_map_label_word(1, c.live_map_label_colour));
+    t = with_line(t, "livemaplabelstyle", std::string("live_map_label_style = ") + live_map_label_word(2, c.live_map_label_style));
+    t = with_line(t, "livemaplabelrange", "live_map_label_range = " + (c.live_map_label_range ? std::to_string(c.live_map_label_range) : std::string("all")));
     return with_line(t, "livemapopacity", "live_map_opacity = " + std::to_string(c.live_map_opacity));
 }
+std::string with_submit_thread(const std::string &file_text, int mode) {
+    return with_line(file_text, "submitthread", std::string("submit_thread = ") + (mode == 1 ? "on" : mode == 2 ? "off" : "auto"));
+}
+
 std::string with_tile_thread(const std::string &file_text, int mode) {
     return with_line(file_text, "tilethread", std::string("tile_thread = ") + (mode == 1 ? "on" : mode == 2 ? "off" : "auto"));
 }
@@ -1260,6 +1273,29 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             continue;
         }
         if (name == "keysversion") continue;   // v0.10.28 (with_new_defaults)
+        if (name == "livemaplabelsize" || name == "livemaplabelcolour" || name == "livemaplabelcolor" || name == "livemaplabelstyle") {   // v0.10.64
+            const std::string v = squash(value);
+            const int what = name == "livemaplabelsize" ? 0 : name == "livemaplabelstyle" ? 2 : 1;
+            int n = -1;
+            for (int k = 0; live_map_label_word(what, k); ++k) if (v == live_map_label_word(what, k)) n = k;
+            if (n < 0) { bad(std::string(what == 0 ? "live_map_label_size is small, normal, large or huge" : what == 1 ? "live_map_label_colour is paper, white, yellow, orange, green or cyan" : "live_map_label_style is band, outline or shadow") + ", ignored"); continue; }
+            (what == 0 ? config.live_map_label_size : what == 1 ? config.live_map_label_colour : config.live_map_label_style) = n;
+            continue;
+        }
+        if (name == "livemaplabelrange") {
+            const int n = squash(value) == "all" ? 0 : std::atoi(value.c_str());
+            if (n < 0 || n > 200) { bad("live_map_label_range is a distance in metres (5 to 200) or all, ignored"); continue; }
+            config.live_map_label_range = n;
+            continue;
+        }
+        if (name == "submitthread") {   // v0.10.64
+            const std::string v = squash(value);
+            if (v == "auto") config.submit_thread = 0;
+            else if (v == "on" || v == "1") config.submit_thread = 1;
+            else if (v == "off" || v == "0") config.submit_thread = 2;
+            else bad("submit_thread is auto, on or off, ignored");
+            continue;
+        }
         if (name == "tilethread") {   // v0.10.29: the tile helper thread
             const std::string v = squash(value);
             if (v == "auto") config.tile_thread = 0;

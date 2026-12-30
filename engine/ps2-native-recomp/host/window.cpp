@@ -88,6 +88,7 @@
 #include <cstring>
 #include <set>
 #include <string>
+#include <condition_variable>
 #include <thread>
 #include <vector>
 
@@ -406,7 +407,9 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kHiddenRow0 = static_cast<std::size_t>(-210),    // v0.10.57: kHiddenRow0 - n is kHiddenSwitches[n]
                       kLiveMapStaysRow = static_cast<std::size_t>(-201), kLiveMapScenesRow = static_cast<std::size_t>(-202),   // v0.10.57: Settings > Game
                       kLiveMapCarRow = static_cast<std::size_t>(-203), kLiveMapNameRow = static_cast<std::size_t>(-204),
-                      kLiveMapLabelsRow = static_cast<std::size_t>(-205);   // v0.10.60
+                      kLiveMapLabelsRow = static_cast<std::size_t>(-205),   // v0.10.60
+                      kLiveMapLabelLookRow0 = static_cast<std::size_t>(-70),   // v0.10.64: kLiveMapLabelLookRow0 - n: the names' size, colour, style and distance
+                      kSubmitThreadRow = static_cast<std::size_t>(-206);    // v0.10.64: pictures handed over on a thread of their own
 // v0.10.57: Settings > Debug "From the next start": the project's switches read once at the start (environment variables, docs/DEBUG.md),
 // kept in keys.ini debug_env and set to 1 when the game starts again (a variable already set by hand is left as it is)
 struct HiddenSwitch { const char *env, *label, *detail; };
@@ -758,6 +761,7 @@ bool in_skipped_scene();
 void keep_scene_request();
 void set_notice(const std::string &text);
 void set_live_map(int what, int d);
+std::string live_map_label_text(int what);
 void set_hud_show(int mode);
 void set_hud_after(int d);
 void set_hud_shape(bool kept);
@@ -1524,6 +1528,7 @@ bool game_font(const std::string &text, Tex &out) {
     return true;
 }
 
+int g_label_metres = 0;   // v0.10.64: the names' distance the map was last painted with
 bool showing() { return g_showing; }
 
 // a message window is up (the conversation's or a notice): the window at 0x629740, +0x18 its state
@@ -1636,6 +1641,8 @@ bool frame() {
     const bool changed = g_showing != visible || file != g_key || std::fabs(x - g_last_x) > 0.25f || std::fabs(y - g_last_y) > 0.25f || rebuilt ||
                          std::fabs(std::remainder(g_angle - g_view.angle, 6.2831853f)) > 0.01f ||
                          std::fabs(std::remainder(face - g_view.face, 6.2831853f)) > 0.03f || std::fabs(g_fade - g_fade_shown) > 0.02f ||
+                         quickmenu::Menu::live_map_settling() || g_view.label_size != g_keys.live_map_label_size || g_view.label_colour != g_keys.live_map_label_colour ||
+                         g_view.label_style != g_keys.live_map_label_style || g_label_metres != g_keys.live_map_label_range || (g_view.labels != nullptr) != (g_keys.live_map_labels != 0) ||
                          g_view.size != g_keys.live_map || g_view.zoom != g_keys.live_map_zoom || g_view.corner != g_keys.live_map_corner ||
                          g_view.opacity != static_cast<int>(g_keys.live_map_opacity * g_fade) || g_view.title.empty() == (g_keys.live_map_name && !g_title.empty());   // (v0.10.57: the opacity and the name's bar changed while it stood still)
     g_showing = visible;
@@ -1645,9 +1652,12 @@ bool frame() {
     if (visible && (fade_now - painted_at < 33 || ++g_paint_wait < 2) && file == g_key && !rebuilt && std::fabs(g_fade - g_fade_shown) < 0.2f) return false;
     painted_at = fade_now;
     g_paint_wait = 0;
+    g_label_metres = g_keys.live_map_label_range;
     g_key = file, g_last_x = x, g_last_y = y, g_fade_shown = g_fade;
     g_view.art = &p.px;
-    g_view.labels = &p.labels;
+    g_view.labels = g_keys.live_map_labels ? &p.labels : nullptr;
+    g_view.label_size = g_keys.live_map_label_size, g_view.label_colour = g_keys.live_map_label_colour, g_view.label_style = g_keys.live_map_label_style;
+    g_view.label_range = static_cast<float>(g_keys.live_map_label_range) * f32(rec + 4) / std::max(0.001f, f32(rec));   // (page units a metre: hero_on_page)
     const Tex *sheet = shared(13004);
     g_view.paper = sheet ? &sheet->px : nullptr, g_view.paper_w = sheet ? sheet->w : 0, g_view.paper_h = sheet ? sheet->h : 0;
     g_view.ring = shared(13100), g_view.arrow = shared(13101), g_view.bar = shared(13301), g_view.compass = shared(13306);
@@ -2233,6 +2243,95 @@ void remember_keys_time() {
     if (!error) g_keys_time = t;
 }
 
+// v0.10.64: keys.ini written on a thread of its own. The recordings of December 30 have 18 saves of the live map's settings that failed
+// ("the file is used by another process"), each after 20 tries 50 ms apart on the window's thread, which draws the game: the game stood
+// still for a second each time (1 picture a second in a slow report) and the setting was gone at the next start. Changes made one after
+// another become one write; a file that stays held is written in place (its own contents, no rename), and tried again later if that
+// fails too. The changes themselves are in g_keys at once, as before.
+namespace keys_writer {
+struct State {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::string text, what;      // the newest whole file, and what changed last
+    bool dirty = false, busy = false, started = false;
+    std::atomic<bool> saved{false};   // a write ended: the window's thread takes the file's new time (its own write is no change to read back)
+};
+State &state() {
+    static State *s = new State;   // (never freed: the thread is detached)
+    return *s;
+}
+bool write_in_place(const std::string &text) {
+    std::FILE *f = ps2::os::open(g_keys_path, "r+b");
+    if (!f) return false;
+    const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size() && std::fflush(f) == 0;
+    bool cut = false;
+#ifdef _WIN32
+    cut = _chsize(_fileno(f), static_cast<long>(text.size())) == 0;
+#else
+    cut = ftruncate(fileno(f), static_cast<off_t>(text.size())) == 0;
+#endif
+    return std::fclose(f) == 0 && ok && cut;
+}
+void loop() {
+    State &s = state();
+    std::unique_lock<std::mutex> lock(s.mutex);
+    for (;;) {
+        s.cv.wait(lock, [&] { return s.dirty; });
+        s.cv.wait_for(lock, std::chrono::milliseconds(150), [] { return false; });   // (a value held down: its steps are one write)
+        const std::string text = s.text, what = s.what;
+        s.dirty = false, s.busy = true;
+        lock.unlock();
+        std::string why;
+        bool ok = ps2::os::replace_file(g_keys_path, text.data(), text.size(), &why);
+        if (!ok && write_in_place(text)) {
+            ok = true;
+            std::fprintf(stderr, "[keys] keys.ini is held by another program (%s): written in place\n", why.c_str());
+        }
+        lock.lock();
+        s.busy = false;
+        if (ok) s.saved = true;
+        else if (!s.dirty) {
+            static int told = 0;
+            if (told++ < 5) std::fprintf(stderr, "[keys] cannot write %s (%s): the %s is kept in the game and written again in 2 s\n", g_keys_path.c_str(), why.c_str(), what.c_str());
+            s.cv.wait_for(lock, std::chrono::seconds(2), [&] { return s.dirty; });
+            s.dirty = true;   // (the newest text)
+        }
+        s.cv.notify_all();
+    }
+}
+void put(std::string text, const char *what) {
+    State &s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.text = std::move(text), s.what = what, s.dirty = true;
+    if (!s.started) {
+        s.started = true;
+        std::thread(loop).detach();
+        ps2::os::at_exit([] {   // the last change is on the disk before the program ends (3 s at most)
+            State &e = state();
+            std::unique_lock<std::mutex> hold(e.mutex);
+            e.cv.notify_all();
+            e.cv.wait_for(hold, std::chrono::seconds(3), [&] { return !e.dirty && !e.busy; });
+        });
+    }
+    s.cv.notify_all();
+}
+// a text not on the disk yet (then it, not the file, is what the next change starts from)
+bool waiting(std::string &text) {
+    State &s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (!s.dirty && !s.busy) return false;
+    text = s.text;
+    return true;
+}
+// the window's thread, before it looks for a change made by hand: true while a write of its own is on its way
+bool settle() {
+    State &s = state();
+    if (s.saved.exchange(false)) remember_keys_time();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    return s.dirty || s.busy;
+}
+}  // namespace keys_writer
+
 void sound_settings_changed();
 
 // Reads keys.ini; writes it with the defaults when it is missing. A line that cannot be read is logged and ignored.
@@ -2338,6 +2437,10 @@ void load_keys() {
             g_tile_thread_started = g_keys.tile_thread == 1 ? "on" : "off";
         } else g_tile_thread_started = "auto";
     }
+    if (static bool submit_set = false; !submit_set) {   // v0.10.64: as the tile helper above
+        submit_set = true;
+        if (g_keys.submit_thread && ps2::os::env("PS2_GPU_SUBMIT_THREAD").empty()) ps2::os::set_env("PS2_GPU_SUBMIT_THREAD", g_keys.submit_thread == 1 ? "1" : "0");
+    }
     ps2::set_char_light(g_keys.char_light);   // v0.10.29   // v0.10.29: kept in keys.ini (the merge left it for one run)
     ps2::set_deinterlace_mode(config.deinterlace);
     if (!g_look_forced && config.look >= 0) g_look = config.look;
@@ -2352,6 +2455,7 @@ void load_keys() {
 
 // when the window gets the focus back, and when the key card opens: pick up changes the player made to keys.ini
 void reload_keys_if_changed() {
+    if (keys_writer::settle()) return;   // v0.10.64: our own write is on its way, not a change made by hand
     if (g_keys_path.empty()) return;
     std::error_code error;
     const auto t = std::filesystem::last_write_time(ps2::os::path(g_keys_path), error);
@@ -2859,7 +2963,7 @@ void open_box_page(int r) {
     g_boxed_row = r, g_boxed_top = 0;
     g_notice_text.clear(), g_recomp_note.clear();   // v0.10.40: a note from the last page is not this page's help
     open_menu(r == 1 ? "the pause box: SETTINGS" : r == 2 ? "the pause box: CONTROLS" : "the pause box: DEBUG");
-    if (r == 1) g_menu.open_native();
+    if (r == 1) g_menu.open_native(), g_menu.set_flow(g_boxed);
     else if (r == 2) { g_menu.open_native_keys(); g_key_note.clear(); }
     else g_menu.open_native_tab(quickmenu::Menu::kDebugTab);
     // (without the pages' words: the panel in the pause box's look, skin 3; v0.10.36 gave it the Options screen's, skin 2)
@@ -3140,7 +3244,9 @@ void poll_port(int port) {
 void rewrite_keys_file(const std::function<std::string(const std::string &)> &change, const char *what) {
     if (g_keys_path.empty()) return;
     std::string text;
-    if (std::FILE *f = ps2::os::open(g_keys_path, "rb")) {
+    if (keys_writer::waiting(text)) {
+        // the newest text is still on its way to the disk: this change goes on top of it
+    } else if (std::FILE *f = ps2::os::open(g_keys_path, "rb")) {
         char buffer[4096];
         std::size_t n;
         while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0) text.append(buffer, n);
@@ -3150,13 +3256,8 @@ void rewrite_keys_file(const std::function<std::string(const std::string &)> &ch
     }
     text = change(text);
     // v0.10.14: written whole beside it and then put in its place (os::replace_file): a crash or a power cut while writing
-    // leaves the old keys.ini, never half of one
-    std::string why;
-    if (ps2::os::replace_file(g_keys_path, text.data(), text.size(), &why)) {
-        remember_keys_time();
-    } else {
-        std::fprintf(stderr, "[keys] cannot write %s (%s): the %s is kept until the game closes\n", g_keys_path.c_str(), why.c_str(), what);
-    }
+    // leaves the old keys.ini, never half of one. v0.10.64: on a thread of its own (keys_writer)
+    keys_writer::put(std::move(text), what);
 }
 
 // F2: the next look (step -1: the one before, from the quick menu). The title says which one, and the choice goes into keys.ini (the
@@ -3605,6 +3706,8 @@ void menu_paint(bool show_again) {
                 debug_row(kTileThreadRow, "Tile lists on a helper", std::string("<  ") + (g_keys.tile_thread == 1 ? "on" : g_keys.tile_thread == 2 ? "off" : "auto") + "  >",
                           std::string("GPU: build the tile lists on a helper thread, from the next start (auto: on with Linux, off with Windows; now ") +
                               (g_tile_thread_started ? g_tile_thread_started : "auto") + ")");
+                debug_row(kSubmitThreadRow, "Pictures sent on a helper", std::string("<  ") + (g_keys.submit_thread == 1 ? "on" : g_keys.submit_thread == 2 ? "off" : "auto") + "  >",
+                          "GPU: hand each picture to the graphics card on a helper thread, from the next start (auto: on from 12 logical processors)");
 #ifdef PS2_GPU
                 if (g_gpu_present) debug_row(kBenchRow, "Measure one frame", "measure", "GPU: measure one frame's work (by kind and per draw, into the log)");
                 if (g_gpu_present && ps2::texture_replacing()) {
@@ -3659,6 +3762,12 @@ void menu_paint(bool show_again) {
                 debug_row(kLiveMapOpacityRow, "Live map opacity", "<  " + std::to_string(k.live_map_opacity) + " %  >", "Live map opacity: how see-through it is (40 to 100 %)");
                 debug_row(kLiveMapNameRow, "Live map name", on_off(k.live_map_name != 0), "Live map name: the floor's name in a bar along its top");
                 debug_row(kLiveMapLabelsRow, "Live map notes' names", on_off(k.live_map_labels != 0), "Live map notes' names: each point's name beside its note (\"Table 9\", \"Kitchen\"), as the map screen names it");
+                if (k.live_map_labels) {
+                    debug_row(kLiveMapLabelLookRow0, "Names' size", "<  " + live_map_label_text(0) + "  >", "Live map names' size: small, normal, large or huge");
+                    debug_row(kLiveMapLabelLookRow0 - 1, "Names' colour", "<  " + live_map_label_text(1) + "  >", "Live map names' colour: paper, white, yellow, orange, green or cyan");
+                    debug_row(kLiveMapLabelLookRow0 - 2, "Names' style", "<  " + live_map_label_text(2) + "  >", "Live map names' style: on a dark band, outlined, or with a shadow");
+                    debug_row(kLiveMapLabelLookRow0 - 3, "Names shown", "<  " + live_map_label_text(3) + "  >", "Live map names shown: every one on the sheet, or only those within so many metres of the hero");
+                }
                 debug_row(kLiveMapShowRow, "Live map shows", std::string(k.live_map_show ? "<  moving  >" : "<  always  >"), "Live map shows: while the hero moves, or always");
                 if (k.live_map_show)
                     debug_row(kLiveMapStaysRow, "Live map stays", "<  " + std::to_string(k.live_map_after) + " s  >", "Live map stays: the seconds it stays once he stops");
@@ -5037,6 +5146,11 @@ void native_option_rows() {
              [](int d) { set_live_map(10, d); });
         spin("Live map notes", "Each point's name beside its note", [] { return std::string(g_keys.live_map_labels ? "NAMED" : "PLAIN"); },
              [](int d) { set_live_map(11, d); });
+        if (g_keys.live_map_labels) {   // v0.10.64
+            static const char *const kLook[4][2] = {{"Names size", "How big the points' names are"}, {"Names colour", "The colour of the points' names"},
+                                                    {"Names style", "On a dark band, outlined, or with a shadow"}, {"Names shown", "Every name on the sheet, or only those near the hero"}};
+            for (int n = 0; n < 4; ++n) spin(kLook[n][0], kLook[n][1], [n] { return nopt::upper(live_map_label_text(n)); }, [n](int d) { set_live_map(12 + n, d); });
+        }
         spin("Live map floor parts", "Every part of the floor, or the parts found (as the game's map screen)", [] { return std::string(livemap::g_all ? "EVERY PART" : "FOUND"); },
              [](int) {
                  livemap::g_all = !livemap::g_all;
@@ -5156,6 +5270,12 @@ void set_hud_after(int d) {
     set_notice(g_recomp_note);
 }
 
+// v0.10.64: the names' settings in words: 0 the size, 1 the colour, 2 the style, 3 how near the hero has to be
+std::string live_map_label_text(int what) {
+    const keymap::Config &k = g_keys;
+    if (what == 3) return k.live_map_label_range ? "within " + std::to_string(k.live_map_label_range) + " m" : std::string("all");
+    return keymap::live_map_label_word(what, what == 0 ? k.live_map_label_size : what == 1 ? k.live_map_label_colour : k.live_map_label_style);
+}
 // rawdanger-recomp v0.10.28: the live map's settings, kept in keys.ini: what 0 size (off, small, medium, large), 1 zoom (1 to 3),
 // 2 corner, 3 opacity (40 to 100 by 10); d the step (+1 / -1)
 void set_live_map(int what, int d) {
@@ -5173,10 +5293,21 @@ void set_live_map(int what, int d) {
         k.live_map_labels = !k.live_map_labels;
         for (auto &page : livemap::g_pages) page.second.flags_hash = ~0ull;
     }
+    else if (what >= 12 && what <= 14) {   // v0.10.64: the names' size, colour and style
+        int &v = what == 12 ? k.live_map_label_size : what == 13 ? k.live_map_label_colour : k.live_map_label_style;
+        const int n = what == 12 ? 4 : what == 13 ? 6 : 3;
+        v = (v + d + n) % n;
+    } else if (what == 15) {
+        static constexpr int kMetres[5] = {5, 10, 20, 40, 0};
+        int at = 4;
+        for (int i = 0; i < 5; ++i) if (kMetres[i] == k.live_map_label_range) at = i;
+        k.live_map_label_range = kMetres[(at + d + 5) % 5];
+    }
     else k.live_map_opacity = 40 + ((std::clamp(k.live_map_opacity, 40, 100) - 40) / 10 + d + 7) % 7 * 10;   // (v0.10.57: 40 to 100, wraps round: Enter alone was stuck at 100)
     rewrite_keys_file([](const std::string &t) { return keymap::with_live_map(t, g_keys); }, "live map");
     g_recomp_note = std::string("Live map: ") + keymap::live_map_size_word(k.live_map) + ", zoom " + std::to_string(k.live_map_zoom) + ", " +
                     keymap::live_map_corner_word(k.live_map_corner) + ", " + std::to_string(k.live_map_opacity) + " %";
+    if (what >= 12 && what <= 15) g_recomp_note = std::string("Live map names: ") + live_map_label_text(what - 12);
 }
 
 #ifdef PS2_GPU
@@ -5715,6 +5846,12 @@ void menu_command(quickmenu::Command c, int step) {
             set_wet_sheen(!g_keys.wet_sheen);
             break;
         }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSubmitThreadRow) {
+            g_keys.submit_thread = (g_keys.submit_thread + 1) % 3;
+            rewrite_keys_file([](const std::string &t) { return keymap::with_submit_thread(t, g_keys.submit_thread); }, "submit thread");
+            g_recomp_note = "The picture helper thread changes from the next start";
+            break;
+        }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kTileThreadRow) {
             g_keys.tile_thread = (g_keys.tile_thread + 1) % 3;
             rewrite_keys_file([](const std::string &t) { return keymap::with_tile_thread(t, g_keys.tile_thread); }, "tile thread");
@@ -5737,7 +5874,8 @@ void menu_command(quickmenu::Command c, int step) {
             const std::size_t sec = g_recomp_row_section[row];
             const int what = sec == kLiveMapRow ? 0 : sec == kLiveMapZoomRow ? 1 : sec == kLiveMapCornerRow ? 2 : sec == kLiveMapOpacityRow ? 3
                              : sec == kLiveMapTurnRow ? 5 : sec == kLiveMapShowRow ? 6 : sec == kLiveMapStaysRow ? 7 : sec == kLiveMapScenesRow ? 8
-                             : sec == kLiveMapCarRow ? 9 : sec == kLiveMapNameRow ? 10 : sec == kLiveMapLabelsRow ? 11 : -1;
+                             : sec == kLiveMapCarRow ? 9 : sec == kLiveMapNameRow ? 10 : sec == kLiveMapLabelsRow ? 11
+                             : sec <= kLiveMapLabelLookRow0 && sec >= kLiveMapLabelLookRow0 - 3 ? 12 + static_cast<int>(kLiveMapLabelLookRow0 - sec) : -1;
             if (what >= 0) {
                 set_live_map(what, 1);
                 break;
@@ -7034,6 +7172,20 @@ std::string emulation_waits_text(std::uint64_t frames) {
     return text;
 }
 
+// v0.10.64: the drawing thread's time a picture in the calls that hand its work to the graphics library (card_wait.hpp)
+std::string g_loads_now, g_waits_now;   // the last second's (show_speed)
+std::string hand_over_text(std::uint64_t frames) {
+    static std::uint64_t before[ps2::card_wait::kStages] = {};
+    std::string out = "drawing thread, a picture:";
+    for (int i = 0; i < ps2::card_wait::kStages; ++i) {
+        const std::uint64_t ns = ps2::card_wait::stage_ns(i).load(std::memory_order_relaxed);
+        char part[80];
+        std::snprintf(part, sizeof part, "%s %s %.2f ms", i ? "," : "", ps2::card_wait::stage_name(i), static_cast<double>(ns - before[i]) / 1e6 / static_cast<double>(std::max<std::uint64_t>(frames, 1)));
+        before[i] = ns, out += part;
+    }
+    return out;
+}
+
 // rawdanger-recomp v0.10.40: the AUTO resolution follows the graphics card. AUTO starts at the screen's own (its height / 448); when the
 // game runs slower than the TV's rate for 2 s while the drawing thread waits for the card (the card is the limit, not the processor),
 // one step lower; after 12 s at full rate with the card mostly idle, one step back up, never above the screen's. A step up that was slow
@@ -7140,8 +7292,8 @@ void slow_watchdog(double window_fps, const std::string &cpu_gpu) {
     char line[320];
     std::snprintf(line, sizeof line, "frame %llu: %.1f console frames/s, game steps %.1f of %.0f, window %.1f fps, CPU/GPU %s, %.0f shapes a frame, culling %llu box tests %llu out this second, threads %s",
                   static_cast<unsigned long long>(frame), vblanks, step_rate, want_steps, window_fps, cpu_gpu.c_str(), drawn,
-                  static_cast<unsigned long long>(tests), static_cast<unsigned long long>(hidden), ps2::os::thread_loads().substr(0, 140).c_str());
-    g_slow_history.push_back(line);
+                  static_cast<unsigned long long>(tests), static_cast<unsigned long long>(hidden), g_loads_now.substr(0, 140).c_str());
+    g_slow_history.push_back(std::string(line) + "; " + g_waits_now);
     while (g_slow_history.size() > 20) g_slow_history.pop_front();
     if (!g_keys.slow_watch) return;
     // v0.10.57 (a report: "the game made 0 of its 60 steps", 57 console frames a second): no steps at all at full speed is the game
@@ -7197,6 +7349,10 @@ void show_speed() {
     const double seconds = static_cast<double>(now - start) / static_cast<double>(SDL_GetPerformanceFrequency());
     if (seconds < 1.0) return;
     const double cpu = process_cpu_seconds(), gpu = ps2::gpu_busy_ms();
+    // v0.10.64: each second's numbers are taken once, here: the slow lines read them only now and then, and showed the waits of all the
+    // seconds since the last such line as if they were one second's, and no threads at all (the watchdog had just asked)
+    g_loads_now = ps2::os::thread_loads();
+    g_waits_now = emulation_waits_text(frames) + "; " + hand_over_text(frames);
     char title[192];
     const double queued = queued_ms();
     char stretched[40] = "";  // "audio 62 ms" is the game's sound waiting; when it is played slower, by how much
@@ -7262,21 +7418,21 @@ void show_speed() {
         }
         g_stats_rows.push_back({"Frame", std::to_string(ps2::frame_count())});
         // v0.10.22: each thread's share of a core (the one near 100 % is what holds the frame rate back)
-        const std::string loads = ps2::os::thread_loads();
+        const std::string &loads = g_loads_now;
         if (!loads.empty()) {
             std::string shown = loads;
             if (shown.size() > 60) shown = shown.substr(0, shown.rfind(',', 60));
             g_stats_rows.push_back({"Threads", shown});
-            const std::string waits = emulation_waits_text(frames);
+            const std::string &waits = g_waits_now;
             g_stats_rows.push_back({"Waits", waits.substr(waits.find(':') + 2, 60)});
             std::fprintf(stderr, "[threads] frame %llu: %s; %s\n", static_cast<unsigned long long>(ps2::frame_count()), loads.c_str(), waits.c_str());
         }
         menu_paint(true);
     } else if (static const bool log = std::getenv("PS2_THREADS_LOG") != nullptr; log || ps2::report_recording()) {   // (and in F9's log)
-        const std::string loads = ps2::os::thread_loads();
+        const std::string &loads = g_loads_now;
         if (!loads.empty())
             std::fprintf(stderr, "[threads] frame %llu: %.1f fps, %s; %s\n", static_cast<unsigned long long>(ps2::frame_count()), static_cast<double>(frames) / seconds, loads.c_str(),
-                         emulation_waits_text(frames).c_str());
+                         g_waits_now.c_str());
     } else if (static_cast<double>(frames) / seconds < 54.0 && frames >= 10 && !g_menu.is_open() && !no_limit() && ps2::frame_count() > 600) {
         // v0.10.35: a slow second while playing is written down (at most one line in 5 s, 200 in all): what each thread did, what the
         // game waited for, how busy the graphics card was and how long the drawing thread waited for it. Until now these lines came
@@ -7286,10 +7442,10 @@ void show_speed() {
         const std::uint64_t f = ps2::frame_count();
         if (told < 200 && f > told_at + 300) {
             told_at = f, ++told;
-            const std::string loads = ps2::os::thread_loads();
+            const std::string &loads = g_loads_now;
             std::fprintf(stderr, "[slow] frame %llu: %.1f fps at %dx, graphics card busy %.0f%%, the drawing thread waited for it %.0f%%, CPU %.0f%%; %s; %s\n",
                          static_cast<unsigned long long>(f), static_cast<double>(frames) / seconds, g_scale_now, (gpu - gpu_start) / (seconds * 10.0),
-                         (ps2::card_wait::total_seconds() - card_start) / seconds * 100.0, (cpu - cpu_start) / seconds * 100.0, loads.c_str(), emulation_waits_text(frames).c_str());
+                         (ps2::card_wait::total_seconds() - card_start) / seconds * 100.0, (cpu - cpu_start) / seconds * 100.0, loads.c_str(), g_waits_now.c_str());
         }
     }
     const double card = ps2::card_wait::total_seconds();

@@ -104,7 +104,11 @@ struct Config {
     int live_map = 2, live_map_zoom = 1, live_map_corner = 1, live_map_opacity = 100;   // (v0.10.57: top left by default)
     int live_map_name = 1;   // v0.10.57: keys.ini live_map_name = on / off: the floor's name in its bar along the live map's top
     int live_map_labels = 1; // v0.10.60: keys.ini live_map_labels = on / off: the points' names beside their notes
+    // v0.10.64: the names' look: live_map_label_size = small / normal / large / huge, live_map_label_colour = paper / white / yellow / orange /
+    // green / cyan, live_map_label_style = band / outline / shadow, live_map_label_range = 5 / 10 / 20 / 40 (metres) or all
+    int live_map_label_size = 1, live_map_label_colour = 0, live_map_label_style = 0, live_map_label_range = 0;
     int live_map_turn = 1;   // keys.ini live_map_turn = player (the drawing turns, where he faces is up) / north
+    int submit_thread = 0;   // v0.10.64: keys.ini submit_thread = auto / on / off (0 / 1 / 2): pictures handed to the graphics card on a thread of their own, from the next start
     int tile_thread = 0;     // v0.10.29: keys.ini tile_thread = auto / on / off (0 / 1 / 2): the GPU's tile lists built on a helper thread, from the next start
     int fog = 0;             // v0.10.29: keys.ini fog = game / light / off (the GS's distance fog)
     int hand_light = 1;      // v0.10.63: keys.ini hand_light = soft / game (the flashlight's and the lanterns' light per pixel, or flat as the game lays it)
@@ -202,6 +206,7 @@ std::string with_wet_sheen(const std::string &file_text, int on);
 std::string with_hand_light(const std::string &file_text, int soft);   // v0.10.63: the 'hand_light' line (soft / game)
 std::string with_crowd_cards(const std::string &file_text, int upright);   // v0.10.62: the 'crowd_cards' line (upright / game)
 std::string with_fog(const std::string &file_text, int mode);   // v0.10.29: the 'fog' line (game / light / off)   // v0.10.29: the 'wet_sheen' line (on / off)
+std::string with_submit_thread(const std::string &file_text, int mode);   // v0.10.64: the 'submit_thread' line (auto / on / off)
 std::string with_tile_thread(const std::string &file_text, int mode);   // v0.10.29: the 'tile_thread' line (auto / on / off)   // v0.10.29: the 'rim_light' line (off / soft / strong)
 std::string with_char_light(const std::string &file_text, int soft);   // v0.10.29: the 'character_light' line (soft / game)   // v0.10.29: the 'hud' line (moving / always)   // v0.10.29 (ai_voices before)
 std::string with_overscan(const std::string &file_text, int preset);  // the 'overscan' line (off, 3, 5, 7, 10)
@@ -212,6 +217,7 @@ std::string with_slow_watch(const std::string &file_text, int on);   // v0.10.43
 std::string with_record_pictures(const std::string &file_text, int on);
 std::string with_texture_packs(const std::string &file_text, int on);
 std::string with_live_map(const std::string &file_text, const Config &config);   // the four live_map lines
+const char *live_map_label_word(int what, int value);   // v0.10.64: 0 the size, 1 the colour, 2 the style (nullptr past the last)
 const char *live_map_size_word(int size);    // "off", "small", "medium", "large"
 const char *live_map_corner_word(int corner);   // "top right", ...
 std::string without_old_roll(const std::string &file_text);

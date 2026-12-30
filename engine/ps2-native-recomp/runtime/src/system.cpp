@@ -2835,7 +2835,14 @@ void write() {
     if (!on()) return;
     if (pages_patched()) {
         if (write_page()) return;
-        put_geometry(kGame);   // (also before the box first shows: the words are 0 until written)
+        // v0.10.64 (a recording: "exit button is bugged"): "Do you wish to exit?" (the box's state 2, +0x8C) has a frame of its own size
+        // but its Yes and No go through the same drawer as the list: with the wider list's column they stood left of the frame. The
+        // game's own column and arrow while it asks
+        const std::uint32_t box = ld32(kObject);
+        const bool asking = box >= 0x100000u && box < 0x2000000u && ld32(box + 0x8C) == 2u;
+        Geometry g = kGame;
+        if (asking) g.column = 0x11, g.first = 0xD, g.cursor_x = 0x100;
+        put_geometry(g);   // (also before the box first shows: the words are 0 until written)
         if (g_title_was) st32(kTitleText, g_title_was), g_title_was = 0;
     }
     static bool texts = false;
