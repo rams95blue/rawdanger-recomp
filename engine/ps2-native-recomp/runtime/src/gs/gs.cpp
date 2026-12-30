@@ -2075,6 +2075,96 @@ bool step(const State &s, std::uint64_t attr) {
 }
 }  // namespace rdfilter
 
+// rawdanger-recomp v0.10.63: the hand lamps' light (docs/GRAPHICS.md, "The hand lamps"). The game turns the depth buffer over, draws
+// the lamp's volume (a cone, an egg) into the picture's alpha as a stencil, turns the depth back and lays ONE flat colour on every
+// pixel inside: x3 for a flashlight, + (16, 14, 12) for a lantern. No falloff, no angle, a hard edge. With the setting on, that
+// full-screen sprite (drawn as 32-pixel strips) is left out and gs.wgsl hand_light works the light out for every sample from the depth.
+namespace handlamp {
+std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_HAND_LIGHT"); return v ? std::atoi(v) : 1; }()};
+std::atomic<std::uint64_t> g_lit{0};
+constexpr int kHead = 17, kEach = 13;
+float g_data[kHead + 4 * kEach] = {};
+int g_n = 0;
+unsigned g_used = 0;       // lamps already lit in this picture (a bit each)
+bool g_group = false;      // the strips of a sprite being left out
+void take(const float *d, int n) {
+    if (n < kHead || n > static_cast<int>(sizeof g_data / 4)) return;
+    std::memcpy(g_data, d, static_cast<std::size_t>(n) * 4);
+    g_n = static_cast<int>(d[16]), g_used = 0;
+}
+#ifdef PS2_GPU
+bool inverse(const double (&m)[4][4], double (&o)[4][4]) {
+    double a[4][8];
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 8; ++c) a[r][c] = c < 4 ? m[r][c] : (c - 4 == r ? 1.0 : 0.0);
+    for (int i = 0; i < 4; ++i) {
+        int p = i;
+        for (int r = i + 1; r < 4; ++r) if (std::fabs(a[r][i]) > std::fabs(a[p][i])) p = r;
+        if (std::fabs(a[p][i]) < 1e-12) return false;
+        if (p != i) for (int c = 0; c < 8; ++c) std::swap(a[p][c], a[i][c]);
+        const double d = 1.0 / a[i][i];
+        for (double &v : a[i]) v *= d;
+        for (int r = 0; r < 4; ++r) if (r != i) { const double f = a[r][i]; for (int c = 0; c < 8; ++c) a[r][c] -= f * a[i][c]; }
+    }
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) o[r][c] = a[r][4 + c];
+    return true;
+}
+#endif
+// a draw: false when it is one of the lamp's strips (its light is done here)
+bool step(const State &s, std::uint64_t attr) {
+    if (!g_n || g_mode.load(std::memory_order_relaxed) != 1) return true;
+#ifdef PS2_GPU
+    if (!gpu_on() || cpu_raster()) return true;
+    const Context &c = s.ctx[(attr >> 9) & 1u];
+    const std::uint32_t abcd = static_cast<std::uint32_t>(c.alpha) & 0xFFu, fix = static_cast<std::uint32_t>(c.alpha >> 32) & 0xFFu;
+    const std::uint32_t fbw = static_cast<std::uint32_t>(c.frame >> 16) & 0x3Fu;
+    // a flat blended sprite on the colours only, where the alpha's top bit is set (DATE 1, DATM 1)
+    const bool lamp = (attr & 7u) == 6 && !(attr & 0x10u) && (attr & 0x40u) && fbw >= 8 && ((c.frame >> 24) & 0x3Fu) == 0 &&
+                      static_cast<std::uint32_t>(c.frame >> 32) == 0xFF000000u && ((c.test >> 14) & 1u) &&
+                      (abcd == (0u | 2u << 2 | 2u << 4 | 1u << 6) || abcd == (1u | 2u << 2 | 0u << 4 | 1u << 6));
+    if (!lamp) { g_group = false; return true; }
+    if (g_group) return false;   // the next strips
+    const auto &v = s.queue[1];
+    int at = -1;
+    // (two rounds: a lamp not lit in this picture yet, then any of that colour, so a picture sent without news of its lamps never falls
+    // back to the flat light for one frame)
+    for (int j = 0; j < 2 * g_n && at < 0; ++j) {
+        const int i = j % g_n;
+        const float *l = g_data + kHead + i * kEach;
+        if ((j >= g_n || !(g_used >> i & 1u)) && l[7] == v.r && l[8] == v.g && l[9] == v.b && (l[11] == 2.0f || l[11] == 5.0f)) at = i;
+    }
+    if (at < 0 || ((abcd & 3u) == 0u && fix != 0x80u)) return true;   // not a lamp this knows: the game's way
+    const float *l = g_data + kHead + at * kEach;
+    double m[4][4], inv[4][4];
+    for (int r = 0; r < 4; ++r) for (int k = 0; k < 4; ++k) m[r][k] = g_data[r * 4 + k];
+    // the world measured from the lamp, the screen from the picture's corner
+    for (int k = 0; k < 4; ++k) m[3][k] += l[0] * m[0][k] + l[1] * m[1][k] + l[2] * m[2][k];
+    const double ox = static_cast<double>(c.xyoffset & 0xFFFFu) / 16.0, oy = static_cast<double>((c.xyoffset >> 32) & 0xFFFFu) / 16.0;
+    for (int r = 0; r < 4; ++r) m[r][0] -= ox * m[r][3], m[r][1] -= oy * m[r][3];
+    if (!inverse(m, inv)) return true;
+    std::uint32_t p[64] = {static_cast<std::uint32_t>(c.frame & 0x1FFu) * 32u, fbw, fbw * 64u, 448u, static_cast<std::uint32_t>(c.zbuf & 0x1FFu) * 32u,
+                           0x30u | (static_cast<std::uint32_t>(c.zbuf >> 24) & 0xFu), l[11] == 2.0f ? 0u : 1u};
+    const auto put = [&](int i, double x) { const float f = static_cast<float>(x); std::memcpy(p + i, &f, 4); };
+    for (int r = 0; r < 4; ++r) for (int k = 0; k < 4; ++k) put(8 + r * 4 + k, inv[r][k]);
+    for (int k = 0; k < 3; ++k) put(24 + k, l[3 + k]);
+    put(27, l[6]);
+    for (int k = 0; k < 3; ++k) put(28 + k, l[7 + k]);
+    static const std::array<float, 4> tune = [] {   // PS2_HAND_LIGHT_TUNE="strength,reach,width,spill" (tests)
+        std::array<float, 4> t = {1.0f, 1.0f, 1.0f, 1.0f};
+        if (const char *e = std::getenv("PS2_HAND_LIGHT_TUNE")) std::sscanf(e, "%f,%f,%f,%f", &t[0], &t[1], &t[2], &t[3]);
+        return t;
+    }();
+    for (int k = 0; k < 4; ++k) put(32 + k, tune[static_cast<std::size_t>(k)]);
+    gpu::hand_light(p);
+    g_used |= 1u << at, g_group = true;
+    g_lit.fetch_add(1, std::memory_order_relaxed);
+    return false;
+#else
+    (void)s, (void)attr;
+    return true;
+#endif
+}
+}  // namespace handlamp
+
 // Inlined into the PACKED run (write_packed_run): as a call of its own it cost the ship about 0.15 ms of the drawing thread a frame.
 
 
@@ -2697,6 +2787,11 @@ bool reshape(State &s, int strength_setting) {
         std::uint64_t attr = s.prim;
         if (!(s.prmodecont & 1u)) attr = (s.prim & 7u) | (s.prmode & ~7ull);
         draw = rdfilter::step(s, attr);
+    }
+    if (draw && handlamp::g_n) [[unlikely]] {   // v0.10.63
+        std::uint64_t attr = s.prim;
+        if (!(s.prmodecont & 1u)) attr = (s.prim & 7u) | (s.prmode & ~7ull);
+        draw = handlamp::step(s, attr);
     }
     if (draw && (ui::g_on.load(std::memory_order_relaxed) || ui::g_for_frames.load(std::memory_order_relaxed))) [[unlikely]] ui::add(s, needed);
 #ifdef PS2_GPU
@@ -4323,6 +4418,13 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             break;
         }
 #endif
+        case queue::kHandLamp: {   // v0.10.63
+            float d[17 + 4 * 13] = {};
+            const std::uint32_t n = std::min<std::uint32_t>(h.arg0, sizeof d / 4);
+            std::memcpy(d, payload, n * 4u);
+            handlamp::take(d, static_cast<int>(n));
+            break;
+        }
         case queue::kRenderer: serve_renderer(h.arg0 != 0); break;
         case queue::kIdle:
             flush_and_wait();
@@ -4827,6 +4929,12 @@ void set_wet_look_others(float amount, const float *capsules, int count) {
 }
 void set_fog(int mode) { if (mode != ps2::gs::g_fog_mode.load(std::memory_order_relaxed)) ps2::gs::make_fog_lut(std::clamp(mode, 0, 2)); }
 int fog() { return ps2::gs::g_fog_mode.load(std::memory_order_relaxed); }
+void set_hand_light(int mode) { ps2::gs::handlamp::g_mode = mode ? 1 : 0; }
+int hand_light() { return ps2::gs::handlamp::g_mode.load(); }
+void gs::hand_lamps(const float *data, int n) {
+    if (gs::queue::active()) gs::queue::post(gs::queue::kHandLamp, static_cast<std::uint32_t>(n), 0, data, static_cast<std::uint32_t>(n) * 4u);
+    else gs::handlamp::take(data, n);
+}
 void set_debug_view(int view) { ps2::gs::rdfilter::g_debug_view = std::clamp(view, 0, 3); }
 int debug_view() { return ps2::gs::rdfilter::g_debug_view.load(); }
 void set_ambient_occlusion(int level) { ps2::gs::rdfilter::g_ao.store(std::clamp(level, 0, 3), std::memory_order_relaxed); }

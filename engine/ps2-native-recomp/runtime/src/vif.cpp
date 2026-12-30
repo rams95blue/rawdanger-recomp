@@ -626,6 +626,73 @@ void look(std::uint8_t *q) {
 }
 }  // namespace crowdcards
 
+// rawdanger-recomp v0.10.63: the hand lamps (docs/GRAPHICS.md, "The hand lamps"). The game's lamps in use (the table at 0x640D10:
+// 14 of 0x610 bytes; +0 in use, +0xC the kind, +0x30 the lamp's matrix) and the world-to-screen matrix (0x5FD690) are noted by the
+// emulation thread each frame; when that very matrix goes by in VIF1's stream, the lamps noted with it are posted to the drawing side,
+// in order with the picture it draws (gs.cpp handlamp takes them). PS2_HAND_LAMP="matrix,table,size,count,kinds,kind size" (hex; the
+// launcher sets Raw Danger's; unset: nothing here runs).
+namespace handlamps {
+constexpr int kMost = 4, kHead = 17, kEach = 13;   // floats: the matrix and the count, then each lamp: place, forward, scale, colour (4), how, range
+struct Note { std::uint32_t m[16]; float data[kHead + kMost * kEach]; int n = 0; };
+Note g_notes[8];
+std::atomic<std::uint32_t> g_at{0};
+std::atomic<int> g_lamps{0};    // lamps in the newest note
+std::uint32_t g_posted = 0;     // (the thread that reads VIF1) the note last posted + 1
+std::uint32_t g_set[6] = {};
+const bool g_have = [] {
+    const char *v = std::getenv("PS2_HAND_LAMP");
+    unsigned long a[6] = {};
+    if (!v || std::sscanf(v, "%lx,%lx,%lx,%lx,%lx,%lx", &a[0], &a[1], &a[2], &a[3], &a[4], &a[5]) != 6) return false;
+    for (int i = 0; i < 6; ++i) g_set[i] = static_cast<std::uint32_t>(a[i]);
+    return true;
+}();
+float flt(std::uint32_t a) { const std::uint32_t w = ps2::ld32(a); float f; std::memcpy(&f, &w, 4); return f; }
+
+void note() {   // the emulation thread, once a frame
+    if (!g_have) return;
+    Note n;
+    int lamps = 0;
+    float *out = n.data + kHead;
+    for (std::uint32_t i = 0; i < g_set[3] && lamps < kMost; ++i) {
+        const std::uint32_t e = g_set[1] + i * g_set[2];
+        if (!ps2::ld32(e) || !ps2::ld32(e + 4)) continue;
+        const std::uint32_t kind = ps2::ld32(e + 0xC) & 0xFFFFu;
+        if (kind > 5) continue;
+        const std::uint32_t k = g_set[4] + kind * g_set[5];
+        float f[3] = {flt(e + 0x50), flt(e + 0x54), flt(e + 0x58)};
+        const float len = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        if (!(len > 1e-3f && len < 100.0f)) continue;
+        for (int c = 0; c < 3; ++c) out[c] = flt(e + 0x60 + 4 * c), out[3 + c] = f[c] / len;
+        out[6] = len;
+        for (int c = 0; c < 4; ++c) out[7 + c] = static_cast<float>(ps2::ld32(k + 0x10 + 4 * c));
+        out[11] = static_cast<float>(ps2::ld32(k + 0xC));
+        out[12] = static_cast<float>(kind);
+        out += kEach, ++lamps;
+    }
+    g_lamps.store(lamps, std::memory_order_relaxed);
+    if (!lamps) return;
+    for (int c = 0; c < 16; ++c) n.m[c] = ps2::ld32(g_set[0] + 4 * c);
+    std::memcpy(n.data, n.m, 64);
+    n.data[16] = static_cast<float>(lamps), n.n = kHead + lamps * kEach;
+    const std::uint32_t at = g_at.load(std::memory_order_relaxed);
+    g_notes[at & 7] = n;
+    g_at.store(at + 1, std::memory_order_release);
+}
+
+void look(const std::uint8_t *q) {   // the thread that reads VIF1: a V4-32 UNPACK of 4 quadwords
+    const std::uint32_t at = g_at.load(std::memory_order_acquire);
+    for (std::uint32_t k = 0; k < 6 && k < at; ++k) {
+        const std::uint32_t i = at - 1 - k;
+        if (std::memcmp(g_notes[i & 7].m, q, 64) != 0) continue;
+        if (g_posted == i + 1) return;
+        g_posted = i + 1;
+        const Note n = g_notes[i & 7];
+        ps2::gs::hand_lamps(n.data, n.n);
+        return;
+    }
+}
+}  // namespace handlamps
+
 void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
     Unit &u = c.u;
     const bool dry = c.dry;
@@ -664,6 +731,8 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c
         if (unit == 1 && !dry && num == 4 && vn == 3 && vl == 0 && !masked && u.mode == 0 && wl == cl && (addr % wrap) + 4 <= wrap &&
             crowdcards::g_mode.load(std::memory_order_relaxed) == 1) [[unlikely]]
             crowdcards::look(mem + (addr % wrap) * 16);
+        if (unit == 1 && !dry && num == 4 && vn == 3 && vl == 0 && handlamps::g_lamps.load(std::memory_order_relaxed) > 0) [[unlikely]]
+            handlamps::look(reinterpret_cast<const std::uint8_t *>(data));
         u.num = 0;
         return;
     }
@@ -1184,7 +1253,8 @@ void state(ps2::state::Stream &s) {
 namespace ps2 {
 void set_crowd_cards(int mode) { vif::crowdcards::init(); vif::crowdcards::g_mode = mode ? 1 : 0; }
 int crowd_cards() { vif::crowdcards::init(); return vif::crowdcards::g_mode.load() == 1 ? 1 : 0; }
-void note_crowd_camera() { vif::crowdcards::note(); }
+void note_crowd_camera() { vif::crowdcards::note(); vif::handlamps::note(); }
+bool hand_light_available() { return vif::handlamps::g_have; }
 void crowd_cards_counts(std::uint64_t &seen, std::uint64_t &turned) { seen = vif::crowdcards::g_seen.load(); turned = vif::crowdcards::g_turned.load(); }
 void set_vu_side_piece(std::uint32_t flags) { vif::g_side_piece = flags; }
 std::uint32_t vu1_running_piece() { return vif::t_running_piece; }

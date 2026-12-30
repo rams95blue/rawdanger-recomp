@@ -547,3 +547,38 @@ others in the hall).
   shows the same side of each person. Making them real people would mean new characters in the scene (docs/ROADMAP.md, "High-detail
   people").
 
+## The hand lamps (v0.10.63, reverse engineered)
+
+**The table of lamps.** 14 entries of 0x610 bytes at 0x640D10; 0 to 5 go with the characters, a free one is looked for from 6 on
+(0x211DE0 makes one: the kind, the holder). +0 and +4 in use, +0xC (half word) the kind, +0x30 the lamp's matrix (three rows, their
+length the lamp's scale, the third row its forward; +0x60 its place), +0x110 and +0x2F0 / +0x470 the models it draws. 0x2123E0 and
+0x212480 take one away.
+
+**The kinds.** 0xD0 bytes each at 0x410140: +4 and +8 the volume's models, +0xC how it lights, +0x10 its colour (four words):
+
+| Kind | How | Colour | What |
+|---|---|---|---|
+| 0, 5 | 2 | 128, 128, 128, 255 | a flashlight: the picture x3 inside a cone (0: 14.5 m long, 15 degrees to a side) |
+| 1, 3 | 5 | 16, 14, 12, 64 | a lantern: this colour added inside an egg about 4 m round and 9 m long; 3 flickers |
+| 2 | 5 | 8, 6, 4, 64 | a small flame, flickering |
+| 4 | 1 | 255 | not met yet; left to the game |
+
+**How the game lights with one.** The picture's alpha is put aside and cleared; the depth buffer is turned over (a sprite with
+FFFFFF - depth on 0x2300); the volume is drawn into the alpha, its far side adding and its near side clearing, so only what is inside
+it keeps the top bit; the depth is turned back; then one flat sprite over the whole screen (20 strips, DATE on) lays the colour where
+that bit is set. So everything inside gets the same light at any distance and any angle, with a hard edge: the pale disc on the water
+round a lantern, the cut ellipse in front of a flashlight.
+
+**The soft light** (Settings > Picture > **Hand light**, keys.ini `hand_light = soft | game`, soft by default). The flat sprite is left
+out and a pass of the engine runs in its place, when the depth has just been turned back (gs.cpp `handlamp`, gs.wgsl `hand_light`).
+For every sample: its place in the world from its depth and the inverse of the game's world-to-screen matrix (0x5FD690), measured from
+the lamp; the way its surface is turned, from its neighbours' depth; then a light that falls with distance, angle and that turn. The
+flashlight has a bright middle, a soft rim wider than the game's cone and a little scatter round it, and reaches 26 m instead of 14.5;
+the lantern lights all round, in its own colour, to about 9 m, and keeps the game's flicker (the lamp's scale). Bright surfaces keep
+their picture (the light eases off towards white).
+
+**In step with the picture.** The emulation thread notes the lamps and the matrix each frame; the engine posts a note to the drawing
+side when that very matrix goes by in VIF1's stream (vif.cpp `handlamps`), so a picture is lit from the place its own camera saw.
+Checked: 43 pictures in a row with the camera moving, 43 lit, none back to the flat light; a scene without a lamp is the same to the
+pixel. Not done: shadows from the lamp, and the light goes through a wall to what is behind it (as the game's did).
+

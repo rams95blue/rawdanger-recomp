@@ -122,8 +122,8 @@ constexpr int kAchievementRows = 7;   // rawdanger-recomp: achievements lines sh
 constexpr Command kDisplay[] = {Command::scale, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::popup_size, Command::back};
 constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "F11", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
 // v0.10.33: grouped by use: the picture's look, the sound, the camera (both views and the mouse), then the controls (keys, driving)
-constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::lens_rain, Command::back};
-constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::hand_light, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::lens_rain, Command::back};
+constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::sound_space, Command::subtitles, Command::ai_voices, Command::back};
 constexpr const char *kSoundKeys[] = {"", "", "", "", "", "", "Esc"};
 constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::mouse_wheel, Command::back};
@@ -436,6 +436,7 @@ const char *entry_hint(Command c) {
     case Command::fog: return "The game's haze far away: as made, half, or none";
     case Command::wet_look: return "The hero darkens when his clothes are soaked";
     case Command::wet_sheen: return "Soaked clothes glisten in the light";
+    case Command::hand_light: return "The flashlight's and the lanterns' light: soft (it fades with distance and angle and lights each surface as it is turned) or the game's (one flat patch with a hard edge)";
     case Command::crowd_cards: return "The far crowd's flat cut-out people: standing upright (they turn only round themselves) or facing the camera as the game draws them (from above they lie on the floor)";
     case Command::anim_layers: return "Breath, shivers, leans, glances and a softer swing on the hero";
     case Command::black_bars: return "The cutscenes' black bars: how opaque";
@@ -552,6 +553,9 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::fog:
         if (v.fog < 0) return "Distance fog: not in this game";
         return std::string("Distance fog:  < ") + (v.fog == 2 ? "off" : v.fog == 1 ? "light" : "as made") + " >";
+    case Command::hand_light:
+        if (v.hand_light < 0) return "Hand light: not in this game";
+        return std::string("Hand light:  < ") + (v.hand_light ? "soft" : "the game's") + " >";
     case Command::crowd_cards:
         if (v.crowd_cards < 0) return "Crowd cut-outs: not in this game";
         return std::string("Crowd cut-outs:  < ") + (v.crowd_cards ? "upright" : "face the camera") + " >";
@@ -862,7 +866,7 @@ Command Menu::side() const {
                    c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::antialias || c == Command::menu_skin ||
                    c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
                    c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::mouse_wheel || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
-                   c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::crowd_cards || c == Command::sound_quality || c == Command::sound_space ||
+                   c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::crowd_cards || c == Command::hand_light || c == Command::sound_quality || c == Command::sound_space ||
                    c == Command::bloom || c == Command::depth_of_field || c == Command::motion_blur || c == Command::colour_grade || c == Command::contact_shadows ||
                    c == Command::hero_shadow
                ? c : Command::none;
@@ -1234,7 +1238,7 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
                               (commands[i] == Command::free_camera && values.free_camera < 0) || (commands[i] == Command::subtitles && values.subtitles < 0) || (commands[i] == Command::ai_voices && values.ai_voices < 0) || (commands[i] == Command::head_follow && values.head_follow < 0) || (commands[i] == Command::anim_layers && values.anim_layers < 0) ||
                               (commands[i] == Command::first_person_fov && values.first_person_fov < 0) || (commands[i] == Command::first_person_body && values.first_person_body < 0) ||
                               (commands[i] == Command::drive_steer && values.drive_steer < 0) || (commands[i] == Command::drive_back && values.drive_back < 0) ||
-                              (commands[i] == Command::fog && values.fog < 0) || (commands[i] == Command::wet_sheen && values.wet_sheen < 0) || (commands[i] == Command::crowd_cards && values.crowd_cards < 0);
+                              (commands[i] == Command::fog && values.fog < 0) || (commands[i] == Command::wet_sheen && values.wet_sheen < 0) || (commands[i] == Command::crowd_cards && values.crowd_cards < 0) || (commands[i] == Command::hand_light && values.hand_light < 0);
         c.text((pad + bar_pad) * s, y + 3 * s, s, lines[i], lit ? (quit ? kText : kBarText) : unusable ? kDim : kText);
         const std::string key = keys[i];
         c.text(out.width - (pad + bar_pad) * s - static_cast<int>(key.size()) * 6 * s + s, y + 3 * s, s, key, lit ? (quit ? kText : kBarDim) : kDim);

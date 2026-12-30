@@ -1,5 +1,7 @@
 #pragma once
 
+namespace ps2::gs { void hand_lamps(const float *data, int n); }   // rawdanger-recomp v0.10.63: the lamps of the picture being sent, in order (vif.cpp handlamps)
+
 #include "ps2/cpu.hpp"
 #include "ps2/system.hpp"
 

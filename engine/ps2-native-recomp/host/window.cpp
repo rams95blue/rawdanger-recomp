@@ -764,6 +764,7 @@ void set_hud_shape(bool kept);
 void set_char_light(bool soft);
 void set_rim_light(int mode);
 void set_wet_sheen(bool on);
+void set_hand_light_mode(bool soft);
 void set_crowd_cards_mode(bool upright);
 // v0.10.62: the game has crowd cards the engine can stand up (the launcher names the camera's rotation rows)
 bool crowd_cards_available() { static const bool on = [] { const char *v = std::getenv("PS2_CROWD_CAMERA"); return v && *v; }(); return on; }
@@ -2326,6 +2327,7 @@ void load_keys() {
     ps2::set_rim_light(g_keys.rim_light);     // v0.10.29
     ps2::set_wet_sheen(g_keys.wet_sheen);     // v0.10.29
     ps2::set_crowd_cards(g_keys.crowd_cards); // v0.10.62
+    ps2::set_hand_light(g_keys.hand_light);   // v0.10.63
     ps2::set_fog(g_keys.fog);                 // v0.10.29
     ps2::set_hud_aspect(g_keys.hud_shape);    // v0.10.29
     // v0.10.29: the tile helper thread, read once at the first drawing (after this); the environment (switches.txt) counts first
@@ -3385,6 +3387,7 @@ void menu_paint(bool show_again) {
         v.drive_back = ps2::drive_back_available() ? g_keys.drive_back : -1;
         v.fog = g_keys.fog;
         v.wet_sheen = g_keys.wet_sheen ? 1 : 0;
+        v.hand_light = ps2::hand_light_available() ? (g_keys.hand_light ? 1 : 0) : -1;
         v.crowd_cards = crowd_cards_available() ? (g_keys.crowd_cards ? 1 : 0) : -1;
         v.sound_quality = g_keys.sound_quality ? 1 : 0;
         v.sound_space = g_keys.sound_space;
@@ -4867,6 +4870,10 @@ void native_option_rows() {
              [](int d) { set_fog_mode((g_keys.fog + (d < 0 ? 2 : 1)) % 3); });
         // v0.10.29: the wet sheen
         spin("Wet sheen", "Soaked clothes glisten in the light", [] { return std::string(g_keys.wet_sheen ? "ON" : "OFF"); }, [](int) { set_wet_sheen(!g_keys.wet_sheen); });
+        // v0.10.63: the hand lamps
+        if (ps2::hand_light_available())
+            spin("Hand light", "The flashlight and the lanterns: a soft light, or the game's flat patch", [] { return std::string(g_keys.hand_light ? "SOFT" : "GAME"); },
+                 [](int) { set_hand_light_mode(!g_keys.hand_light); });
         // v0.10.62: the crowd's cut-out people
         if (crowd_cards_available())
             spin("Crowd cut-outs", "The far crowd's flat people: upright, or facing the camera as the game draws them", [] { return std::string(g_keys.crowd_cards ? "UPRIGHT" : "FACE CAMERA"); },
@@ -5088,6 +5095,11 @@ void set_post_effect_value(int which, int value) {   // v0.10.36
     const std::string word = which == 1 && value == 1 ? "in scenes (while the black bars are up)" : which == 3 && value == 4 ? "bleach bypass" :
                              which == 5 && value == 0 ? "the game's (its blob from above)" : keymap::post_effect_value(which, value);
     set_notice(std::string(kWhat[which]) + ": " + word);
+}
+void set_hand_light_mode(bool soft) {
+    g_keys.hand_light = soft ? 1 : 0;
+    ps2::set_hand_light(g_keys.hand_light);
+    rewrite_keys_file([](const std::string &t) { return keymap::with_hand_light(t, g_keys.hand_light); }, "hand light");
 }
 void set_crowd_cards_mode(bool upright) {
     g_keys.crowd_cards = upright ? 1 : 0;
@@ -5445,6 +5457,9 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     case Command::wet_sheen:
         set_wet_sheen(!g_keys.wet_sheen);
+        break;
+    case Command::hand_light:   // v0.10.63
+        if (ps2::hand_light_available()) set_hand_light_mode(!g_keys.hand_light);
         break;
     case Command::crowd_cards:   // v0.10.62
         if (crowd_cards_available()) set_crowd_cards_mode(!g_keys.crowd_cards);

@@ -69,8 +69,8 @@ std::vector<unsigned char> smaa_tables();  // smaa_tables.cpp (rawdanger-recomp)
 
 namespace {
 
-enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kGameFilter, kGameAo, kInterpDepth, kZMerge, kGamePost, kPipelines };
-const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "game_filter", "game_ao", "interp_depth", "zmerge", "game_post"};
+enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kGameFilter, kGameAo, kInterpDepth, kZMerge, kGamePost, kHandLight, kPipelines };
+const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "game_filter", "game_ao", "interp_depth", "zmerge", "game_post", "hand_light"};
 
 constexpr std::uint32_t kParamStride = 256;
 constexpr std::uint32_t kClutSlots = 2048;
@@ -8600,6 +8600,30 @@ void game_filter(const std::uint32_t *p, std::uint32_t n) {
     for (std::uint32_t i = 0; i < n && i < record.size(); ++i) record[i] = p[i];
     g_param_records.push_back(record);
     dispatch_linear(kGameFilter, static_cast<std::uint32_t>(w * h) * g_scale * g_scale, static_cast<std::uint32_t>(g_param_records.size() - 1));
+}
+
+// rawdanger-recomp v0.10.63: a hand lamp's light, where the game lays its flat one (gs.cpp handlamp; gs.wgsl hand_light)
+void hand_light(const std::uint32_t *p) {
+    g_why = kWhyCopy;
+    flush_all();
+    g_why = kWhyFlush;
+    const int w = static_cast<int>(p[2]), h = static_cast<int>(p[3]);
+    const Range frame = pages(p[0], p[1], 0x00, 0, 0, w - 1, h - 1);
+    if (g_live) {
+        const Range depth = pages(p[4], p[1], p[5], 0, 0, w - 1, h - 1);
+        hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+        hw::live_reader(depth.lo, depth.hi);
+        hw::live_reader(frame.lo, frame.hi);
+        hw::live_writer(frame.lo, frame.hi);
+        hw::pal_write(p[0], p[1], 0x00, 0, 0, w - 1, h - 1);
+    }
+    if (hwcache::g_on) hwcache::write_region(p[0], p[1], 0x00, 0, 0, w - 1, h - 1, hwcache::kCopy);
+    mark_rendered(frame);
+    if (g_dec_on) stamp_pages(frame, true);
+    std::array<std::uint32_t, kParamStride / 4> record{};
+    for (std::size_t i = 0; i < record.size() && i < 64; ++i) record[i] = p[i];
+    g_param_records.push_back(record);
+    dispatch_linear(kHandLight, static_cast<std::uint32_t>(w * h) * g_scale * g_scale, static_cast<std::uint32_t>(g_param_records.size() - 1));
 }
 
 // rawdanger-recomp: ambient occlusion on the 3D picture, from the game's depth (gs.wgsl game_ao): p = frame, width in pages,

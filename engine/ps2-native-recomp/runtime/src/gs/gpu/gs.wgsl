@@ -2179,6 +2179,105 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     }
 }
 
+// rawdanger-recomp v0.10.63: a hand lamp's light (gs.cpp handlamp), for every sample: where the sample is in the world, measured from
+// the lamp (its place in the window and its depth through the inverse of the game's world-to-screen matrix), how its surface is turned
+// (from the depth of its neighbours), and from that a light that falls with the distance, the angle and the surface's turn. prm: 0 the
+// frame, 1 its width in pages, 2 3 width height, 4 5 the depth and its format, 6 the kind (0 a flashlight, 1 a lantern), 8..23 the
+// inverse matrix (rows), 24..26 forward, 27 the lamp's scale (a flame's flicker), 28..30 its colour, 32..35 strength, reach, width, spill
+fn lamp_f(i: u32) -> f32 {
+    return bitcast<f32>(prm(i));
+}
+fn lamp_place(px: f32, py: f32, z: f32) -> vec3<f32> {
+    let r = vec4<f32>(lamp_f(8u), lamp_f(9u), lamp_f(10u), lamp_f(11u)) * px + vec4<f32>(lamp_f(12u), lamp_f(13u), lamp_f(14u), lamp_f(15u)) * py +
+            vec4<f32>(lamp_f(16u), lamp_f(17u), lamp_f(18u), lamp_f(19u)) * z + vec4<f32>(lamp_f(20u), lamp_f(21u), lamp_f(22u), lamp_f(23u));
+    return r.xyz / r.w;
+}
+fn lamp_z(x: i32, y: i32, k: u32) -> f32 {
+    return f32(read_sample(prm(5u), prm(4u), prm(1u), u32(clamp(x, 0, i32(prm(2u)) - 1)), u32(clamp(y, 0, i32(prm(3u)) - 1)), k));
+}
+
+@compute @workgroup_size(64)
+fn hand_light(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + gid.y * 64u * 1024u;
+    let n = SCALE * SCALE;
+    let w = prm(2u);
+    if (i >= w * prm(3u) * n) {
+        return;
+    }
+    let k = i % n;
+    let x = i32((i / n) % w);
+    let y = i32((i / n) / w);
+    let z = lamp_z(x, y, k);
+    if (z < 64.0) {
+        return;   // nothing drawn there
+    }
+    let px = f32(x) + f32(k % SCALE) / f32(SCALE);
+    let py = f32(y) + f32(k / SCALE) / f32(SCALE);
+    let p = lamp_place(px, py, z);
+    let d = length(p);
+    let torch = prm(6u) == 0u;
+    let reach = select(5.2 * lamp_f(27u), 26.0, torch) * lamp_f(33u);
+    if (d > reach) {
+        return;
+    }
+    let to = p / max(d, 1e-3);
+    let along = dot(to, vec3<f32>(lamp_f(24u), lamp_f(25u), lamp_f(26u)));
+    // the surface: across it and down it, on the side whose depth goes on more evenly (not over an edge)
+    let zl = lamp_z(x - 1, y, k);
+    let zr = lamp_z(x + 1, y, k);
+    let zu = lamp_z(x, y - 1, k);
+    let zd = lamp_z(x, y + 1, k);
+    let right = abs(zr - z) < abs(zl - z);
+    let low = abs(zd - z) < abs(zu - z);
+    let sx = select(-1.0, 1.0, right);
+    let sy = select(-1.0, 1.0, low);
+    let ex = (lamp_place(px + sx, py, select(zl, zr, right)) - p) * sx;
+    let ey = (lamp_place(px, py + sy, select(zu, zd, low)) - p) * sy;
+    let cr = cross(ex, ey);
+    let cl = length(cr);
+    var facing = 0.6;
+    if (cl > 1e-12) {
+        facing = abs(dot(cr / cl, to));
+    }
+    let edge = 1.0 - smoothstep(0.55, 1.0, d / reach);
+    var light = 0.0;
+    if (torch) {
+        // the beam: a bright middle and a soft rim, wider than the game's 15 degrees; round it, what the lamp's glass scatters
+        let wide = lamp_f(34u);
+        let angle = acos(clamp(along, -1.0, 1.0)) * 57.29578 / wide;
+        let beam = 0.62 * (1.0 - smoothstep(9.0, 21.0, angle)) + 0.38 * exp(-angle * angle / 50.0);
+        let spill = 0.16 * lamp_f(35u) * (1.0 - smoothstep(35.0, 95.0, angle)) / (1.0 + d * d * 0.12);
+        light = (beam / (1.0 + d * d / 130.0) + spill) * (0.5 + 0.5 * facing) * edge;
+    } else {
+        // a lantern or a flame: all round, a little more ahead; held in the hand, what is nearest does not burn out
+        let near = 1.9 * lamp_f(27u);
+        light = 1.55 / (1.0 + d * d / (near * near)) * (0.85 + 0.15 * along) * (0.3 + 0.7 * facing) * edge;
+    }
+    light = light * lamp_f(32u);
+    if (light < 0.002) {
+        return;
+    }
+    let fl = locate(0u, prm(0u), prm(1u), u32(x), u32(y));
+    let c = load_at(fl, k);
+    let col = vec3<f32>(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u));
+    let tint = vec3<f32>(lamp_f(28u), lamp_f(29u), lamp_f(30u));
+    var o = col;
+    if (torch) {
+        // the more light, the less of it goes into what is bright already (a white wall in the middle of the beam keeps its picture)
+        let lit = col * (1.0 + 7.5 * light) + tint * (0.16 * light);
+        let top = max(max(lit.x, lit.y), lit.z);
+        let room = max(200.0, max(max(col.x, col.y), col.z));
+        o = select(lit, lit * (room + (255.0 - room) * (1.0 - exp(-(top - room) / max(255.0 - room, 1.0)))) / top, top > room);
+    } else {
+        // the colour already on the surface, lit in the lamp's own colour, and a little of the lamp's light on what is all black
+        o = col + col * (tint / max(max(tint.x, tint.y), tint.z)) * (2.4 * light) + tint * (0.75 * light);
+    }
+    // half a step of noise, so a slow fade over a dark wall shows no rings
+    let noise = fract(52.9829189 * fract(0.06711056 * (px * f32(SCALE)) + 0.00583715 * (py * f32(SCALE)))) - 0.5;
+    let q = vec3<u32>(clamp(o + vec3<f32>(noise + 0.5), vec3<f32>(0.0), vec3<f32>(255.0)));
+    store(fl, k, q.x | (q.y << 8u) | (q.z << 16u) | (c & 0xFF000000u));
+}
+
 // rawdanger-recomp: ambient occlusion (v0.8.2), on the 3D picture before Raw Danger's colour filter. The game's depth is bigger
 // nearer, about 1 / distance, which is linear across the screen on a flat surface: so for pairs of points on opposite sides of a
 // pixel, their mean depth equals the pixel's on a floor or a wall, and is nearer in a crease, a corner, under a table or at a

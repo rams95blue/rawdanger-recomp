@@ -61,6 +61,7 @@ clipping in the vector programs or after them, not a constant. `PS2_VU_DATA_DUMP
 | System | Where | Known | Why |
 |---|---|---|---|
 | The light record | 0x1DEA50, *(gp - 0x468C) | kind +0x2C (3 in play: above the hero), +0x10 a second light from the hero (the slanted shadow's direction since v0.10.54) | The other kinds (cutscenes, outdoors), a per-place colour of light for character lighting |
+| The hand lamps | the table 0x640D10 (14 of 0x610), the kinds 0x410140 (0xD0 each), made by 0x211DE0 | done in v0.10.63 (docs/GRAPHICS.md) | Shadows from the lamp, light bounced off what it hits (screen space), the kind 4 |
 | The shadow pass | 0x32AF10, casters 0x317200, fit 0x317990 (host call 209), projection 0x317860, picture 0x32ABD0 | docs/GRAPHICS.md | Soft edges (the picture is one colour), more casters, contact darkening |
 | Culling's three unnamed inline tests | 0x3133B0, 0x318C50, 0x327348 (switch words 0x7F18, 0x7F1A, 0x7F1C) | together with the scene's models they overflow the buffers | Which objects each one is; whichever is cheap could keep its sides relaxed |
 | The camera's matrices | 0x17DC88 (camera frame, hooked), 0x2D7D20 (matrices from the table at 0x3A83E0 / 0x3A8400) | 448 x 240 half sizes, near 0.01, far 30000 / 20000, clip 2047 | Far plane per map (draw distance), an exact frustum for the engine's own effects |

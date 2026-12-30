@@ -142,6 +142,10 @@ int post_effect(int which);
 // rawdanger-recomp v0.10.62: the crowd's cut-out people (cards that face the camera) stand upright (1) or face the camera as the game
 // draws them (0); vif.cpp crowdcards. note_crowd_camera: the emulation thread, once a frame
 void set_crowd_cards(int mode);
+// v0.10.63: the hand lamps' light: 0 the game's (flat inside a volume), 1 soft (per pixel: by distance, angle and surface)
+bool hand_light_available();
+void set_hand_light(int mode);
+int hand_light();
 int crowd_cards();
 void note_crowd_camera();
 void crowd_cards_counts(std::uint64_t &seen, std::uint64_t &turned);

@@ -107,6 +107,7 @@ struct Config {
     int live_map_turn = 1;   // keys.ini live_map_turn = player (the drawing turns, where he faces is up) / north
     int tile_thread = 0;     // v0.10.29: keys.ini tile_thread = auto / on / off (0 / 1 / 2): the GPU's tile lists built on a helper thread, from the next start
     int fog = 0;             // v0.10.29: keys.ini fog = game / light / off (the GS's distance fog)
+    int hand_light = 1;      // v0.10.63: keys.ini hand_light = soft / game (the flashlight's and the lanterns' light per pixel, or flat as the game lays it)
     int crowd_cards = 1;     // v0.10.62: keys.ini crowd_cards = upright / game (the crowd's cut-out people stand, or face the camera as the game draws them)
     int wet_sheen = 1;       // v0.10.29: keys.ini wet_sheen = on / off (the player's clothes glisten as they get wet, with the wet look)
     int rim_light = 1;       // v0.10.29: keys.ini rim_light = off / soft / strong (the characters' edges lit from behind and the side)
@@ -198,6 +199,7 @@ const char *hud_word(int mode);   // "always", "moving", "needed", "off"
 std::string with_hud_shape(const std::string &file_text, int kept);   // v0.10.29: the 'hud_shape' line (4:3 / stretched)
 std::string with_rim_light(const std::string &file_text, int mode);
 std::string with_wet_sheen(const std::string &file_text, int on);
+std::string with_hand_light(const std::string &file_text, int soft);   // v0.10.63: the 'hand_light' line (soft / game)
 std::string with_crowd_cards(const std::string &file_text, int upright);   // v0.10.62: the 'crowd_cards' line (upright / game)
 std::string with_fog(const std::string &file_text, int mode);   // v0.10.29: the 'fog' line (game / light / off)   // v0.10.29: the 'wet_sheen' line (on / off)
 std::string with_tile_thread(const std::string &file_text, int mode);   // v0.10.29: the 'tile_thread' line (auto / on / off)   // v0.10.29: the 'rim_light' line (off / soft / strong)

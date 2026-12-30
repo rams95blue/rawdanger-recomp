@@ -185,6 +185,17 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.63: the flashlight's and the lanterns' light
+
+| Note (recording) | Done |
+|---|---|
+| "light emiters - improve lighthing effect with dynamic lighthing and improve radius" (f151351), "more light emiters" (f165919) | the hero's lantern and flashlight: the game lays one flat colour inside a volume. Settings > Picture > **Hand light**: *soft* (the default) works the light out per pixel, or *the game's* (docs/GRAPHICS.md, "The hand lamps") |
+| "low performance" (f183813), "too much water the game lags?" (f187668) | read again: the graphics card is 65 to 95 % busy in these recordings, so at 2x the card is the limit there, not the emulation as v0.10.59's note says. Nothing changed for it yet |
+
+Switches for tests: `PS2_HAND_LIGHT=0/1` (the setting), `PS2_HAND_LAMP=matrix,table,size,count,kinds,kind size` (the launcher sets it
+for the US program and the Enhanced Edition; without it the setting is not offered), `PS2_HAND_LIGHT_TUNE=strength,reach,width,spill`
+(1,1,1,1). A run's last `dispatches` line counts `hand_light`.
+
 ## v0.10.62: the crowd's cut-out people stand upright
 
 | Note (recording) | Done |
