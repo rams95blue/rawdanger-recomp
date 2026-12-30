@@ -1594,7 +1594,13 @@ bool frame() {
     const bool kept_out = (!g_keys.live_map_events && dynhud::scene_playing()) || (!g_keys.live_map_car && dynhud::driving());
     const bool want = !kept_out && (g_keys.live_map_show == 0 || now < g_active_until);
     const float fade_target = message_up() ? 0.0f : want ? 1.0f : 0.0f;
-    g_fade = fade_target > g_fade ? std::min(fade_target, g_fade + 0.12f) : std::max(fade_target, g_fade - 0.03f);
+    // (v0.10.59, high frame rates: the steps are per 60th of a second, not per pass of the window's loop, which runs as often as it
+    // presents: at 144 or uncapped the map came and went more than twice as fast)
+    static Uint32 fade_at = SDL_GetTicks();
+    const Uint32 fade_now = SDL_GetTicks();
+    const float k60 = std::clamp(static_cast<float>(fade_now - fade_at) * 0.06f, 0.0f, 6.0f);
+    fade_at = fade_now;
+    g_fade = fade_target > g_fade ? std::min(fade_target, g_fade + 0.12f * k60) : std::max(fade_target, g_fade - 0.03f * k60);
     const bool visible = g_fade > 0.01f;
     const bool changed = g_showing != visible || file != g_key || std::fabs(x - g_last_x) > 0.25f || std::fabs(y - g_last_y) > 0.25f || rebuilt ||
                          std::fabs(std::remainder(g_angle - g_view.angle, 6.2831853f)) > 0.01f ||
@@ -1603,7 +1609,10 @@ bool frame() {
                          g_view.opacity != static_cast<int>(g_keys.live_map_opacity * g_fade) || g_view.title.empty() == (g_keys.live_map_name && !g_title.empty());   // (v0.10.57: the opacity and the name's bar changed while it stood still)
     g_showing = visible;
     if (!changed) return false;
-    if (visible && ++g_paint_wait < 2 && file == g_key && !rebuilt && std::fabs(g_fade - g_fade_shown) < 0.2f) return false;   // (every second frame)
+    // (every second 60th of a second: v0.10.59, by the clock, not every second pass of the loop)
+    static Uint32 painted_at = 0;
+    if (visible && (fade_now - painted_at < 33 || ++g_paint_wait < 2) && file == g_key && !rebuilt && std::fabs(g_fade - g_fade_shown) < 0.2f) return false;
+    painted_at = fade_now;
     g_paint_wait = 0;
     g_key = file, g_last_x = x, g_last_y = y, g_fade_shown = g_fade;
     g_view.art = &p.px;
@@ -1675,7 +1684,13 @@ void frame() {
         told_out = now >= g_active_until;
     }
     if (!playing) g_fade = 1.0f;   // the map screen, the menus, another scene: as the game draws it, at once
-    else g_fade = target > g_fade ? std::min(target, g_fade + 0.12f) : std::max(target, g_fade - 0.03f);
+    else {   // (v0.10.59: per 60th of a second, whatever the frame rate; the window's loop runs once a present)
+        static Uint32 at = SDL_GetTicks();
+        const Uint32 now = SDL_GetTicks();
+        const float k60 = std::clamp(static_cast<float>(now - at) * 0.06f, 0.0f, 6.0f);
+        at = now;
+        g_fade = target > g_fade ? std::min(target, g_fade + 0.12f * k60) : std::max(target, g_fade - 0.03f * k60);
+    }
     if (std::fabs(g_fade - g_sent) > 0.005f) ps2::set_hud_fade(g_fade), g_sent = g_fade;
 }
 }  // namespace dynhud
@@ -3371,6 +3386,12 @@ void menu_paint(bool show_again) {
                                                          std::to_string(achievements::total_points(true)) + " of " + std::to_string(achievements::total_points(false)) + " points"
                                                    : "No achievement set: start the game from RawDangerPC.exe";
             if (!g_recomp_note.empty()) v.recomp_note = g_recomp_note;
+            {   // v0.10.59: a note set in the last 4 s is fresh (the box shows it over the descriptions)
+                static std::string seen;
+                static Uint32 at = 0;
+                if (g_recomp_note != seen) seen = g_recomp_note, at = SDL_GetTicks();
+                v.recomp_note_fresh = !seen.empty() && SDL_GetTicks() - at < 4000;
+            }
         } else if (g_menu.on_recomp_page()) {
             g_recomp_row_section.clear();
             for (std::size_t i = 0; i < recomp::sections().size(); ++i) {
@@ -3608,6 +3629,12 @@ void menu_paint(bool show_again) {
                 g_menu.set_recomp_headings(std::move(headings));
             }
             v.recomp_note = g_recomp_note;
+            {   // v0.10.59: a note set in the last 4 s is fresh (the box shows it over the descriptions)
+                static std::string seen;
+                static Uint32 at = 0;
+                if (g_recomp_note != seen) seen = g_recomp_note, at = SDL_GetTicks();
+                v.recomp_note_fresh = !seen.empty() && SDL_GetTicks() - at < 4000;
+            }
             if (g_menu.on_debug_tab() && g_recomp_note.empty())
                 v.recomp_note = v.recomp_rows.empty() ? "No test switches in this game" : "Test switches, kept in every build for reports";
         }
@@ -4281,8 +4308,11 @@ void frame_body() {
     if (work < 0x100000u || work >= 0x2000000u - 0x1000u) return;
     // (v0.10.30, issue #7: the list has been up for a second and no drawing got the painted sheet: the game draws its own, where the
     // words' corners are empty rows, noise on some machines; the words become text)
-    static int s_up = 0;
-    if (g_list_at && !g_text_arrows && ++s_up == 60 && ps2::texture_override_uses() == 0) {
+    static Uint32 s_up_at = 0;   // (v0.10.59: a second by the clock; it was 60 passes of the window's loop, a quarter second at 240)
+    if (!g_list_at) s_up_at = 0;
+    else if (!s_up_at) s_up_at = SDL_GetTicks() | 1u;
+    if (g_list_at && !g_text_arrows && s_up_at && SDL_GetTicks() - s_up_at >= 1000 && ps2::texture_override_uses() == 0) {
+        s_up_at = 0;
         std::fprintf(stderr, "[options] the painted Options sheet was not drawn: the rows' words are drawn as text\n");
         g_art.clear();
         g_text_arrows = true;
@@ -7875,11 +7905,24 @@ int run_window(const std::function<int()> &emulate) {
             ps2::present_paced();
             next = limit > 0 ? std::max(next + interval, now - interval) : now;
         }
+        // (v0.10.59: with no limit and a swap chain that does not wait for the screen, 0 here spun the loop at full speed, a whole
+        // core taken from the emulation and poll() run thousands of times a second; a millisecond's wait still allows 1000 pictures)
+        if (limit <= 0) return 1;
         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(next - Clock::now()).count();
         return static_cast<int>(std::clamp<long long>(left, 0, 4));
     };
+    // v0.10.59 (high frame rates): the window's events, the menus and the game-memory checks of poll() at most every 2 ms; the loop
+    // itself runs once a picture, 240 times a second and more above 60 with frame generation
+    const auto poll_due = [] {
+        static Uint32 last = 0;
+        const Uint32 now = SDL_GetTicks();
+        if (now - last < 2) return false;
+        last = now;
+        return true;
+    };
     while (!done.load()) {
-        if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: the window's own event handling
+        if (!poll_due()) {
+        } else if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: the window's own event handling
             const auto p0 = WaitLog::Clock::now();
             poll();
             const double p_ms = WaitLog::ms(p0);

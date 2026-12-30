@@ -641,7 +641,9 @@ std::vector<Menu::Line> Menu::lines(const Values &v) const {
             for (char ch : state)
                 if (!(ch == ' ' && !squeezed.empty() && squeezed.back() == ' ')) squeezed += ch;
             if (r.heading) { out.push_back({"- " + r.label + " -", v.recomp_note}); continue; }
-            out.push_back({r.label + (squeezed.empty() ? "" : "   " + squeezed), r.detail.empty() ? v.recomp_note : r.detail});
+            // (v0.10.59, a note: "the now button on the GUI does nothing": its answer went to the note, and the box showed the
+            // description over it; a fresh answer is shown for a few seconds first)
+            out.push_back({r.label + (squeezed.empty() ? "" : "   " + squeezed), r.detail.empty() || v.recomp_note_fresh ? v.recomp_note : r.detail});
         }
         out.push_back({back_text, "Back to the page before"});
     };

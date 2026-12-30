@@ -2492,3 +2492,14 @@ patch=1,EE,0048D6D8,word,3DAAAAAB  // data 0.25 -> 0.0833333
 patch=1,EE,0048D6DC,word,3DAAAAAB  // data 0.25 -> 0.0833333
 
 patch=1,EE,0048DC74,word,42700000  // the animation's steps a second (gp-0x61FC; 0x16E800 sets it at start: here also for a state saved at another rate)
+
+// v0.10.59 (a recording: "game tickrate is too fast ... you die faster because the wet tick increases faster"): the wet and cold
+// rates the table missed. They are per step and not in the European program's constants (the rain's own rate comes from the map's
+// data), so at 60 steps the clothes got wet and the body cooled 3 times as fast as on the PS2. Measured at 60 in the Dec 24
+// rain (r26 6857): the clothes +0.040 a step (0x1B3258, rate x difficulty factor 0x3AAFF0), the body temperature -7.04 a step
+// (0x14A850 / 0x14A874: the rate over 15.0 and 1.5, gp-0x7DA0 / gp-0x7DA4, read nowhere else)
+patch=1,EE,003AAFF0,word,3EAAAAAB  // the wetting's factor, easy: 1.0 -> 0.3333 (0x187CD0: read only by 0x1B2FA0 and 0x1B3554, the clothes' wetness)
+patch=1,EE,003AAFF4,word,3EAAAAAB  // the wetting's factor, normal
+patch=1,EE,003AAFF8,word,3EAAAAAB  // the wetting's factor, hard
+patch=1,EE,0048C0CC,word,40900000  // the body temperature's divisor (gp-0x7DA4): 1.5 -> 4.5
+patch=1,EE,0048C0D0,word,42340000  // the body temperature's divisor (gp-0x7DA0): 15 -> 45

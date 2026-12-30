@@ -2560,7 +2560,10 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let t = f32(s) / 8.0;
                     let dz = d0 - post_metres(post_z(xi + c, yi - i32(round(reach * t)), w, h));
                     // fades with the distance to what stands over it (no hard edge where the ray stops reaching)
-                    col_hit = max(col_hit, (1.0 - t) * (1.0 - t) * smoothstep(0.02, 0.06, dz) * (1.0 - smoothstep(0.2, 0.4, dz)));
+                    // v0.10.59 (a recording: "water shaders with black seams"): a flat surface a few centimetres over another (the flood's water
+                    // over the floor, a rug) is no occluder: its edge drew a dark line round the water. Nearer by 6 to 14 cm now (a leg
+                    // or a box side gets there within a step of the ray; a raised flat piece stays under it)
+                    col_hit = max(col_hit, (1.0 - t) * (1.0 - t) * smoothstep(0.06, 0.14, dz) * (1.0 - smoothstep(0.2, 0.4, dz)));
                 }
                 hit = hit + col_hit * select(0.25, 0.5, c == 0);
             }

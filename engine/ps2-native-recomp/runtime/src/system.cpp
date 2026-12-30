@@ -2617,8 +2617,11 @@ namespace {
 struct FreeCamera {
     bool set = false;
     std::uint32_t call = 0, at = 0, run = 0, setmode = 0, pointer = 0, mode = 0, fixed = 0, when = 0, when_value = 0;
+    std::uint32_t also = 8;   // v0.10.59: a second fixed kind (PS2_FREE_CAMERA_ALSO, 0 none): Raw Danger's rooms seen from a corner are mode 8
+    bool fixed_mode(std::uint32_t m) const { return m == fixed || (also && m == also); }
 };
 FreeCamera g_free_camera;
+std::atomic<std::uint32_t> g_left_mode{0};   // v0.10.59: the fixed kind left (put back when the setting goes off)
 std::atomic<bool> g_free_camera_on{false};
 // v0.10.13: the switch itself, before the camera's step. The call at AT (0x17C9B0) only runs while the camera blends from one
 // mode to another (0x17C960 leaves at once unless +0x400 is 1): a place already on a fixed camera, a loaded state or the scene the
@@ -2638,7 +2641,7 @@ void free_camera_check(Cpu &c) {
             const std::uint32_t back = c.r[31].w[0];
             const std::uint64_t a0 = c.r[4].sd[0];
             const float f12 = c.f[12];
-            c.r[4].sd[0] = static_cast<std::int64_t>(g_free_camera.fixed);
+            c.r[4].sd[0] = static_cast<std::int64_t>(g_left_mode.load(std::memory_order_relaxed) ? g_left_mode.load(std::memory_order_relaxed) : g_free_camera.fixed);
             c.f[12] = 0;
             call(c, g_free_camera.setmode, 1);
             if (guest_unwound(c)) return;
@@ -2652,9 +2655,12 @@ void free_camera_check(Cpu &c) {
     const std::uint32_t cam = ld32(g_free_camera.pointer);
     if (cam >= 0x100000u && cam < 0x2000000u && g_left_fixed.load(std::memory_order_relaxed)) {
         const std::uint32_t m = ld32(cam + g_free_camera.mode);
-        if (m != 0u && m != g_free_camera.fixed) g_left_fixed = false;   // another camera since (first person, the car): the one left is old
+        if (m != 0u && !g_free_camera.fixed_mode(m)) g_left_fixed = false;   // another camera since (first person, the car): the one left is old
     }
-    if (cam < 0x100000u || cam >= 0x2000000u || ld32(cam + g_free_camera.mode) != g_free_camera.fixed) return;
+    // (v0.10.59, a recording: "fixed cameras option to disable fixed cameras is not working": in the rooms seen from a corner the
+    // camera is mode 8, not the fixed one (10) the switch looked for; both are left now)
+    if (cam < 0x100000u || cam >= 0x2000000u || !g_free_camera.fixed_mode(ld32(cam + g_free_camera.mode))) return;
+    const std::uint32_t leaving = ld32(cam + g_free_camera.mode);
     const std::int64_t bars = ms_since_cinema_bars();
     if (bars <= 1000) {   // said why a fixed camera stays (a few times), for reports
         static std::uint32_t kept = 0;
@@ -2669,6 +2675,7 @@ void free_camera_check(Cpu &c) {
     c.r[4].sd[0] = 0;
     c.f[12] = 0;
     g_left_fixed = true;
+    g_left_mode = leaving;
     call(c, g_free_camera.setmode, 1);
     if (guest_unwound(c)) return;   // v0.10.32: the game switched threads inside it (see guest_unwound)
     c.r[4].sd[0] = static_cast<std::int64_t>(a0);
@@ -3470,6 +3477,7 @@ struct FreeCameraSetup {
         auto u = [](unsigned long x) { return static_cast<std::uint32_t>(x); };
         g_free_camera = {true, u(n), u(at), u(run), u(sm), u(p), u(m), u(f), u(w), u(wv)};
         register_host_call(g_free_camera.call, &free_camera_call);
+        if (const char *also = std::getenv("PS2_FREE_CAMERA_ALSO")) g_free_camera.also = static_cast<std::uint32_t>(std::strtoul(also, nullptr, 16));
         if (const char *on = std::getenv("PS2_FREE_CAMERA_ON"); on && *on == '1') g_free_camera_on = true;   // runs without a window (tests)
     }
 };

@@ -345,3 +345,9 @@ So the step stays at 60 (the most a 60 Hz vblank gives, and the one checked), an
 the per-step counts that the 20 -> 30 comparison does not reach (the cutscene timing above). Pictures above 60 stay frame
 generation's job; it can be left off.
 
+## v0.10.59: the wet and cold rates
+
+Reported: at 60 the hero got wet and cold three times as fast. The clothes' wetness (raised at 0x1B3258: the rain's rate from the
+map's data x the difficulty factor at 0x3AAFF0) and the body temperature (lowered at 0x14A924: a rate made over 15.0 and 1.5 at
+gp-0x7DA0 / gp-0x7DA4) are per step and outside the European table. The 30 and 60 patches scale them (x2/3 and x1/3); docs/DEBUG.md
+v0.10.59 has the measurements.

@@ -160,6 +160,7 @@ struct Values {
     };
     std::vector<RecompRow> recomp_rows;
     std::string recomp_note;
+    bool recomp_note_fresh = false;   // v0.10.59: the note was just set (a switch's answer): the box shows it in place of the descriptions
     float progress = -1;           // achievements page: share of the points won (0 ... 1), a bar under the title; < 0: none
 };
 
