@@ -99,6 +99,40 @@ whether hers is made that way.
 per-character copy of the model's data (docs/MODELS.md, "Soft regions"): adult women whose models show a bust (two lobes at
 the chest) or are listed, and any model with hair hanging below and behind the head. With Body language.
 
+## The faces (v0.10.66)
+
+**Found: the game's heads have expressions of their own**, and the note in v0.10.65 (faces of six to eight points) was wrong: it looked at
+the bodies' files. A head is its own model (`IMD\CHR\*\PARTS\PARTS_*_HEAD_*.IMD`), and the part of the face that moves is a second kind
+of piece, header **0x6C** (docs/MODELS.md): each vertex holds a place and a normal for the face at rest and for up to six shapes.
+
+| Shapes | Heads | In order |
+| --- | --- | --- |
+| 5 | the heroes, the partners, named people (23) | brows down, eyes shut, brows worried, mouth wide open, mouth half open |
+| 4 | the chef | the same with one mouth |
+| 3 | nine | eyes shut and two of: brows down, brows worried, mouth |
+| 2 | one | eyes shut, mouth |
+| 1 | everybody in a crowd (64) | eyes shut |
+| 6 | the scenes' heads (`_H`) | the mouth's vowels; the scenes move them, left alone |
+
+The program's names for the heroes' say the same (`..._morph_angry`, `_eye`, `_sad`, `_suprise`, `_shut`). Before a piece is drawn the game
+sends VU1 eight weights (UNPACK V4-32 x2 to 0x5C), the face at rest first. It has eighteen expressions a person (record +0xBE4, a motion
+each; 0x143690 and 0x1439D0 start one; +0xBD0 / +0xBDC the one shown), which events set; while playing nearly everyone has number 1, at rest
+with blinks (0x143470, the wait at record +0xBE8).
+
+**What is added** (runtime/src/faces.inc; with Body language): the weights are given values on their way to VU1, for the person whose head
+bone lies where the packet's matrix puts it. The mouth follows the line spoken (half open, then wide), the breath when out of it, and
+chatters in the cold; the brows come down with effort, pain and a shout, and lift with cold, worry, a start and a question; the lids narrow
+with pain and cold; at rest a little of each comes and goes, each person at their own time. Where the game gives a face an expression, its
+own is shown and ours fades out. A face that has not blinked for five seconds blinks.
+
+**Found on the way: nobody was ever cold or hurt.** The health (record +0x368 of +0x36C) and the body temperature (+0x370 of +0x374) are
+floats, and Body language read them as whole numbers: the shiver, the hunch, the hanging head, the chattering teeth and the partner's
+worry never came. They do now.
+
+Settings > Debug > Faces: off / on / each in turn (every shape for a second). Tests: `PS2_FACES=0|1|2`, `PS2_FACE_LOG=1`,
+`PS2_FACE_WATCH=1` (the game's own weights, nothing changed), `PS2_LOOK_FACE=CHARACTER,BONE,METRES` (the camera held before a face; -1,8 the
+player).
+
 ## Next
 
 Feet on slopes, the other characters; new clips

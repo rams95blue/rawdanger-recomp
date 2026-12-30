@@ -582,3 +582,36 @@ side when that very matrix goes by in VIF1's stream (vif.cpp `handlamps`), so a 
 Checked: 43 pictures in a row with the camera moving, 43 lit, none back to the flat light; a scene without a lamp is the same to the
 pixel. Not done: shadows from the lamp, and the light goes through a wall to what is behind it (as the game's did).
 
+## The lens: water, snow, and what is near (v0.10.66)
+
+**The water** (blit.wgsl `add_water`, `drops_over`; host/lens_rain.cpp) is written from scratch: every drop and every fine bead adds to one
+height, so drops that touch flow into one outline; what is seen through it is worked out once, turned over and out of focus. A drop lands
+wide, draws together, clings, and runs in starts and stops when it is heavy enough, taking in what it meets and leaving beads. 256 drops,
+found through 16 x 9 tiles. The idea is that of the rain-drop mods; no code is taken from them.
+
+**The snow**: a flake lands and sticks for 3 to 13 seconds, more than a third of them against one already there, so they gather in clumps.
+Then it softens. Half melt all the way to a drop that runs like the rain's; the others only partly: some lose their hold and slide down as
+slush, some waste away where they are. Out of the snow, and by a fire, it goes faster. Frost grows in from the corners meanwhile.
+
+**The game's water** near the camera (32 "WaterPlane" records of 0x280 bytes at 0x6804E0): wading, splashes by their force and distance, a
+flood's chop, going under and coming up.
+
+**The game's effects** near the camera. They are objects in one pool (a word at 0x48F5A8: +0 the pool, +0xC an object's length, +0x10 their
+distance, +0x14 how many, +0x18 how many used; an object: +0x60 its place, +0x18C its model, or for a generator's particle (+0x11C 0x18F610)
++0x150 a pointer into its model's file). The models' names are in the program (numbers 2001 to 2184: `eff_fire_01`, `eff_steam_01`,
+`eff_smoke_001`, `hokori_eff01` dust, `eff_yukikemuri_01` blown snow, `eff_mizusibuki_01` spray ... each pair is the number, then the name).
+
+| Near the camera | On the lens |
+| --- | --- |
+| spray, falling water, leaks | drops |
+| steam | fog |
+| smoke, dust, falling rubble | soft specks and a dull veil, washed off by rain |
+| blown snow | flakes |
+| fire | the air over it shimmers; the glass dries, snow melts faster |
+| a warm room after the snow | the cold glass fogs over and clears in some 15 seconds |
+
+Left alone: blood, sparks and electricity (they would hide the picture in a fight for one's life), the three winds (not placed anywhere).
+
+Settings > Picture: rain on the lens (off / light / normal / heavy), the drops' size, things near reach the lens. Settings > Debug: *Water at
+the lens* and *Effects at the lens* say what is found. Tests: `PS2_LENS_TEST`, `PS2_SNOW_TEST` (0 ... 1), `PS2_LENS_WARM=seconds`,
+`PS2_LENS_POOL=metres`, `PS2_LENS_NEAR=SPRAY,STEAM,DUST,FIRE`, `PS2_LENS_LOG=1`.

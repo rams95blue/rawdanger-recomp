@@ -32,8 +32,11 @@ struct Lens {
     mist: f32,
     clock: f32,
     ui_count: u32,
-    drops: array<LensDrop, 64>,
+    drops: array<LensDrop, 256>,
     ui: array<vec4<f32>, 32>,   // the game's HUD and texts (x0, y0, x1, y1 over the picture): the rain stays under them
+    tiles: array<vec4<u32>, 288>,   // v0.10.66: 16 x 9 tiles of the picture, 256 bits each: the drops that reach into it
+    more: vec4<f32>,                // v0.10.66: how thick the fine beads lie (0 ... 1), their size, frost (0 ... 1), dust (0 ... 1)
+    heat: array<vec4<f32>, 3>,      // hot air: where a fire is (0 ... 1 of the picture), its reach (picture heights), how strong
 }
 @group(0) @binding(2) var<uniform> lens: Lens;
 
@@ -512,74 +515,268 @@ fn over_ui(uv: vec2<f32>) -> bool {
     return false;
 }
 
+// v0.10.66 (asked: water on the lens in the manner of the rain-drop mods): the drops as one body of water, not as pictures laid over
+// each other. Each drop, and each of the fine beads between them, adds to a height at the pixel; where the heights together pass a
+// threshold there is water, so drops that touch flow into one outline. The view through it is worked out once, from the middle and
+// the slope of what is there: upside down and wide, as a bead of water shows a room, out of focus, dark at its upper rim and light at
+// its lower one. Written for this project from how water on glass looks.
+const kWaterEdge: f32 = 0.2037;   // a lone drop's height at its own radius: (1 - 1 / 1.35^2)^2
+fn bead_hash(p: vec2<f32>, k: f32) -> f32 {
+    let q = fract(p * vec2<f32>(0.1031, 0.1030) + k * 0.0973);
+    let d = dot(q, q.yx + vec2<f32>(33.33 + k, 33.33 + k));
+    return fract((q.x + d) * (q.y + d) * (1.7 + k));
+}
+struct Water {
+    height: f32,
+    middle: vec2<f32>,
+    size: f32,
+    lean: vec2<f32>,
+}
+fn add_water(w: ptr<function, Water>, q: vec2<f32>, r: f32, seed: f32, middle: vec2<f32>, amount: f32) {
+    let len = length(q);
+    if (len >= r * 1.62) { return; }
+    // no drop is a circle: two bulges and three small ones, turned by its seed
+    let n = q / max(len, 1e-6);
+    let two = vec2<f32>(n.x * n.x - n.y * n.y, 2.0 * n.x * n.y);
+    let three = vec2<f32>(two.x * n.x - two.y * n.y, two.x * n.y + two.y * n.x);
+    let turn = seed * 43.0;
+    let shape = 1.0 + 0.11 * dot(two, vec2<f32>(cos(turn), sin(turn))) + 0.07 * dot(three, vec2<f32>(cos(turn * 1.7), sin(turn * 1.7)));
+    let d = len / (r * shape * 1.35);
+    if (d >= 1.0) { return; }
+    let t = (1.0 - d * d) * (1.0 - d * d) * amount;
+    (*w).height = (*w).height + t;
+    (*w).middle = (*w).middle + middle * t;
+    (*w).size = (*w).size + r * t;
+    (*w).lean = (*w).lean + q / r * t;
+}
+
+// v0.10.66 (asked: "Game have snow environments as well ... improve upon based on the water shader"): snow on the lens. A flake is a clump
+// of ice, not of water: white, soft, uneven, lit by the scene round it; it thins from the outside as it melts and leaves its drop.
+fn frost_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(bead_hash(i, 31.0), bead_hash(i + vec2<f32>(1.0, 0.0), 31.0), u.x),
+               mix(bead_hash(i + vec2<f32>(0.0, 1.0), 31.0), bead_hash(i + vec2<f32>(1.0, 1.0), 31.0), u.x), u.y);
+}
+fn snow_over(uv: vec2<f32>, c: vec3<f32>, snow: f32) -> vec3<f32> {
+    if (snow <= 0.0) { return c; }
+    let g = vec2<f32>(0.03, 0.05);   // lit by what is round it, not by what is behind it alone
+    let around = (scene(clamp(uv + g, vec2<f32>(0.0), vec2<f32>(1.0))) + scene(clamp(uv - g, vec2<f32>(0.0), vec2<f32>(1.0))) +
+                  scene(clamp(uv + vec2<f32>(g.x, -g.y), vec2<f32>(0.0), vec2<f32>(1.0))) + scene(clamp(uv + vec2<f32>(-g.x, g.y), vec2<f32>(0.0), vec2<f32>(1.0)))) * 0.25;
+    let light = dot(around, vec3<f32>(0.30, 0.59, 0.11));
+    let white = mix(vec3<f32>(0.90, 0.95, 1.0) * light, around, 0.35) * 1.45 + vec3<f32>(0.10, 0.11, 0.13);
+    return mix(c, white, snow * 0.92);
+}
+fn flake(q: vec2<f32>, r: f32, seed: f32, ice: f32) -> f32 {
+    let len = length(q);
+    if (len >= r * 1.5) { return 0.0; }
+    let n = q / max(len, 1e-6);
+    let a = atan2(n.y, n.x) + seed * 6.28;
+    // some still have their six arms, most are clumps
+    let arms = select(0.10, 0.34, fract(seed * 7.13) > 0.6) * cos(a * 6.0);
+    let clump = 0.20 * sin(a * 2.0 + seed * 31.0) + 0.14 * sin(a * 5.0 + seed * 57.0) + 0.08 * sin(a * 9.0 + seed * 13.0);
+    let edge = 1.0 + arms + clump;
+    let grain = frost_noise(q / r * 5.5 + vec2<f32>(seed * 91.0, seed * 47.0));
+    let d = len / (r * max(edge, 0.35)) + (grain - 0.5) * 0.55 + (1.0 - ice) * 0.55;
+    return (1.0 - smoothstep(0.45, 1.0, d)) * (0.72 + 0.28 * grain);
+}
+// frost from the corners inward: feathers of ice, thick at the rim, their tips thin
+fn frost_over(uv: vec2<f32>, c: vec3<f32>, much: f32, aspect: f32) -> vec3<f32> {
+    let p = vec2<f32>((uv.x - 0.5) * aspect, uv.y - 0.5);
+    let out = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.0, 1.08)) * 1.42;   // 0 the middle, 1 the corners
+    let start = 1.22 - 0.50 * much;
+    if (out < start - 0.22) { return c; }
+    let warp = vec2<f32>(frost_noise(p * 11.0), frost_noise(p * 11.0 + vec2<f32>(5.2, 1.3))) - 0.5;
+    // plates of ice grown into each other, each feathered its own way: the nearest and the second nearest of the seeds round here
+    let g = p * 8.5 + warp * 0.7;
+    let id = floor(g);
+    var f1 = 9.0;
+    var f2 = 9.0;
+    var mine = vec2<f32>(0.0);
+    var seed_at = vec2<f32>(0.0);
+    for (var j = -1; j <= 1; j = j + 1) {
+        for (var i = -1; i <= 1; i = i + 1) {
+            let n = id + vec2<f32>(f32(i), f32(j));
+            let o = n + vec2<f32>(bead_hash(n, 33.0), bead_hash(n, 34.0)) - g;
+            let d = length(o);
+            if (d < f1) { f2 = f1; f1 = d; mine = n; seed_at = o; } else if (d < f2) { f2 = d; }
+        }
+    }
+    // the feather: a spine along the plate, barbs at sixty degrees off it on both sides, finer ones on those
+    let turn = bead_hash(mine, 35.0) * 6.28;
+    let q = vec2<f32>(seed_at.x * cos(turn) + seed_at.y * sin(turn), abs(seed_at.y * cos(turn) - seed_at.x * sin(turn)));
+    let rough = frost_noise(p * 70.0) - 0.5;
+    let barb = pow(0.5 + 0.5 * cos((q.x * 0.5 - q.y * 0.866) * 58.0 + rough * 2.6), 5.0);
+    let small = pow(0.5 + 0.5 * cos((q.x + q.y * 0.1) * 150.0 + rough * 4.0), 3.0);
+    let spine = 1.0 - smoothstep(0.0, 0.028, q.y + rough * 0.012);
+    let seam = 1.0 - smoothstep(0.0, 0.07, f2 - f1);
+    let vein = clamp(barb * 0.62 + small * barb * 0.3 + spine * 0.75 + seam * 0.28 + rough * 0.25 + 0.06, 0.0, 1.0);
+    let ice = smoothstep(start - 0.16, start + 0.22, out + (vein - 0.3) * 0.22 + warp.x * 0.22);
+    if (ice <= 0.0) { return c; }
+    let push = warp * 0.018 * ice / vec2<f32>(aspect, 1.0);
+    let behind = scene(clamp(uv + push, vec2<f32>(0.002), vec2<f32>(0.998)));
+    let light = dot(behind, vec3<f32>(0.30, 0.59, 0.11));
+    let white = vec3<f32>(0.86, 0.93, 1.0) * (0.20 + 1.15 * light);
+    return mix(mix(c, behind, ice * 0.7), white, ice * (0.14 + 0.72 * vein));
+}
+
+// v0.10.66 (asked: "check if there is any more environment that works to implement into the shader on screen"): the air over a fire
+// shakes what is behind it: narrow at its foot, wider and weaker as it rises; quick small waves going up
+fn heat_push(uv: vec2<f32>, to: vec2<f32>) -> vec2<f32> {
+    var push = vec2<f32>(0.0);
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        let h = lens.heat[i];
+        if (h.w <= 0.0) { continue; }
+        let q = (uv - h.xy) * to / h.z;
+        if (q.y > 0.5 || q.y < -3.4 || abs(q.x) > 1.7) { continue; }
+        let rise = clamp(-q.y / 3.4, 0.0, 1.0);
+        let wide = 0.55 + 1.0 * rise;
+        let much = h.w * smoothstep(0.0, 1.0, 1.0 - abs(q.x) / wide) * (1.0 - smoothstep(0.0, 0.5, q.y)) * (1.0 - rise) * smoothstep(-0.2, 0.35, rise + 0.1);
+        if (much <= 0.0) { continue; }
+        let p = vec2<f32>(q.x * 3.0, q.y * 2.2 + lens.clock * 2.6);
+        let n = vec2<f32>(frost_noise(p), frost_noise(p + vec2<f32>(7.3, 2.9))) - 0.5 + (vec2<f32>(frost_noise(p * 2.7 + 4.0), frost_noise(p * 2.7 + 11.0)) - 0.5) * 0.5;
+        push = push + n * much * h.z * vec2<f32>(0.055, 0.035);
+    }
+    return push / to;
+}
+// dust and soot settled on the glass: soft specks out of focus and a few smears, dull, lit a little by the picture
+fn dust_over(uv: vec2<f32>, c: vec3<f32>, much: f32, to: vec2<f32>, wet: f32) -> vec3<f32> {
+    var cover = 0.0;
+    for (var l = 0u; l < 3u; l = l + 1u) {
+        let cell = select(select(0.030, 0.062, l == 1u), 0.135, l == 2u);
+        let at = uv * to / cell + vec2<f32>(f32(l) * 17.3, f32(l) * 5.9);
+        let id = floor(at);
+        let k = bead_hash(id, 41.0 + f32(l));
+        if (k > much * select(select(0.16, 0.13, l == 1u), 0.10, l == 2u)) { continue; }
+        let q = at - id - vec2<f32>(0.30) - 0.4 * vec2<f32>(bead_hash(id, 44.0), bead_hash(id, 45.0));
+        let big = bead_hash(id, 46.0);
+        let r = 0.05 + 0.24 * big * big;
+        let d = length(q * vec2<f32>(1.0, 0.75 + 0.5 * k)) / r + (frost_noise(q * 9.0 + id) - 0.5) * 0.7;
+        cover = max(cover, (1.0 - smoothstep(0.0, 1.2, d)) * select(0.46, 0.20, l == 2u) * (0.5 + 0.5 * bead_hash(id, 47.0)));
+    }
+    cover = cover * (1.0 - wet) * min(much * 2.0, 1.0);
+    let light = dot(c, vec3<f32>(0.30, 0.59, 0.11));
+    let film_ = much * 0.10 * smoothstep(0.25, 0.8, length(uv - vec2<f32>(0.5)));   // a dull veil towards the edges
+    return mix(c, vec3<f32>(0.42, 0.38, 0.33) * (0.10 + 0.75 * light), clamp(cover + film_, 0.0, 0.8));
+}
 fn drops_over(uv: vec2<f32>, picture: vec3<f32>, on_ui: bool) -> vec3<f32> {
     var c = picture;
-    if (lens.mist > 0.01) { c = lens_mist(uv, c, on_ui); }
-    if (on_ui) { return c; }   // the drops stay under the game's 2D
+    let misted = lens.mist > 0.01;
+    var snow = 0.0;
+    if (on_ui) {   // the drops stay under the game's 2D
+        if (misted) { c = lens_mist(uv, c, on_ui); }
+        return c;
+    }
     let aspect = f32(blit.out_width) / max(f32(blit.out_height), 1.0);
-    let n = min(lens.count, 64u);
-    for (var i = 0u; i < n; i = i + 1u) {
-        let d = lens.drops[i].a;
-        let e = lens.drops[i].b;
-        let r = max(d.z, 0.0001);
-        let rel = (uv - d.xy) * vec2<f32>(aspect, 1.0);
-        // v0.8.1: water as it looks on a real lens: nearly clear, the picture behind it only bent a little and a touch brighter, a
-        // soft edge, one small bright highlight; no dark ring. The trail: a short wet smear along the way the drop came (e.w: its
-        // slant, picture widths across per height down), the picture in it slightly smeared, fading fast.
-        if (e.x > 0.002 && rel.y < 0.0) {
-            let along = -rel.y;
-            let off = rel.x + rel.y * e.w * aspect;   // across the trail
-            if (along < e.x) {
-                let t = along / e.x;
-                let half_w = r * (0.55 - 0.35 * t);
-                let dx = abs(off) / max(half_w, 0.0001);
-                if (dx < 1.0) {
-                    let bend = vec2<f32>(off * 0.35 / aspect, -0.002);
-                    let smear = (scene(clamp(uv - bend, vec2<f32>(0.0), vec2<f32>(1.0))) +
-                                 scene(clamp(uv - bend + vec2<f32>(0.0, 0.004), vec2<f32>(0.0), vec2<f32>(1.0)))) * 0.5;
-                    let wet = smear * 1.03 + vec3<f32>(0.012);
-                    c = mix(c, wet, d.w * (1.0 - t) * (1.0 - t) * (1.0 - dx * dx) * 0.55);
-                }
+    let to = vec2<f32>(aspect, 1.0);
+    if (lens.heat[0].w > 0.0) {
+        let push = heat_push(uv, to);
+        if (abs(push.x) + abs(push.y) > 0.00002) { c = scene(clamp(uv + push, vec2<f32>(0.0), vec2<f32>(1.0))); }
+    }
+    var w = Water(0.0, vec2<f32>(0.0), 0.0, vec2<f32>(0.0));
+    var film = 0.0;       // the wet path a running drop leaves: the fog and the beads are wiped there
+    var film_lean = 0.0;
+    let tile = min(u32(uv.x * 16.0), 15u) + min(u32(uv.y * 9.0), 8u) * 16u;
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        var bits = lens.tiles[tile * 2u + k / 4u][k % 4u];
+        while (bits != 0u) {
+            let i = k * 32u + countTrailingZeros(bits);
+            bits = bits & (bits - 1u);
+            let d = lens.drops[i].a;
+            let e = lens.drops[i].b;
+            let r = max(d.z, 0.0001);
+            var q = (uv - d.xy) * to;
+            if (e.x < 0.0) {   // a flake (its ice, 1 ... 0, below nought where a drop has its trail), its water coming out under it
+                snow = max(snow, flake(q, r, e.z, -e.x) * d.w * smoothstep(0.0, 0.25, -e.x) * mix(0.62, 1.0, smoothstep(0.45, 0.95, -e.x)));
+                if (e.x > -0.92) { add_water(&w, q, r * (0.62 + 0.22 * (1.0 - smoothstep(0.5, 0.92, -e.x))), e.z, d.xy, d.w * (1.0 - smoothstep(0.45, 0.92, -e.x))); }
+                continue;
+            }
+            if (e.x > 0.002 && q.y < 0.0 && -q.y < e.x) {
+                let t = -q.y / e.x;
+                // (the path is not a ruler's: it wavers a little, by where it is on the glass)
+                let off = q.x + q.y * e.w * aspect + r * 0.35 * sin(uv.y * 61.0 + e.z * 20.0) * smoothstep(0.0, 0.12, t);
+                let across = off / (r * (0.82 - 0.4 * t));
+                let there = d.w * (1.0 - t) * (1.0 - smoothstep(0.55, 1.0, abs(across)));
+                if (there > film) { film = there; film_lean = across; }
+            }
+            // running: a round belly below, drawn out to a neck above, along its path
+            q.x = q.x + q.y * e.w * aspect * 0.5;
+            if (q.y < 0.0) {
+                q.y = q.y / e.y;
+                q.x = q.x * (1.0 + (e.y - 1.0) * 0.9 * min(-q.y / r, 1.5));
+            }
+            add_water(&w, q, r, e.z, d.xy, d.w);
+        }
+    }
+    // the fine beads: two sizes, each in a place of its own for some seconds; none where a drop has just run
+    let thick = lens.more.x;
+    if (thick > 0.01) {
+        for (var l = 0u; l < 2u; l = l + 1u) {
+            let cell = select(0.021, 0.040, l == 0u) * lens.more.y;
+            // (the grid turned, and each of its rows pushed along by its own amount: no rows or columns to be seen)
+            let cs = select(0.8387, 0.4540, l == 0u);
+            let sn = select(0.5446, 0.8910, l == 0u);
+            var at = vec2<f32>(uv.x * aspect * cs + uv.y * sn, uv.y * cs - uv.x * aspect * sn) / cell;
+            let push = bead_hash(vec2<f32>(floor(at.y), f32(l)), 21.0) * 5.0;
+            at.x = at.x + push;
+            let id = floor(at);
+            let r1 = bead_hash(id, 1.0);
+            let lasts = 7.0 + 9.0 * r1;
+            let age = lens.clock / lasts + bead_hash(id, 2.0) * 7.0;
+            let round_ = floor(age);
+            let t = fract(age);
+            if (bead_hash(id + vec2<f32>(round_ * 3.7, round_), 3.0) < thick * select(0.62, 0.42, l == 0u)) {
+                let jitter = vec2<f32>(bead_hash(id, 4.0 + round_ % 5.0), bead_hash(id, 9.0 + round_ % 5.0));
+                let middle = id + vec2<f32>(0.38) + 0.24 * jitter;
+                let full = 0.10 + 0.17 * bead_hash(id, 14.0) * bead_hash(id, 15.0 + round_ % 3.0) + 0.05 * r1;
+                let r = full * cell * smoothstep(0.0, 0.012, t) * (1.0 - 0.8 * smoothstep(0.65, 1.0, t));
+                let off = (at - middle) * cell;
+                let q = vec2<f32>(off.x * cs - off.y * sn, off.x * sn + off.y * cs);
+                add_water(&w, q, max(r, 1e-5), r1, uv - q / to, 1.0 - smoothstep(0.1, 0.4, film));
             }
         }
-        // the bead: rounder at its bottom while it runs, pulled along its path
-        var q = rel;
-        q.y = q.y / select(mix(1.0, e.y, 0.4), e.y, q.y < 0.0);
-        q.x = q.x - q.y * e.w * aspect * 0.5;
-        let dist = length(q) / r;
-        if (dist >= 1.0) { continue; }
-        let normal = q / r;
-        let h = sqrt(max(0.0, 1.0 - dist * dist));   // the bead's height: a dome
-        // the view through it: a small upside-down picture of what is around it (a bead is a tiny lens), squeezed at its edge
-        let through = d.xy - normal * vec2<f32>(r / aspect, r) * 2.2 * (1.0 - 0.45 * dist * dist);
-        // v0.10.24: a drop on the lens is out of focus (the camera focuses on the scene), and so is what it shows: the view through
-        // it is spread over a fifth of the drop's size (five reads); toward its rim the colours part a little (water bends blue
-        // more than red), so the edge reads as glass-like rather than as a cut-out
-        let blur = vec2<f32>(r / aspect, r) * 0.2;
-        let at = clamp(through, vec2<f32>(0.0), vec2<f32>(1.0));
-        var view = (scene(at) * 2.0 +
-                    scene(clamp(at + vec2<f32>(blur.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0))) +
-                    scene(clamp(at - vec2<f32>(blur.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0))) +
-                    scene(clamp(at + vec2<f32>(0.0, blur.y), vec2<f32>(0.0), vec2<f32>(1.0))) +
-                    scene(clamp(at - vec2<f32>(0.0, blur.y), vec2<f32>(0.0), vec2<f32>(1.0)))) / 6.0;
-        let fringe = smoothstep(0.55, 0.95, dist) * 0.5;
-        if (fringe > 0.01) {
-            let shift = normal * vec2<f32>(r / aspect, r) * 0.12 * fringe;
-            view.r = mix(view.r, scene(clamp(at - shift, vec2<f32>(0.0), vec2<f32>(1.0))).r, fringe);
-            view.b = mix(view.b, scene(clamp(at + shift, vec2<f32>(0.0), vec2<f32>(1.0))).b, fringe);
-        }
-        view = view * (1.05 + 0.08 * h) + vec3<f32>(0.02);
-        // the edge: a little darker where the light leaves the water sideways, a light crescent at its bottom
-        let edge = smoothstep(0.72, 0.97, dist);
-        view = view * (1.0 - 0.3 * edge * (1.0 - 0.6 * max(normal.y, 0.0)));
-        view = view + vec3<f32>(edge * max(normal.y, 0.0) * max(normal.y, 0.0) * 0.12);
-        // one small highlight up and left, from the sky
-        let spec = pow(max(dot(normalize(vec3<f32>(normal, h)), normalize(vec3<f32>(-0.45, -0.6, 0.66))), 0.0), 24.0);   // (v0.10.24: broader, softer)
-        view = view + vec3<f32>(spec * 0.32);
-        let alpha = d.w * (1.0 - smoothstep(0.74, 1.0, dist));   // (v0.10.24: a softer edge, out of focus as the rest)
-        c = mix(c, view, alpha);
     }
-    return c;
+    if (film > 0.004) {   // a thin sheet of water: the picture a little drawn aside
+        let bend = vec2<f32>(film_lean * film * 0.0045 / aspect, -0.003 * film);
+        c = scene(clamp(uv + bend, vec2<f32>(0.0), vec2<f32>(1.0))) * (1.0 + 0.05 * film);
+    }
+    if (misted) { c = mix(lens_mist(uv, c, false), c, clamp(film * 1.3, 0.0, 0.9)); }
+    if (lens.more.w > 0.01) { c = dust_over(uv, c, lens.more.w, to, clamp(film * 1.4 + smoothstep(0.05, 0.2, w.height), 0.0, 1.0)); }
+    if (lens.more.z > 0.01) { c = frost_over(uv, c, lens.more.z, aspect); }
+    if (w.height < 0.02) { return snow_over(uv, c, snow); }
+    let soft = min(0.08 + 0.0011 * w.height / max(w.size, 1e-6), 0.30);   // (a pixel or so wide, whatever the size)
+    let cover = smoothstep(kWaterEdge - soft * 0.5, kWaterEdge + soft * 0.5, w.height);
+    if (cover <= 0.0) { return snow_over(uv, c, snow); }
+    let middle = w.middle / w.height;
+    let r = w.size / w.height;
+    let dist = clamp(sqrt(max(1.0 - sqrt(min(w.height, 1.0)), 0.0)) * 1.35, 0.0, 1.0);   // 0 the middle, 1 the rim
+    let lean = w.lean / max(length(w.lean), 1e-5);
+    let normal = lean * dist;
+    let up = sqrt(max(0.0, 1.0 - dist * dist));
+    // through it: the picture round the drop, turned over, more of it the nearer the rim
+    let reach = (0.045 + r * 2.6) * (0.55 + 1.15 * dist * dist);
+    let at = middle - normal / to * reach;
+    let blur = (0.0022 + r * 0.22) / to;
+    let lo = vec2<f32>(0.002);
+    let hi = vec2<f32>(0.998);
+    var view = scene(clamp(at, lo, hi)) * 0.28;
+    view = view + scene(clamp(at + blur * vec2<f32>(0.9, 0.35), lo, hi)) * 0.18;
+    view = view + scene(clamp(at + blur * vec2<f32>(-0.35, 0.9), lo, hi)) * 0.18;
+    view = view + scene(clamp(at + blur * vec2<f32>(-0.9, -0.35), lo, hi)) * 0.18;
+    view = view + scene(clamp(at + blur * vec2<f32>(0.35, -0.9), lo, hi)) * 0.18;
+    if (r > 0.006) {   // the colours part at the rim of the bigger ones
+        let part = normal / to * r * 0.22 * dist;
+        view.r = mix(view.r, scene(clamp(at - part, lo, hi)).r, 0.6 * dist);
+        view.b = mix(view.b, scene(clamp(at + part, lo, hi)).b, 0.6 * dist);
+    }
+    let rim = smoothstep(0.5, 1.0, dist);
+    let light = max(dot(picture, vec3<f32>(0.30, 0.59, 0.11)), 0.06);
+    view = view * (1.10 - rim * (0.46 - 0.30 * normal.y));          // dark where the light leaves sideways, the upper rim most
+    view = view + vec3<f32>(0.72, 0.80, 0.92) * light * 0.55 * rim * smoothstep(0.35, 1.0, normal.y);   // the sky gathered at the lower rim
+    let glint = pow(max(dot(vec3<f32>(normal, up), normalize(vec3<f32>(-0.42, -0.58, 0.70))), 0.0), 60.0);
+    view = view + vec3<f32>(0.85, 0.92, 1.0) * glint * (0.16 + 0.5 * light) * smoothstep(0.0025, 0.007, r);
+    return snow_over(uv, mix(c, view, cover), snow);
 }
 
 @fragment
@@ -610,6 +807,6 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
         let sharpen_level = (blit.options >> 5u) & 3u;   // rawdanger-recomp: bits 5-6
         if (sharpen_level != 0u) { c = sharpen(uv, c, sharpen_level); }
     }
-    if (lens.count > 0u || lens.mist > 0.01) { c = drops_over(uv, c, over_ui(uv)); }
+    if (lens.count > 0u || lens.mist > 0.01 || lens.more.x > 0.01 || lens.more.z > 0.01 || lens.more.w > 0.01 || lens.heat[0].w > 0.0) { c = drops_over(uv, c, over_ui(uv)); }
     return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

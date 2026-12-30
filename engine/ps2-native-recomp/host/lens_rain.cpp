@@ -11,7 +11,7 @@
 //                                  (light, steady, heavy), 4 to 6 snow. Raw Danger keeps it at 0x48F310 (gp - 0x4B60), set with
 //                                  every map by the function at 0x100BF0, which prints "MAP Wether = %d"; the code that reads
 //                                  it (0x14A784) treats 1-3 and 4-6 as two families of three strengths. Rain lands drops in
-//                                  proportion; snow and dry maps land none.
+//                                  proportion; dry maps land none; snow lands flakes (land_flake).
 // Off, or when the game stops playing (a menu, a film) or the map is dry, the drops on the lens run off within a second or two.
 // v0.10.18: and under a roof. A map's weather stays "rain" in its rooms (the relief center's offices and lobby, scenes 21 and 22),
 // so drops landed indoors. What tells is the game itself: it wets the hero's clothes only while the rain reaches him and dries
@@ -39,7 +39,7 @@
 namespace lens_rain {
 namespace {
 
-constexpr std::size_t kMost = 64;
+constexpr std::size_t kMost = 256;
 
 struct Drop {
     float x, y, r;      // centre (0 ... 1 of the picture), radius (a share of its height)
@@ -52,9 +52,16 @@ struct Drop {
     float slant = 0.0f; // its path across while it runs (picture widths per height): the trail lies that way
     float seed;         // per-drop variety for the shader (0 ... 1)
     float wobble;       // the sideways drift it has picked
+    float full = 0.0f;  // v0.10.66: the radius it settles at (r splashes wide as it lands)
+    float vel = 0.0f, left = 0.0f;   // its speed now; how far it has run since it last left a bead behind
+    bool runs = false;
+    float ice = 0.0f, melt = 0.3f;   // a flake: its ice (1 ... 0) and how much of it goes a second
+    float stuck = 0.0f, soft = 0.0f; // it lies frozen for this long, then softens down to this much ice (0: to water)
+    int fate = 0;                    // then: 0 it is a drop, 1 it loses its hold and slides off as slush, 2 it wastes away where it is
 };
 
-int g_level = 0;
+int g_level = 0;    // 0 off, 1 light, 2 normal, 3 heavy
+float g_size = 1.0f;   // the drops' size
 std::vector<Drop> g_drops;
 std::mt19937 g_random{20061108u};
 bool g_when_set = false, g_weather_set = false;
@@ -148,23 +155,61 @@ void track_exposure(float seconds) {
 
 float uniform(float a, float b) { return std::uniform_real_distribution<float>(a, b)(g_random); }
 
+Drop make(float x, float y, float r, float life) {
+    Drop d{};
+    d.x = x, d.y = y, d.full = r, d.r = r * 0.4f, d.life = life;
+    d.stretch = 1.0f, d.seed = uniform(0.0f, 1.0f), d.wobble = uniform(-1.0f, 1.0f);
+    d.hold = uniform(0.15f, 1.4f);
+    return d;
+}
 void spawn(float strength) {
-    Drop d;
-    d.x = uniform(0.02f, 0.98f);
-    d.y = uniform(-0.02f, 0.88f);
-    const float size = uniform(0.0f, 1.0f);
-    d.r = 0.004f + size * size * size * 0.022f * (0.7f + 0.3f * strength);   // mostly small beads, now and then a bigger one
-    d.age = 0.0f;
-    d.life = uniform(3.0f, 8.0f);
-    d.hold = uniform(0.4f, 3.0f) * (1.2f - 0.4f * strength);                 // in heavy rain they let go sooner
-    d.speed = 0.04f + d.r * 7.0f;                                            // big drops run faster
-    d.alpha = 0.0f;
-    d.trail = 0.0f;
-    d.stretch = 1.0f;
-    d.seed = uniform(0.0f, 1.0f);
-    d.wobble = uniform(-0.012f, 0.012f);
+    const float u = uniform(0.0f, 1.0f), r = (0.0058f + u * u * u * 0.0245f * (0.75f + 0.25f * strength)) * g_size;
+    const float x = uniform(0.0f, 1.0f), y = uniform(-0.03f, 0.97f);
+    g_drops.push_back(make(x, y, r, uniform(6.0f, 15.0f)));
+    if (r > 0.017f * g_size)   // a big one splashes: small ones thrown round it
+        for (int n = static_cast<int>(uniform(2.0f, 6.0f)); n > 0 && g_drops.size() < kMost; --n) {
+            const float a = uniform(0.0f, 6.28f), far_ = r * uniform(1.6f, 3.4f);
+            g_drops.push_back(make(x + std::cos(a) * far_ * 0.6f, y + std::sin(a) * far_, r * uniform(0.12f, 0.27f), uniform(3.0f, 8.0f)));
+        }
+}
+// v0.10.66 (asked: "the snow needs to also stick to the screen and slight melt or fully melt before disappearing"): a flake lands and
+// sticks, frozen, for some seconds, a good part of them against one already there, so they gather in clumps; then it softens. About
+// half melt all the way into a drop, which runs as the rain's do; the others only partly: some lose their hold and slide down as
+// slush, leaving water behind them, some waste away where they are. Out of the snow all of it goes three times as fast.
+void land_flake(float strength) {
+    const float u = uniform(0.0f, 1.0f);
+    float x = uniform(0.0f, 1.0f), y = uniform(-0.02f, 1.0f);
+    const float r = (0.0078f + u * u * u * 0.0260f * (0.6f + 0.4f * strength)) * g_size;
+    if (!g_drops.empty() && uniform(0.0f, 1.0f) < 0.38f) {
+        const Drop &on = g_drops[static_cast<std::size_t>(uniform(0.0f, static_cast<float>(g_drops.size()) - 0.01f))];
+        if (on.ice > 0.6f && on.vel == 0.0f) {
+            const float a = uniform(0.0f, 6.28f), far_ = (on.full + r) * uniform(0.45f, 0.85f);
+            x = on.x + std::cos(a) * far_ / 1.78f, y = on.y + std::sin(a) * far_;
+        }
+    }
+    Drop d = make(x, y, r, 1e9f);
+    d.ice = 1.0f, d.hold = 1e9f, d.stuck = uniform(3.5f, 13.0f), d.melt = uniform(0.09f, 0.20f);
+    const float f = uniform(0.0f, 1.0f);
+    d.fate = f < 0.5f ? 0 : f < 0.78f ? 1 : 2;
+    d.soft = d.fate == 0 ? 0.0f : uniform(0.45f, 0.68f);
     g_drops.push_back(d);
 }
+// how hard it snows (the map's weather 4 to 6), 0 ... 1
+float snow() {
+    if (!g_weather_set) return 0.0f;
+    const std::uint32_t w = word(g_weather_address);
+    return w == 4 ? 0.4f : w == 5 ? 0.7f : w == 6 ? 1.0f : 0.0f;
+}
+float g_snow = 0.0f, g_frost = 0.0f;
+// under the open sky while it snows: snow hardly wets the clothes, so what the picture shows overhead decides where they say nothing
+float snow_now() {
+    static const char *test = std::getenv("PS2_SNOW_TEST");   // 0 ... 1: that hard whatever the map says
+    if (test) return static_cast<float>(std::atof(test));
+    const float s = snow();
+    return s > 0.0f && (g_exposed == 1 || surroundings::inside() < 0.35f) ? s : 0.0f;
+}
+// a slow wander, -1 ... 1, its own for each seed
+float wander(float t, float seed) { return 0.6f * std::sin(t * 1.9f + seed * 97.0f) + 0.4f * std::sin(t * 4.3f + seed * 41.0f); }
 
 }  // namespace
 
@@ -173,10 +218,11 @@ bool g_air = true;
 float g_air_fx = 320.0f, g_air_fy = 398.0f, g_air_strength = 0.0f, g_air_time = 0.0f, g_air_wind = 0.08f;
 void set_air(bool on, float focal_x, float focal_y) { g_air = on, g_air_fx = focal_x, g_air_fy = focal_y; }
 void set_level(int level) {
-    g_level = level ? 1 : 0;
+    g_level = std::clamp(level, 0, 3);
     ps2::set_ui_boxes(g_level > 0);   // the drops stay under the game's HUD and texts
 }
 int level() { return g_level; }
+void set_size(int size) { g_size = size <= 0 ? 0.7f : size == 1 ? 1.0f : 1.45f; }
 bool knows_when() {
     if (!g_parsed) parse_env();
     return g_when_set;
@@ -295,12 +341,281 @@ void read_drift(float seconds) {
 float g_gust = 1.0f, g_gust_goal = 1.0f, g_gust_next = 0.0f;
 float g_strength = 0.0f;   // the map's rain, eased (0 ... 1)
 
+// v0.10.66 (asked: the lens "interacting dynamically based on the fluid position, force, quantity"). The game's own water: "WaterPlane",
+// 32 records of 0x280 bytes at 0x6804E0: +0 in use (0x10000), +0x2C the waves (+0x14 the grid's spacing, +0x18 +0x1C its points across
+// and along, +0x3C the heights' record), +0x90 where it lies (rows; the middle at +0xC0; y points down). From it, each frame:
+//   - how deep the hero stands and how fast he goes: wading and running throw water up from below
+//   - what falls in near the camera (ps2::take_water_hits), by its force and distance
+//   - how restless the surface is under the camera: a flood's chop splashes up, a still pool does not
+//   - the camera itself under the surface, and coming out of it: the water runs off in sheets
+bool g_splashes = true;
+std::string g_water_said = "no water here";
+std::string water_text() { return g_water_said; }
+void set_splashes(bool on) { g_splashes = on; }
+float g_spray = 0.0f;   // how much spray there has been, eased (the fine beads)
+bool g_under = false;
+void splash(float amount, float force, bool below) {   // amount: how many drops (a fraction by chance)
+    for (; amount > 0.0f && g_drops.size() < kMost - 30; amount -= 1.0f) {
+        if (amount < 1.0f && uniform(0.0f, 1.0f) >= amount) break;
+        const float u = uniform(0.0f, 1.0f), y = below ? 1.02f - 0.85f * uniform(0.0f, 1.0f) * std::sqrt(uniform(0.0f, 1.0f)) : uniform(0.0f, 1.0f);
+        const float r = (0.0048f + u * u * 0.017f * (0.4f + 0.6f * std::min(force, 1.0f))) * g_size;
+        g_drops.push_back(make(uniform(0.02f, 0.98f), y, r, uniform(4.0f, 10.0f)));
+        g_spray = std::min(1.0f, g_spray + 0.012f);
+    }
+}
+void water_near(float seconds) {
+    static float hero_was[3] = {}, depth_was = 0.0f, under_for = 0.0f;
+    static bool have = false;
+    const std::vector<ps2::WaterHit> hits = ps2::take_water_hits();
+    g_spray = std::max(0.0f, g_spray - seconds * 0.12f);
+    const std::uint32_t who = ps2::ld32(0x48F3E4u), hero = who < 235u ? ps2::ld32(0x5EAC80u + 4u * who) : 0u, block = ps2::ld32(0x48F4E0u);
+    if (!g_splashes || g_level == 0 || !playing() || hero < 0x100000u || hero >= 0x2000000u || block < 0x100000u || block >= 0x2000000u) {
+        have = false, g_under = false, g_water_said = "no water here";
+        return;
+    }
+    float h[3], cam[3];
+    for (int i = 0; i < 3; ++i) {
+        h[i] = read_float(hero + 0x40u + 4u * i), cam[i] = read_float(block + 0x160u + 4u * i);
+        if (!std::isfinite(h[i]) || !std::isfinite(cam[i])) return;
+    }
+    float speed = 0.0f, fall = 0.0f;
+    if (have && seconds > 0.0f) {
+        speed = std::hypot(h[0] - hero_was[0], h[2] - hero_was[2]) / seconds, fall = (h[1] - hero_was[1]) / seconds;
+        if (speed > 15.0f || std::fabs(fall) > 20.0f) speed = fall = 0.0f;   // (a door, a jump of the map)
+    }
+    for (int i = 0; i < 3; ++i) hero_was[i] = h[i];
+    static float pace = 0.0f;   // (the hero moves once a step, the picture may come more often)
+    pace += (speed - pace) * std::min(1.0f, seconds * 6.0f);
+    const float amount = g_level == 1 ? 0.5f : g_level == 3 ? 1.7f : 1.0f;
+    const float away = std::sqrt((h[0] - cam[0]) * (h[0] - cam[0]) + (h[1] - 1.0f - cam[1]) * (h[1] - 1.0f - cam[1]) + (h[2] - cam[2]) * (h[2] - cam[2]));
+    float depth = 0.0f, nearest = 1e9f, restless = 0.0f, above = 0.0f;
+    bool under = false;
+    int count = 0;
+    for (std::uint32_t k = 0; k < 32; ++k) {
+        const std::uint32_t at = 0x6804E0u + k * 0x280u;
+        if ((ps2::ld32(at) & 0x1FFFFu) != 0x10000u) continue;
+        const float grid = read_float(at + 0x40u);
+        const std::uint32_t across = ps2::ld32(at + 0x44u), along = ps2::ld32(at + 0x48u);
+        if (!(grid > 0.01f && grid < 50.0f) || across < 3 || across > 256 || along < 3 || along > 256) continue;
+        float row[3][3], mid[3];
+        bool fine = true;
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) row[i][j] = read_float(at + 0x90u + 16u * i + 4u * j), fine = fine && std::isfinite(row[i][j]);
+            mid[i] = read_float(at + 0xC0u + 4u * i), fine = fine && std::isfinite(mid[i]);
+        }
+        if (static const char *pool = std::getenv("PS2_LENS_POOL"); pool) {   // (tests: the water laid where he stood at the start, that deep)
+            static float spot[3] = {h[0], h[1], h[2]};
+            mid[0] = spot[0], mid[1] = spot[1] - static_cast<float>(std::atof(pool)), mid[2] = spot[2];
+        }
+        if (!fine) continue;
+        ++count;
+        const float half_x = (across - 1) * grid * 0.5f, half_z = (along - 1) * grid * 0.5f;
+        const auto local = [&](const float p[3], float &x, float &z) {
+            const float d[3] = {p[0] - mid[0], 0.0f, p[2] - mid[2]};
+            x = d[0] * row[0][0] + d[2] * row[0][2], z = d[0] * row[2][0] + d[2] * row[2][2];
+        };
+        float hx, hz, cx, cz;
+        local(h, hx, hz), local(cam, cx, cz);
+        if (std::fabs(hx) <= half_x && std::fabs(hz) <= half_z && h[1] - mid[1] > 0.02f && h[1] - mid[1] < 3.0f) depth = std::max(depth, h[1] - mid[1]);
+        const float off_x = std::max(0.0f, std::fabs(cx) - half_x), off_z = std::max(0.0f, std::fabs(cz) - half_z), up = mid[1] - cam[1];
+        const bool over = off_x <= 0.0f && off_z <= 0.0f;
+        if (over && up < -0.03f && up > -6.0f) under = true;
+        const float far_ = std::sqrt(off_x * off_x + off_z * off_z + up * up);
+        if (far_ < nearest) nearest = far_, above = up;
+        // the chop under the camera: how fast the heights there go up and down (two grids: now and a step ago)
+        const std::uint32_t now = ps2::ld32(at + 0x2Cu + 0x3Cu), last = ps2::ld32(at + 0x2Cu + 0x40u);
+        if (far_ < 5.0f && up > -0.5f && now >= 0x100000u && now < 0x1FFFF00u && last >= 0x100000u && last < 0x1FFFF00u && !(ps2::ld32(now) & 1u)) {
+            const std::uint32_t a = ps2::ld32(now + 0x84u), b = ps2::ld32(last + 0x84u), stride = ps2::ld32(now + 0x7Cu) & ~3u;
+            if (a >= 0x100000u && b >= 0x100000u && a < 0x1F00000u && b < 0x1F00000u && stride >= across * 4u && stride <= 4096u) {
+                const int gx = std::clamp(static_cast<int>((cx + half_x) / grid), 2, static_cast<int>(across) - 3), gz = std::clamp(static_cast<int>((cz + half_z) / grid), 2, static_cast<int>(along) - 3);
+                float sum = 0.0f;
+                for (int j = -2; j <= 2; ++j)
+                    for (int i = -2; i <= 2; ++i) {
+                        const std::uint32_t o = static_cast<std::uint32_t>(gz + j) * stride + 4u * static_cast<std::uint32_t>(gx + i);
+                        const float v = read_float(a + o) - read_float(b + o);
+                        if (std::isfinite(v)) sum += v * v;
+                    }
+                restless = std::max(restless, std::sqrt(sum / 25.0f) * 60.0f / (1.0f + far_ * far_ * 0.35f));   // metres a second, less from further
+            }
+        }
+        for (const ps2::WaterHit &w : hits) {
+            if (w.own || w.piece != static_cast<int>(k)) continue;
+            const float dx = w.x * grid - half_x - cx, dz = w.y * grid - half_z - cz, d2 = dx * dx + dz * dz + up * up, force = std::min(std::fabs(w.force), 2.0f);
+            splash(amount * force * 9.0f / (1.0f + d2 * 0.30f), force, true);
+        }
+    }
+    if (depth > 0.0f && depth_was <= 0.0f && fall > 1.0f) splash(amount * fall * 7.0f / (1.0f + away * away * 0.06f), fall * 0.2f, true);   // he drops into it
+    if (depth > 0.0f && pace > 0.6f)   // wading: ankles splash, knees and thighs push a wave
+        splash(amount * seconds * pace * (2.0f + 7.0f * std::min(depth, 0.7f)) / (1.0f + away * away * 0.05f), 0.25f + 0.12f * pace, true);
+    if (restless > 0.12f) splash(amount * seconds * std::min(restless - 0.12f, 1.5f) * 14.0f, restless * 0.6f, true);
+    if (under) under_for += seconds;
+    else if (g_under && under_for > 0.15f) {   // out of the water: it runs off
+        for (int i = 0; i < 70 && g_drops.size() < kMost - 20; ++i) {
+            Drop d = make(uniform(0.0f, 1.0f), uniform(-0.25f, 0.9f), uniform(0.010f, 0.030f) * g_size, uniform(3.0f, 7.0f));
+            d.hold = uniform(0.0f, 0.5f), d.trail = uniform(0.05f, 0.4f);
+            g_drops.push_back(d);
+        }
+        g_spray = 1.0f;
+    }
+    if (!under) under_for = 0.0f;
+    else for (Drop &d : g_drops) d.life = std::min(d.life, d.age + 0.2f);   // (no drops under water)
+    g_under = under, depth_was = depth, have = true;
+    char line[160];
+    if (!count) g_water_said = "no water here";
+    else {
+        std::snprintf(line, sizeof line, "%d water(s), the nearest %.1f m from the camera (%.1f m below it), he stands %.2f m deep, %.1f m/s, chop %.2f m/s%s", count, nearest, above, depth, pace, restless, under ? ", the camera is under water" : "");
+        g_water_said = line;
+    }
+    if (static const bool log = std::getenv("PS2_LENS_LOG") != nullptr; log) {
+        static float next = 0.0f;
+        if ((next -= seconds) <= 0.0f) next = 1.0f, std::fprintf(stderr, "[lens] %s; %zu drops, %zu hits, frost %.2f\n", g_water_said.c_str(), g_drops.size(), hits.size(), g_frost);
+    }
+}
+
+// v0.10.66 (asked: "check if there is any more environment that works to implement into the shader on screen"). The game's effects:
+// one pool of particles and sprites (a word at 0x48F5A8: +0 the pool, +0xC what an object holds, +0x10 their distance, +0x14 how
+// many; an object: +0x60 its place, +0x18C its model's number, or for a generator's particle (+0x11C 0x18F610) +0x150 a pointer into
+// its model's file, whose numbers and files are in the table at 0x5EB160; the object is in use while the halfword at +0xC + 4 is 1).
+// The models' names say what each is (the program's list): water thrown up, steam, smoke, dust, blown snow, fire. What is near the
+// camera reaches the lens: spray lands as drops, steam fogs it, smoke and dust settle on it (rain washes them off), blown snow sticks,
+// a fire's air shimmers and melts and dries what is on the glass; and coming in from the snow the cold glass fogs over.
+enum Near : std::uint8_t { kNothing, kSpray, kSteam, kSmoke, kDust, kSnow, kFire };
+Near effect_kind(std::uint32_t id) {
+    static const std::vector<std::uint8_t> table = [] {
+        std::vector<std::uint8_t> t(200, kNothing);
+        const auto put = [&](Near k, std::initializer_list<int> ids) { for (int i : ids) t[i - 2000] = k; };
+        const auto range = [&](Near k, int a, int b) { for (int i = a; i <= b; ++i) t[i - 2000] = k; };
+        put(kFire, {2020, 2037, 2042, 2053, 2171});
+        put(kSteam, {2069, 2078});
+        put(kSmoke, {2019, 2027, 2030, 2034, 2048, 2051, 2058, 2064, 2160, 2161, 2165, 2170, 2172, 2173, 2174, 2175, 2184});
+        put(kDust, {2024, 2049, 2050, 2158});
+        put(kSnow, {2036, 2166, 2168, 2169, 2176, 2177});
+        put(kSpray, {2001, 2002, 2003, 2006, 2007, 2008, 2009, 2018, 2032, 2033, 2035, 2038, 2039, 2040, 2044, 2045, 2046, 2047, 2059, 2060, 2061, 2062, 2063,
+                     2066, 2067, 2074, 2075, 2077, 2079, 2080, 2085, 2086, 2087, 2088, 2089, 2091, 2093, 2094, 2098, 2131, 2132, 2133, 2134, 2135, 2136, 2141, 2142,
+                     2146, 2147, 2149, 2155, 2156, 2163});
+        range(kSpray, 2099, 2107), range(kSpray, 2109, 2130);
+        return t;
+    }();
+    return id >= 2000 && id < 2200 ? static_cast<Near>(table[id - 2000]) : kNothing;
+}
+float g_dust = 0.0f, g_steam = 0.0f, g_warm = 0.0f, g_blown = 0.0f, g_cold_glass = 0.0f;
+float g_heat[12] = {};
+std::string g_near_said = "nothing near";
+void effects_near(float seconds) {
+    float spray = 0.0f, steam = 0.0f, dust = 0.0f, snow = 0.0f, warm = 0.0f;
+    struct Fire { float p[3], n; };
+    Fire fires[8];
+    int nfires = 0, counts[7] = {};
+    const std::uint32_t pool = ps2::ld32(0x48F5A8u), block = ps2::ld32(0x48F4E0u);
+    const auto ram = [](std::uint32_t v) { return v >= 0x100000u && v < 0x1FFF000u; };
+    static const char *test = std::getenv("PS2_LENS_NEAR");   // "SPRAY,STEAM,DUST,FIRE" (tests): that much of each, whatever is there
+    if (g_splashes && g_level > 0 && playing() && ram(pool) && ram(block)) {
+        const std::uint32_t first = ps2::ld32(pool), use = ps2::ld32(pool + 0xCu), apart = ps2::ld32(pool + 0x10u), many = ps2::ld32(pool + 0x14u);
+        float cam[3];
+        for (int i = 0; i < 3; ++i) cam[i] = read_float(block + 0x160u + 4u * i);
+        if (ram(first) && apart >= 0x200u && apart <= 0x1000u && use < apart && many <= 1024u && ram(first + apart * many) && std::isfinite(cam[0] + cam[1] + cam[2])) {
+            static std::vector<std::pair<std::uint32_t, std::uint32_t>> files;   // (the effects' model files, by address: read again each second)
+            static float reread = 0.0f;
+            if ((reread -= seconds) <= 0.0f) {
+                reread = 1.0f, files.clear();
+                for (std::uint32_t id = 2000; id < 2200; ++id)
+                    if (const std::uint32_t at = ps2::ld32(0x5EB160u + 8u * id); ram(at)) files.push_back({at, id});
+                std::sort(files.begin(), files.end());
+            }
+            for (std::uint32_t k = 0; k < many; ++k) {
+                const std::uint32_t o = first + k * apart;
+                if ((ps2::ld32(o + use + 4u) & 0xFFFFu) != 1u || ps2::ld32(o) != 1u) continue;
+                std::uint32_t id = ps2::ld32(o + 0x18Cu);
+                if (ps2::ld32(o + 0x11Cu) == 0x18F610u) {
+                    const std::uint32_t at = ps2::ld32(o + 0x150u);
+                    const auto it = std::upper_bound(files.begin(), files.end(), std::make_pair(at, 0xFFFFFFFFu));
+                    id = it != files.begin() && at - std::prev(it)->first < 0x10000u ? std::prev(it)->second : 0u;
+                }
+                const Near kind = effect_kind(id);
+                if (kind == kNothing) continue;
+                float p[3], d2 = 0.0f;
+                for (int i = 0; i < 3; ++i) p[i] = read_float(o + 0x60u + 4u * i), d2 += (p[i] - cam[i]) * (p[i] - cam[i]);
+                if (!std::isfinite(d2) || d2 > 625.0f || (p[0] == 0.0f && p[2] == 0.0f)) continue;
+                ++counts[kind];
+                const float close = 1.0f / (1.0f + d2 * d2 * 0.02f);   // (half at 2.7 m, a twentieth at 5.5 m)
+                switch (kind) {
+                case kSpray: spray += close; break;
+                case kSteam: steam += close; break;
+                case kSmoke: dust += close * 0.5f; break;
+                case kDust: dust += close; break;
+                case kSnow: snow += close; break;
+                case kFire: {
+                    warm += 1.0f / (1.0f + d2 * 0.25f);
+                    int f = 0;   // (a fire is many particles: one place for those within 1.5 m)
+                    for (; f < nfires; ++f)
+                        if (std::hypot(fires[f].p[0] - p[0], fires[f].p[2] - p[2]) < 1.5f) break;
+                    if (f == nfires && nfires < 8) fires[nfires++] = {{p[0], p[1], p[2]}, 0.0f};
+                    if (f < nfires) {
+                        fires[f].n += 1.0f, fires[f].p[1] = std::max(fires[f].p[1], p[1]);   // (y down: its foot)
+                        fires[f].p[0] += (p[0] - fires[f].p[0]) / fires[f].n, fires[f].p[2] += (p[2] - fires[f].p[2]) / fires[f].n;
+                    }
+                    break;
+                }
+                default: break;
+                }
+            }
+        }
+    }
+    float t[4] = {};
+    if (test && std::sscanf(test, "%f,%f,%f,%f", &t[0], &t[1], &t[2], &t[3]) == 4) spray += t[0], steam += t[1], dust += t[2], warm += t[3];
+    const float amount = g_level == 1 ? 0.5f : g_level == 3 ? 1.7f : 1.0f;
+    if (spray > 0.05f) splash(amount * seconds * std::min(spray, 6.0f) * 3.0f, 0.3f, false);
+    const auto ease = [&](float &v, float to, float up, float down) { v += (to - v) * std::min(1.0f, seconds * (to > v ? up : down)); if (to == 0.0f && v < 0.005f) v = 0.0f; };
+    ease(g_steam, std::min(0.85f, steam * 0.30f), 0.5f, 0.12f);
+    ease(g_warm, std::min(1.0f, warm * 0.6f), 1.0f, 0.5f);
+    ease(g_blown, std::min(1.0f, snow * 0.35f), 2.0f, 0.7f);
+    if (!playing()) g_dust = 0.0f;
+    g_dust = std::clamp(g_dust + seconds * (std::min(dust, 5.0f) * 0.045f * amount - 0.004f - 0.10f * g_strength - 0.05f * std::min(spray, 2.0f)), 0.0f, 0.9f);
+    // in from the snow: the glass has been cold (half a minute of it does), the warm room fogs it, and it clears in some 15 seconds
+    const bool in = surroundings::inside() > 0.55f && g_snow < 0.05f;
+    static float fogged = 0.0f;
+    if (g_snow > 0.1f) g_cold_glass = std::min(1.0f, g_cold_glass + seconds / 30.0f), fogged = 0.0f;
+    else if (in && g_cold_glass > 0.0f) { if (fogged < g_cold_glass) fogged = std::min(g_cold_glass, fogged + seconds * 0.6f); g_cold_glass = std::max(0.0f, g_cold_glass - seconds / (15.0f - 8.0f * g_warm)); }
+    else g_cold_glass = std::max(0.0f, g_cold_glass - seconds / 60.0f);
+    if (in) g_steam = std::max(g_steam, 0.75f * std::min(fogged, g_cold_glass));
+    // the fires' hot air, on the picture
+    float heat[12] = {};
+    int n = 0;
+    std::sort(fires, fires + nfires, [](const Fire &a, const Fire &b) { return a.n > b.n; });
+    for (int f = 0; f < nfires && n < 3; ++f) {
+        float c[4];
+        for (int j = 0; j < 4; ++j) c[j] = fires[f].p[0] * read_float(0x5FD690u + 4u * j) + fires[f].p[1] * read_float(0x5FD6A0u + 4u * j) + fires[f].p[2] * read_float(0x5FD6B0u + 4u * j) + read_float(0x5FD6C0u + 4u * j);
+        if (!(c[3] > 0.4f && c[3] < 25.0f)) continue;
+        const float x = (c[0] / c[3] - 2048.0f) / 640.0f + 0.5f, y = (c[1] / c[3] - 2048.0f) / 448.0f + 0.5f, reach = 0.95f / c[3];
+        if (x < -0.4f || x > 1.4f || y < -0.3f || y > 1.8f) continue;
+        heat[4 * n] = x, heat[4 * n + 1] = y, heat[4 * n + 2] = std::clamp(reach, 0.02f, 0.6f), heat[4 * n + 3] = std::min(1.0f, 0.35f + fires[f].n * 0.08f) * std::clamp((25.0f - c[3]) / 8.0f, 0.0f, 1.0f);
+        ++n;
+    }
+    if (t[3] > 0.0f && !n) heat[0] = 0.5f, heat[1] = 0.8f, heat[2] = 0.2f, heat[3] = t[3];
+    std::copy(heat, heat + 12, g_heat);
+    ps2::set_lens_air(g_dust, g_heat);
+    char line[200];
+    std::snprintf(line, sizeof line, "near the camera (25 m): %d spray, %d steam, %d smoke, %d dust, %d blown snow, %d fire; on the lens: fog %.2f, dust %.2f, heat %.2f", counts[kSpray], counts[kSteam],
+                  counts[kSmoke], counts[kDust], counts[kSnow], counts[kFire], g_steam, g_dust, g_warm);
+    g_near_said = line;
+    if (static const bool log = std::getenv("PS2_LENS_LOG") != nullptr; log) {
+        static float next = 0.0f;
+        if ((next -= seconds) <= 0.0f) next = 1.0f, std::fprintf(stderr, "[lens] %s; %d fire(s) in the picture at %.2f %.2f\n", line, n, heat[0], heat[1]);
+    }
+}
+std::string near_text() { return g_near_said; }
 void air(float seconds);
 void frame(float seconds) {
+    static bool warmed = false;   // PS2_LENS_WARM=seconds: that much rain on the lens already at the start (tests)
+    if (!warmed && playing()) {
+        warmed = true;
+        if (const char *w = std::getenv("PS2_LENS_WARM")) for (int i = static_cast<int>(std::atof(w) * 60.0f); i > 0; --i) frame(1.0f / 60.0f);
+    }
     g_clock += seconds;
     read_drift(seconds);
     track_exposure(seconds);
-    const float target = g_level > 0 && playing() && (g_exposed == 1 || g_exposed == -2) ? rain() : 0.0f;
+    static const char *test = std::getenv("PS2_LENS_TEST");   // 0 ... 1: that hard whatever the map says
+    const float target = g_level > 0 && playing() ? (test ? static_cast<float>(std::atof(test)) : g_exposed == 1 || g_exposed == -2 ? rain() : 0.0f) : 0.0f;
     // in over about 4 s when it starts raining (or the player walks out), out over about 1.5 s
     g_strength += (target - g_strength) * std::min(1.0f, seconds * (target > g_strength ? 0.35f : 1.2f));
     if (target == 0.0f && g_strength < 0.02f) g_strength = 0.0f;
@@ -312,11 +627,12 @@ void frame(float seconds) {
     g_gust += (g_gust_goal - g_gust) * std::min(1.0f, seconds * 0.8f);
     const float strength = g_strength;
     const bool on = target > 0.0f && strength > 0.01f;
-    // new drops: about 9 a second at full rain in an ordinary gust, more in a burst; the lens holds more the harder it rains
+    // new drops: about 16 a second at full rain in an ordinary gust, more in a burst; the lens holds more the harder it rains
+    const float amount = g_level == 1 ? 0.5f : g_level == 3 ? 1.7f : 1.0f;
     if (on) {
-        const float rate = 9.0f * strength * g_gust * (1.0f + std::min(g_forward, 5.0f) * 0.12f)   // running into the rain: more of it
-                           * (1.0f + 3.0f * g_look_up * g_look_up);                                 // looking up into it: much more
-        const std::size_t most = std::min<std::size_t>(kMost, static_cast<std::size_t>((16.0f + 48.0f * strength * std::min(g_gust, 1.0f)) * (1.0f + g_look_up)));
+        const float rate = 22.0f * amount * strength * g_gust * (1.0f + std::min(g_forward, 5.0f) * 0.12f)   // running into the rain: more of it
+                           * (1.0f + 1.5f * g_look_up * g_look_up);                                          // looking up into it: much more
+        const std::size_t most = std::min<std::size_t>(kMost - 40, static_cast<std::size_t>((50.0f + 130.0f * strength) * amount * (1.0f + 0.4f * g_look_up)));
         float expect = rate * seconds;
         while (expect > 0.0f && g_drops.size() < most) {
             if (uniform(0.0f, 1.0f) < expect) spawn(std::min(1.0f, strength * g_gust));
@@ -324,42 +640,123 @@ void frame(float seconds) {
         }
     }
     // the mist follows the rain: up in a few seconds of heavy rain, gone within a few seconds out of it
-    const float mist_goal = on ? std::min(0.85f, strength * 0.6f * (0.6f + 0.4f * g_gust)) : 0.0f;
-    g_mist += (mist_goal - g_mist) * std::min(1.0f, seconds * (mist_goal > g_mist ? 0.25f : 0.6f));
-    for (Drop &d : g_drops) {
-        d.age += seconds;
-        if (!on) d.life = std::min(d.life, d.age + 1.2f);   // nothing more falls: the lens clears
-        if (d.age > d.hold) {
-            const float step = d.speed * seconds * (1.0f + std::min(g_forward, 5.0f) * 0.1f + std::fabs(g_drift) * 0.6f);
-            d.y += step;
-            d.x += d.wobble * seconds + uniform(-0.0015f, 0.0015f) + g_drift * step;   // a little crookedly, and sideways in a turn
-            d.slant += (g_drift - d.slant) * std::min(1.0f, seconds * 3.0f);
-            d.trail = std::min(std::min(0.12f, d.r * 7.0f), d.trail + step);   // v0.8.3: short wet marks, not lines down the picture
-            d.r = std::max(0.005f, d.r - 0.003f * seconds);           // leaves water behind and gets smaller
-            d.stretch = std::min(1.6f, d.stretch + seconds * 2.0f);
-        } else {
-            d.trail = std::max(0.0f, d.trail - seconds * 0.05f);
-            if (std::fabs(g_drift) > 0.3f && d.r > 0.008f) d.hold = std::min(d.hold, d.age + 0.1f);   // a turn or a run shakes it loose
-            d.x += g_drift * seconds * 0.05f;   // and a clinging one creeps the way the air pushes it
+    const float mist_goal = std::max(on ? std::min(0.8f, strength * 0.5f * (0.6f + 0.4f * g_gust)) : 0.0f, g_steam);
+    g_mist += (mist_goal - g_mist) * std::min(1.0f, seconds * (mist_goal > g_mist ? (g_steam > 0.05f ? 1.2f : 0.25f) : 0.6f));
+    // v0.10.66: a drop's life: it lands (wide for a moment, then drawn together), clings, and when it is heavy enough runs: in starts
+    // and stops, wandering, taking in what it meets and leaving beads behind it until it is too light and clings again
+    const float heavy = 0.0112f * g_size;
+    if (g_under) g_mist = 0.0f;
+    water_near(seconds);
+    effects_near(seconds);
+    const bool stays = playing() && g_level > 0;
+    bool snowing = false;
+    {   // snow: flakes, and frost that creeps in over a minute of it and goes in a third of that
+        const float want = stays && !g_under ? snow_now() : 0.0f;
+        snowing = want > 0.0f;
+        g_snow += (want - g_snow) * std::min(1.0f, seconds * (want > g_snow ? 0.4f : 1.0f));
+        if (want == 0.0f && g_snow < 0.02f) g_snow = 0.0f;
+        float expect = (g_snow * g_gust + g_blown * 2.0f) * amount * 6.0f * (1.0f + std::min(g_forward, 5.0f) * 0.15f) * (1.0f + 1.5f * g_look_up) * seconds;
+        const std::size_t hold = std::min<std::size_t>(kMost - 60, static_cast<std::size_t>((70.0f + 90.0f * std::max(g_snow, g_blown)) * amount));   // (the glass takes so many)
+        while (expect > 0.0f && g_drops.size() < hold) {
+            if (uniform(0.0f, 1.0f) < expect) land_flake(g_snow);
+            expect -= 1.0f;
         }
-        const float in = std::min(1.0f, d.age / 0.15f), out = std::clamp((d.life - d.age) / 1.0f, 0.0f, 1.0f);
-        d.alpha = 0.9f * in * out;
+        const float frost = want > 0.0f ? (0.35f + 0.55f * want) * (0.6f + 0.4f * amount) : 0.0f;
+        g_frost += (frost - g_frost) * std::min(1.0f, seconds * (frost > g_frost ? 0.05f : 0.15f));
+        if (frost == 0.0f && g_frost < 0.02f) g_frost = 0.0f;
     }
-    // merging: a running drop swallows still drops it reaches (the bigger result runs on)
+    std::vector<Drop> left;
     for (Drop &d : g_drops) {
-        if (d.age <= d.hold || d.alpha <= 0.0f) continue;
-        for (Drop &o : g_drops) {
-            if (&o == &d || o.alpha <= 0.0f || o.age > o.hold) continue;
-            const float dx = (o.x - d.x) * 1.7f, dy = o.y - d.y;
-            if (dx * dx + dy * dy < (d.r + o.r) * (d.r + o.r)) {
-                d.r = std::min(0.045f, std::sqrt(d.r * d.r + o.r * o.r));
-                d.speed = 0.04f + d.r * 7.0f;
-                o.alpha = 0.0f;
-                o.life = o.age;
+        d.age += seconds * (d.ice > 0.0f || d.runs ? 1.0f : 1.0f + 1.5f * g_warm);   // (a fire dries it)
+        if (d.ice > 0.0f) {   // snow (land_flake): stuck, then softening, then what becomes of it
+            const float quick = (snowing ? 1.0f : g_blown > 0.05f ? 1.5f : 3.0f) * (1.0f + 2.5f * g_warm) * (1.0f + 0.5f * std::fabs(g_drift));
+            d.stuck -= seconds * quick;
+            if (d.stuck <= 0.0f && d.ice > d.soft) d.ice = std::max(d.soft, d.ice - d.melt * seconds * quick);
+            if (d.ice <= 0.0f) {   // all water: a drop from here on
+                d.hold = d.age + uniform(0.3f, 2.0f), d.life = d.age + uniform(5.0f, 11.0f), d.full *= 0.70f;
+            } else if (d.stuck <= 0.0f && d.ice <= d.soft) {
+                if (d.fate == 1) {   // slush: it slides in starts, wetting the glass, melting on; what is left of it at last a drop
+                    const float go = std::clamp(0.45f + 0.9f * wander(g_clock * 1.1f, d.seed), 0.0f, 1.1f);
+                    d.vel += (0.085f * go * std::min(1.6f, d.full / (0.012f * g_size)) - d.vel) * std::min(1.0f, seconds * 3.0f);
+                    d.y += d.vel * seconds, d.x += g_drift * d.vel * seconds * 0.6f, d.left += d.vel * seconds;
+                    d.soft = std::max(0.0f, d.soft - seconds * 0.035f * quick);
+                    if (d.soft < 0.2f) d.soft = 0.0f, d.melt = 0.3f;
+                    if (d.left > d.full * 1.1f && g_drops.size() + left.size() < kMost) {
+                        const float b = d.full * uniform(0.14f, 0.34f);
+                        Drop bead = make(d.x + uniform(-0.4f, 0.4f) * d.full * 0.56f, d.y - d.full * 0.9f, b, uniform(2.0f, 5.0f));
+                        bead.age = 0.16f, bead.r = b;
+                        left.push_back(bead);
+                        d.left = 0.0f, d.full *= 0.985f;
+                    }
+                } else {   // it wastes away
+                    d.full -= d.full * seconds * 0.16f * quick + 0.0003f * seconds * quick;
+                    if (d.full < 0.0032f * g_size) d.ice = 0.0f, d.hold = 1e9f, d.life = d.age + uniform(1.0f, 2.5f);
+                }
             }
+            d.r = std::max(d.full, 0.0005f) * std::min(1.0f, 0.6f + d.age * 4.0f), d.alpha = std::min(1.0f, d.age / 0.08f), d.stretch = 1.0f, d.trail = 0.0f, d.slant = 0.0f;
+            if (d.ice < 0.75f) d.x += g_drift * seconds * 0.03f;   // (only what has softened gives to the wind)
+            if (!stays) d.life = std::min(d.life, d.age + 0.6f), d.alpha *= std::clamp((d.life - d.age) / 0.6f, 0.0f, 1.0f);
+            continue;
+        }
+        if (!stays) d.life = std::min(d.life, d.age + 1.6f);   // a menu, a film: the lens clears
+        const float land = std::min(d.age / 0.16f, 1.0f);
+        const float splat = land < 1.0f ? 0.4f + 1.15f * land - 0.25f * land * land * land : 1.0f + 0.30f * std::exp(-(d.age - 0.16f) * 14.0f);
+        if (!d.runs && d.full > heavy * (0.85f + 0.4f * d.seed) && d.age > d.hold) d.runs = true;
+        if (d.runs && d.full < heavy * 0.62f) d.runs = false, d.life = d.age + uniform(3.0f, 7.0f);
+        float goal = 0.0f;
+        if (d.runs) {
+            const float go = std::clamp(0.55f + 0.9f * wander(g_clock * 1.4f, d.seed), 0.03f, 1.3f);
+            goal = 0.30f * std::pow(d.full / (0.0165f * g_size), 1.5f) * go * (1.0f + std::min(g_forward, 5.0f) * 0.1f + std::fabs(g_drift) * 0.5f);
+        }
+        d.vel += (std::min(goal, 1.3f) - d.vel) * std::min(1.0f, seconds * (goal > d.vel ? 5.0f : 9.0f));
+        const float step = d.vel * seconds;
+        const float aside = d.runs ? 0.22f * wander(g_clock * 0.9f + d.y * 6.0f, d.seed * 0.7f) + g_drift : 0.0f;
+        d.y += step, d.x += aside * step * 0.6f;
+        d.slant += (aside * 0.6f - d.slant) * std::min(1.0f, seconds * 5.0f);
+        if (!d.runs) d.x += g_drift * seconds * 0.04f * std::min(1.0f, d.full / heavy);   // a clinging one creeps the way the air pushes it
+        if (g_forward > 2.0f) {   // the wind of the run: outward from the middle
+            const float push = (g_forward - 2.0f) * 0.004f * seconds * std::min(1.0f, d.full / heavy);
+            d.x += (d.x - 0.5f) * push * 2.0f, d.y += (d.y - 0.45f) * push;
+        }
+        d.trail = std::clamp(d.trail + step - seconds * 0.07f, 0.0f, 0.42f);
+        d.stretch = 1.0f + std::min(1.1f, d.vel * 2.4f);
+        d.left += step;
+        if (d.runs && d.left > d.full * (1.4f + 2.6f * d.seed) + 0.006f && g_drops.size() + left.size() < kMost) {
+            const float b = d.full * uniform(0.16f, 0.36f);
+            Drop bead = make(d.x - aside * 0.6f * d.full + uniform(-0.3f, 0.3f) * d.full * 0.56f, d.y - d.full * 1.5f * d.stretch, b, uniform(2.5f, 6.5f));
+            bead.age = 0.16f, bead.r = b;
+            left.push_back(bead);
+            d.full = std::cbrt(std::max(d.full * d.full * d.full - b * b * b * 1.2f, 0.0f)) - 0.00005f * g_size;
+            d.left = 0.0f;
+        }
+        const float out = std::clamp((d.life - d.age) / 1.4f, 0.0f, 1.0f);
+        d.r = std::max(d.full, 0.0005f) * splat * (d.runs ? 1.0f : 0.35f + 0.65f * out);
+        if (d.runs) d.life = std::max(d.life, d.age + 1.5f);
+        if (!stays && d.runs) d.life = std::min(d.life, d.age + 1.6f);
+        d.alpha = std::min(1.0f, d.age / 0.05f) * std::min(1.0f, out * 2.5f);
+    }
+    // merging: a drop takes in the smaller ones it touches and moves to their common middle
+    for (std::size_t a = 0; a < g_drops.size(); ++a) {
+        Drop &d = g_drops[a];
+        if (d.life <= d.age || d.age < 0.16f) continue;
+        for (std::size_t b = 0; b < g_drops.size(); ++b) {
+            Drop &o = g_drops[b];
+            if (d.ice > 0.0f || o.ice > 0.3f || (o.ice > 0.0f && o.fate != 0)) continue;   // (flakes lie on each other; a drop takes in only the melted)
+            if (a == b || o.life <= o.age || o.full > d.full || (o.full == d.full && b < a) || (!d.runs && !o.runs && o.age < 0.16f)) continue;
+            const float dx = (o.x - d.x) * 1.78f, dy = o.y - d.y, touch = (d.full + o.full) * 0.82f;
+            if (dx * dx + dy * dy >= touch * touch || (d.runs && dy < -d.full && o.age < 0.5f)) continue;   // (not the bead it has just left)
+            const float m = d.full * d.full * d.full, n = o.full * o.full * o.full;
+            d.x += (o.x - d.x) * n / (m + n), d.y += (o.y - d.y) * n / (m + n);
+            d.full = std::min(std::cbrt(m + n), 0.042f * g_size);
+            d.life = std::max(d.life, d.age + 3.0f);
+            o.life = o.age;
         }
     }
-    g_drops.erase(std::remove_if(g_drops.begin(), g_drops.end(), [](const Drop &d) { return d.age >= d.life || d.y - d.r > 1.05f; }), g_drops.end());
+    g_drops.insert(g_drops.end(), left.begin(), left.end());
+    g_drops.erase(std::remove_if(g_drops.begin(), g_drops.end(), [](const Drop &d) { return d.age >= d.life || d.y - d.r > 1.05f || d.x < -0.08f || d.x > 1.08f; }), g_drops.end());
+    static float beads = 0.0f;   // the fine ones between (blit.wgsl)
+    const float beads_goal = g_under ? 0.0f : std::max(on ? std::min(1.0f, (0.25f + 0.45f * strength) * (0.55f + 0.45f * amount)) : 0.0f, std::max(g_spray * 0.5f, g_snow * 0.16f));
+    beads += (beads_goal - beads) * std::min(1.0f, seconds * (g_under ? 8.0f : beads_goal > beads ? 0.8f : 0.4f));
     float data[kMost * 8];
     unsigned n = 0;
     for (const Drop &d : g_drops) {
@@ -369,13 +766,13 @@ void frame(float seconds) {
         p[1] = d.y;
         p[2] = d.r;
         p[3] = d.alpha;
-        p[4] = d.trail;
+        p[4] = d.ice > 0.0f ? -d.ice : d.trail;
         p[5] = d.stretch;
         p[6] = d.seed;
         p[7] = d.slant;
         ++n;
     }
-    ps2::set_lens_drops(data, n, g_mist, g_clock);
+    ps2::set_lens_drops(data, n, g_mist, g_clock, beads < 0.012f ? 0.0f : beads, g_size, std::min(g_frost, 1.0f));
     air(seconds);
 }
 
@@ -406,7 +803,11 @@ void air(float seconds) {
             const float q = read_float(c + place + 4u * i);
             at[i] = std::isfinite(q) ? std::remainder(q, 480.0f) : 0.0f;   // (whole cells of the rings, small enough for the shader's floats)
         }
-    const float out[10] = {fine ? g_air_strength * std::clamp(0.75f + 0.25f * g_gust, 0.7f, 1.15f) : 0.0f, g_air_time, std::atan2(v[0], v[2]), std::atan2(v[1], flat), g_air_fx, g_air_fy, g_air_wind, at[0], at[1], at[2]};
+    static float falling = 0.0f;   // v0.10.66: snow in the air
+    const float flakes = g_air && fine && playing() ? snow_now() : 0.0f;
+    falling += (flakes - falling) * std::min(1.0f, seconds * (flakes > falling ? 0.8f : 2.0f));
+    if (flakes == 0.0f && falling < 0.01f) falling = 0.0f;
+    const float out[11] = {fine ? g_air_strength * std::clamp(0.75f + 0.25f * g_gust, 0.7f, 1.15f) : 0.0f, g_air_time, std::atan2(v[0], v[2]), std::atan2(v[1], flat), g_air_fx, g_air_fy, g_air_wind, at[0], at[1], at[2], fine ? falling : 0.0f};
     ps2::set_rain(out);
 }
 

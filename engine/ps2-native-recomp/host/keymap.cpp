@@ -430,7 +430,11 @@ std::string with_window_size(const std::string &file_text, int w, int h) {
 }
 std::string with_menu_skin(const std::string &file_text, int skin) { return with_line(file_text, "menuskin", std::string("menu_skin = ") + (skin == 3 ? "pause" : skin == 2 ? "game" : skin == 1 ? "japanese" : "hazard")); }
 std::string with_integer_scale(const std::string &file_text, int on) { return with_line(file_text, "integerscale", "integer_scale = " + std::to_string(on ? 1 : 0)); }
-std::string with_lens_rain(const std::string &file_text, int level) { return with_line(file_text, "rainonlens", std::string("rain_on_lens = ") + (level ? "on" : "off")); }
+const char *lens_rain_word(int level) { static const char *const k[] = {"off", "light", "normal", "heavy"}; return k[level < 0 ? 0 : level > 3 ? 3 : level]; }
+const char *lens_size_word(int size) { static const char *const k[] = {"small", "normal", "large"}; return k[size < 0 ? 0 : size > 2 ? 2 : size]; }
+std::string with_lens_rain(const std::string &file_text, int level) { return with_line(file_text, "rainonlens", std::string("rain_on_lens = ") + lens_rain_word(level)); }
+std::string with_lens_splash(const std::string &file_text, int on) { return with_line(file_text, "lenssplashes", std::string("lens_splashes = ") + (on ? "on" : "off")); }
+std::string with_lens_size(const std::string &file_text, int size) { return with_line(file_text, "raindropsize", std::string("rain_drop_size = ") + lens_size_word(size)); }
 const int kFpsLimits[] = {60, 120, 144, 165, 240, 0};
 const int kFpsLimitsCount = 6;
 std::string with_fps_limit(const std::string &file_text, int fps) {
@@ -1195,11 +1199,28 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             continue;
         }
         if (name == "lensrain") continue;   // rawdanger-recomp: the old off / light / heavy line (rain_on_lens took its place, on by default)
+        if (name == "lenssplashes") {   // v0.10.66
+            const std::string v = squash(value);
+            if (v == "on" || v == "1") config.lens_splash = 1;
+            else if (v == "off" || v == "0") config.lens_splash = 0;
+            else bad("lens_splashes is on or off, ignored");
+            continue;
+        }
+        if (name == "raindropsize") {   // v0.10.66
+            const std::string v = squash(value);
+            if (v == "small") config.lens_size = 0;
+            else if (v == "normal") config.lens_size = 1;
+            else if (v == "large") config.lens_size = 2;
+            else bad("rain_drop_size is small, normal or large, ignored");
+            continue;
+        }
         if (name == "rainonlens") {
             const std::string v = squash(value);
-            if (v == "on" || v == "1" || v == "yes") config.lens_rain = 1;
+            if (v == "on" || v == "1" || v == "yes" || v == "normal") config.lens_rain = 2;
+            else if (v == "light") config.lens_rain = 1;
+            else if (v == "heavy") config.lens_rain = 3;
             else if (v == "off" || v == "0" || v == "no") config.lens_rain = 0;
-            else bad("rain_on_lens is on or off, ignored");
+            else bad("rain_on_lens is off, light, normal or heavy, ignored");
             continue;
         }
         if (name == "integerscale" || name == "lensrain") {

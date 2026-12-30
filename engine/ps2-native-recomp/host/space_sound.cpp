@@ -111,14 +111,17 @@ float g_next = 0.0f;
 std::string g_text = "not measured yet", g_said;
 }  // namespace
 
+float g_inside = 0.0f;
+float inside() { return g_inside; }
 std::string text() { return g_text; }
 
 void frame(float seconds, bool on, const std::string &floor, bool driving) {
     float all[16], top[16];
     static const bool log = std::getenv("PS2_ECHO_LOG") != nullptr;
-    if (!on || !ps2::far_shares(all, top)) {
+    if (!on) ps2::env_reverb::set({}), g_text = "off";
+    if (!ps2::far_shares(all, top)) {
         ps2::env_reverb::set({});
-        g_text = on ? "no graphics card picture to measure" : "off";
+        g_text = "no graphics card picture to measure";
         return;
     }
     // the last three seconds or so, whichever way the camera looked
@@ -140,6 +143,8 @@ void frame(float seconds, bool on, const std::string &floor, bool driving) {
     float inside = std::clamp((cover - 0.35f) / 0.4f, 0.0f, 1.0f) * std::clamp(1.35f - open * 1.6f, 0.0f, 1.0f);
     if (sky == 1) inside = 0.0f;                              // rained on: no roof, whatever the picture says
     else if (sky == 0) inside = std::max(inside, 0.45f);      // raining, and he stays dry
+    g_inside = inside;
+    if (!on) return;
     std::string low = floor;
     for (char &c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     Kind kind{"", "plain", 0.5f, 0.95f};

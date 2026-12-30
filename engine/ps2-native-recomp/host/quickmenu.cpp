@@ -124,8 +124,8 @@ constexpr int kAchievementRows = 7;   // rawdanger-recomp: achievements lines sh
 constexpr Command kDisplay[] = {Command::scale, Command::steady_speed, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::popup_size, Command::back};
 constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "", "F11", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
 // v0.10.33: grouped by use: the picture's look, the sound, the camera (both views and the mouse), then the controls (keys, driving)
-constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::hand_light, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::back};
-constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::hand_light, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::lens_splash, Command::lens_size, Command::back};
+constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::sound_space, Command::subtitles, Command::ai_voices, Command::back};
 constexpr const char *kSoundKeys[] = {"", "", "", "", "", "", "Esc"};
 constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::mouse_wheel, Command::back};
@@ -444,7 +444,9 @@ const char *entry_hint(Command c) {
     case Command::crowd_cards: return "The far crowd's flat cut-out people: standing upright (they turn only round themselves) or facing the camera as the game draws them (from above they lie on the floor)";
     case Command::anim_layers: return "Breath, shivers, leans, glances and a softer swing on the hero";
     case Command::black_bars: return "The cutscenes' black bars: how opaque";
-    case Command::lens_rain: return "Rain drops on the camera when it rains";
+    case Command::lens_rain: return "Water on the camera when it rains: how much of it (it follows how hard the map's rain is)";
+    case Command::lens_splash: return "Near the camera: water splashes it, steam fogs it, dust settles, blown snow sticks, hot air over a fire shimmers";
+    case Command::lens_size: return "How big the drops on the lens are";
     case Command::reverb: return "The echo of the place he is in, measured round him (rooms, streets, tunnels), the game's own, or none";
     case Command::sound_quality: return "High: voices read on a curve (clearer); original: the PS2's straight line";
     case Command::sound_space: return "Wide: wider for speakers; headphones: out of the head, with the room's echoes";
@@ -582,8 +584,12 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     }
     case Command::integer_scale: return std::string("Whole-number scaling:  < ") + (v.integer_scale ? "on" : "off") + " >";
     case Command::menu_skin: return std::string("Menu look:  < ") + (v.menu_skin == 3 ? "the game's pause box" : v.menu_skin == 2 ? "the game's Options screen" : v.menu_skin == 1 ? "Japanese (blue on white)" : "hazard (yellow on black)") + " >";
+    case Command::lens_splash:
+        return std::string("Things near reach the lens:  < ") + (v.lens_splash ? "on" : "off") + " >";
+    case Command::lens_size:
+        return std::string("Drops on the lens:  < ") + keymap::lens_size_word(v.lens_size) + " >";
     case Command::lens_rain:
-        return std::string("Rain on the lens:  < ") + (v.lens_rain ? "on" : "off") + " >" + (v.lens_rain && !v.lens_rain_known ? "  (also on menus)" : "");
+        return std::string("Rain on the lens:  < ") + keymap::lens_rain_word(v.lens_rain) + " >" + (v.lens_rain && !v.lens_rain_known ? "  (also on menus)" : "");
     case Command::scale: {
         // the inner resolution: the console's 640 x 448 times 1 to 8, or auto (the one at least as tall as the screen)
         const auto name = [](int n) {
@@ -892,7 +898,7 @@ Command Menu::side() const {
     if (page_ != Page::graphics || tab_ >= kGameTab) return Command::none;
     const Command c = kTabLists[tab_].commands[selected_];
     return c == Command::look || c == Command::scale || c == Command::graphics_api || c == Command::frame_generation || c == Command::fps_limit || c == Command::sharp_2d || c == Command::fullscreen || c == Command::widescreen || c == Command::pause_unfocused || c == Command::menu_game_runs ||
-                   c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::antialias || c == Command::menu_skin ||
+                   c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::lens_size || c == Command::lens_splash || c == Command::antialias || c == Command::menu_skin ||
                    c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
                    c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::mouse_wheel || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
                    c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::rain_look || c == Command::steady_speed || c == Command::crowd_cards || c == Command::hand_light || c == Command::sound_quality || c == Command::sound_space ||

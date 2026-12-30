@@ -146,7 +146,10 @@ struct Config {
     double look_speed = 1.0;   // rawdanger-recomp: how far the mouse look turns (0.2 to 4; 1.0 by default since v0.8.3)
     int window_w = 0, window_h = 0;  // rawdanger-recomp: the window's size from the menu's presets (0: the default)
     int integer_scale = 0;     // rawdanger-recomp: the picture is enlarged by whole numbers only (every console pixel row the same height)
-    int lens_rain = 1;         // rawdanger-recomp: rain drops on the lens while playing (keys.ini rain_on_lens): 0 off, 1 on (how hard
+    int lens_splash = 1;       // v0.10.66: keys.ini lens_splashes = on / off: water near the camera splashes onto the lens
+    int lens_size = 1;         // v0.10.66: keys.ini rain_drop_size = small / normal / large
+    int lens_rain = 2;         // (v0.10.66: off, light, normal, heavy)
+                               //        // rawdanger-recomp: rain drops on the lens while playing (keys.ini rain_on_lens): 0 off, 1 on (how hard
                                // follows the map's rain and its gusts); the old lens_rain line (off / light / heavy) is not read any more
     int fps_limit = 60;        // rawdanger-recomp (v0.10.7): pictures a second with frame generation (60 the console's, 120, 144, 165, 240, 0 no limit)
     int frame_generation = 0;  // rawdanger-recomp (v0.10.5): 0 off, 1 smooth (the camera between the last two game steps), 2 predict (carried on),
@@ -258,6 +261,10 @@ const char *mouse_wheel_word(int mode);                                 // "pace
 std::string short_input_name(int input);
 std::string with_window_size(const std::string &file_text, int w, int h);   // the 'menu_skin' line: hazard / japanese
 std::string with_lens_rain(const std::string &file_text, int level);
+std::string with_lens_splash(const std::string &file_text, int on);
+std::string with_lens_size(const std::string &file_text, int size);
+const char *lens_rain_word(int level);
+const char *lens_size_word(int size);
 std::string with_smaa(const std::string &file_text, int on);
 std::string with_graphics_api(const std::string &file_text, int api);
 std::string with_frame_generation(const std::string &file_text, int mode);

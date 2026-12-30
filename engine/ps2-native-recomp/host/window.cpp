@@ -369,7 +369,7 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.20: noclip
                       kNoclipRow = static_cast<std::size_t>(-26),
                       // v0.10.26: soft regions (a bust's sides, long hair)
-                      kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
+                      kLensNearRow = static_cast<std::size_t>(-213), kFaceRow = static_cast<std::size_t>(-211), kLensWaterRow = static_cast<std::size_t>(-212), kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
                       // v0.10.27: the dub of unvoiced lines
                       kTextVoiceRow = static_cast<std::size_t>(-30), kTextVoiceLogRow = static_cast<std::size_t>(-31),
                       // v0.10.28: upstream's skip of unchanged pictures
@@ -1767,7 +1767,7 @@ void frame() {
     if (playing && livemap::ram(hero)) {
         const float x = livemap::f32(hero + 0x40), z = livemap::f32(hero + 0x48);
         const float face = std::atan2(livemap::f32(hero + 0x30), livemap::f32(hero + 0x38));
-        const std::int32_t warm = static_cast<std::int32_t>(ps2::ld32(hero + 0x370)), most = static_cast<std::int32_t>(ps2::ld32(hero + 0x374));
+        const float warm = livemap::f32(hero + 0x370), most = livemap::f32(hero + 0x374);
         const float health = livemap::f32(hero + 0x368);
         g_needed = ps2::hero_wetness() > 0.5f || (most > 0 && warm < most) || (std::isfinite(health) && health > 0.0f && health < 99.5f);
         const float moved = std::hypot(x - g_x, z - g_z), turned = std::fabs(std::remainder(face - g_face, 6.2831853f));
@@ -2478,7 +2478,7 @@ void load_keys() {
         for (int k = 0; k < 6; ++k) ps2::set_post_effect(k, g_keys.post[k]);   // v0.10.36
     if (g_keys.low_res) low_res_effects(true);   // v0.10.42
     g_master_volume = std::clamp(g_keys.master_volume, 0, 100);
-    lens_rain::set_level(g_keys.lens_rain);
+    lens_rain::set_level(g_keys.lens_rain), lens_rain::set_size(g_keys.lens_size), lens_rain::set_splashes(g_keys.lens_splash != 0);
     g_overscan = std::clamp(g_keys.overscan, 0, kOverscanCount - 1);
     ps2::set_rim_light(g_keys.rim_light);     // v0.10.29
     ps2::set_wet_sheen(g_keys.wet_sheen);     // v0.10.29
@@ -3504,7 +3504,7 @@ void menu_paint(bool show_again) {
             static const char *const kFilters[] = {"Raw pixels", "Soft (TV)", "Sharp", "FSR 1"};
             v.filter = kFilters[std::clamp(g_look / 2, 0, 3)];
         }
-        v.lens_rain = lens_rain::level();
+        v.lens_rain = lens_rain::level(), v.lens_size = g_keys.lens_size, v.lens_splash = g_keys.lens_splash;
         v.lens_rain_known = lens_rain::knows_when();
         v.title = g_game_title.substr(0, g_game_title.find("  -  "));  // "Raw Danger! Enhanced Edition", without the program's name
         // rawdanger-recomp: the launcher names this build's language and the other build's (PS2_LANGUAGE, PS2_LANGUAGE_OTHER)
@@ -3682,6 +3682,9 @@ void menu_paint(bool show_again) {
                     static const char *const kSoftModes[] = {"<  off  >", "<  on  >", "<  nearest held up  >", "<  everyone held up  >", "<  nearest shaken  >"};
                     debug_row(kSoftRow, "Soft regions", kSoftModes[std::clamp(ps2::soft_mode(), 0, 4)],
                               "Soft regions (a bust's sides, long hair; with Body language on): held up flicks the regions 20 cm up every half second, shaken kicks the springs");
+                    static const char *const kFaceModes[] = {"<  off  >", "<  on  >", "<  each in turn  >"};
+                    debug_row(kFaceRow, "Faces", kFaceModes[std::clamp(ps2::face_mode(), 0, 2)],
+                              "Faces (the heads' own expressions; with Body language on): each in turn shows frown, eyes shut, worry, mouth wide, mouth half open, a second each");
                     debug_row(kSoftMarkRow, "Soft regions: give a bust", "now", "Soft regions: give the nearest character's model a bust (again: take it away)");
                     debug_row(kSoftLogRow, "Soft regions: log", on_off(ps2::soft_log()), "Soft regions: each model, region and swing in the log");
                 }
@@ -3728,6 +3731,8 @@ void menu_paint(bool show_again) {
                     debug_row(kWetSheenRow, "Wet sheen", on_off(g_keys.wet_sheen != 0),
                               "Wet sheen: the player's clothes glisten as they get wet (with the wet look; " + std::to_string(ps2::wet_sheen_count()) + " of his batches given it)");
                 }
+                debug_row(kLensWaterRow, "Water at the lens", lens_rain::water_text(), "Water on the lens: what water is near, how deep he stands in it and what it throws up (the same as the log)");
+                debug_row(kLensNearRow, "Effects at the lens", lens_rain::near_text(), "What reaches the lens: the game's spray, steam, smoke, dust, blown snow and fires near the camera, and the fog, dust and heat they put on it");
                 if (ps2::hud_fade_known()) {
                     debug_row(kHudRow, "Dynamic HUD", std::string("< ") + keymap::hud_word(g_keys.hud_show) + " >",
                               "Dynamic HUD: the game's HUD fades while the hero stands still, dry and warm (now " + std::to_string(static_cast<int>(dynhud::g_fade * 100.0f + 0.5f)) +
@@ -5063,8 +5068,9 @@ void native_option_rows() {
                  [](int) { set_crowd_cards_mode(!g_keys.crowd_cards); });
     }
     {
-        const auto get = [] { return lens_rain::level() ? 0 : 1; };
-        pick("Lens rain", "Rain drops on the camera", {"ON", "OFF"}, get, toggle_to(Command::lens_rain, get));
+        spin("Lens rain", "Water on the camera when it rains: how much", [] { return nopt::upper(keymap::lens_rain_word(lens_rain::level())); }, command(Command::lens_rain));
+        spin("Lens: things near", "Water, steam, smoke, dust, blown snow and fire near the camera reach the lens", [] { return std::string(g_keys.lens_splash ? "ON" : "OFF"); }, command(Command::lens_splash));
+        spin("Lens drops", "How big the drops on the camera are", [] { return nopt::upper(keymap::lens_size_word(g_keys.lens_size)); }, command(Command::lens_size));
     }
     // Sound
     spin("Master volume", "The volume of the game", [] {
@@ -5703,13 +5709,25 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(std::string("Whole-number scaling: ") + (g_keys.integer_scale ? "on (every console row the same height)" : "off (fills the window)"));
         break;
     case Command::lens_rain: {
-        const int level = lens_rain::level() ? 0 : 1;
+        const int level = (lens_rain::level() + (step < 0 ? 3 : 1)) % 4;
         lens_rain::set_level(level);
         g_keys.lens_rain = level;
         rewrite_keys_file([level](const std::string &t) { return keymap::with_lens_rain(t, level); }, "rain on the lens");
-        set_notice(level ? "Rain on the lens: on (as hard as it rains)" : "Rain on the lens: off");
+        set_notice(std::string("Rain on the lens: ") + keymap::lens_rain_word(level) + (level ? " (it follows how hard it rains)" : ""));
         break;
     }
+    case Command::lens_splash:
+        g_keys.lens_splash = !g_keys.lens_splash;
+        lens_rain::set_splashes(g_keys.lens_splash != 0);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_lens_splash(t, g_keys.lens_splash); }, "splashes on the lens");
+        set_notice(g_keys.lens_splash ? "What is near the camera reaches the lens: water, steam, dust, blown snow, a fire's hot air" : "Only the rain and the snow reach the lens");
+        break;
+    case Command::lens_size:   // v0.10.66
+        g_keys.lens_size = (g_keys.lens_size + (step < 0 ? 2 : 1)) % 3;
+        lens_rain::set_size(g_keys.lens_size);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_lens_size(t, g_keys.lens_size); }, "drops on the lens");
+        set_notice(std::string("Drops on the lens: ") + keymap::lens_size_word(g_keys.lens_size));
+        break;
     case Command::master_volume: {
         // left / right (and Enter: up): 10 % steps
         const int v = std::clamp((g_master_volume + 10 * step + (step < 0 ? 9 : 0)) / 10 * 10, 0, 100);
@@ -6074,6 +6092,15 @@ void menu_command(quickmenu::Command c, int step) {
             g_recomp_note = ps2::present_skip() ? "Unchanged pictures are not handed to the screen again (less work for the card in menus and pauses)"
                                                 : "Every picture is handed to the screen, changed or not (as before v0.10.28)";
             std::fprintf(stderr, "[debug] skip unchanged pictures: %s\n", ps2::present_skip() ? "on" : "off");
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kFaceRow) {   // v0.10.66 (faces.inc)
+            ps2::set_face_mode((ps2::face_mode() + (step < 0 ? 2 : 1)) % 3);
+            static const char *const kNotes[] = {"Faces: the game's own blinks and expressions only",
+                                                 "Faces: brows, lids and mouth follow the line spoken, breath, effort, pain, cold and worry (with Body language)",
+                                                 "Faces: everyone shows each of their expressions in turn, a second each (a test)"};
+            g_recomp_note = kNotes[ps2::face_mode()];
+            std::fprintf(stderr, "[debug] faces: %d\n", ps2::face_mode());
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSoftRow) {

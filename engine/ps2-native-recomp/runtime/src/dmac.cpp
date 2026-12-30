@@ -489,6 +489,12 @@ void run_chain(int ch) {
         }
         bool end = false, piece_call = false;
         const std::uint32_t tag_at = c.tadr;
+        // rawdanger-recomp v0.10.66: the weights of a face's shapes, on their way to VU1 (system.cpp, face_weights)
+        if (ch == 1 && !mfifo && id == 1 && qwc == 2 && static_cast<std::uint32_t>(tag >> 32) == 0u && !(tag_at & 0x80000000u)) [[unlikely]] {
+            std::uint32_t code;
+            std::memcpy(&code, tagp + 12, 4);
+            if (code == 0x6C02005Cu) face_weights(tag_at);
+        }
         std::uint32_t data = c.tadr + 16;
         switch (id) {
         case 0: data = addr_full; c.tadr += 16; end = true; break;

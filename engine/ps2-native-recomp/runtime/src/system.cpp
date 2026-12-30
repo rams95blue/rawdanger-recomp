@@ -2503,6 +2503,27 @@ void fly_camera() {
     }
     wrote = false;
     last_cam = cam;
+    // v0.10.66 (tests): PS2_LOOK_FACE="CHARACTER,BONE,METRES[,DEGREES]": the camera held before that bone's front (-1: the player)
+    static const struct Look { int who = -2, bone = 0; float far = 0.6f, turn = 0.0f; } look = [] {
+        Look l;
+        if (const char *v = std::getenv("PS2_LOOK_FACE")) std::sscanf(v, "%d,%d,%f,%f", &l.who, &l.bone, &l.far, &l.turn);
+        return l;
+    }();
+    if (look.who > -2) {
+        const auto ram = [](std::uint32_t v) { return v >= 0x100000u && v < 0x2000000u; };
+        const std::uint32_t ch = ld32(0x5EAC80u + 4u * (look.who < 0 ? ld32(0x48F3E4u) : static_cast<std::uint32_t>(look.who)));
+        std::uint32_t b = ram(ch) && ram(ld32(ch + 0xF0u)) ? ld32(ld32(ch + 0xF0u) + 4u) : 0u;
+        for (int k = 0; k < 96 && ram(b); ++k, b = ld32(b + 4u))
+            if (ram(ld32(b + 0xE4u)) && ld32(ld32(b + 0xE4u) + 12u) == static_cast<std::uint32_t>(look.bone)) {
+                const float a = std::atan2(-word_float(ld32(b + 0x30u)), -word_float(ld32(b + 0x38u))) + look.turn * 0.0174533f;
+                const float at[3] = {word_float(ld32(b + 0x40u)), word_float(ld32(b + 0x44u)) - 0.10f, word_float(ld32(b + 0x48u))};
+                for (int k2 = 0; k2 < 3; ++k2) {
+                    const float n = k2 == 0 ? std::sin(a) : k2 == 2 ? std::cos(a) : 0.0f;
+                    st32(cam + 0x160u + 4u * k2, float_word(at[k2] + n * look.far)), st32(cam + 0x1B0u + 4u * k2, float_word(-n));
+                }
+                return;
+            }
+    }
     if (!g_fly_on.load(std::memory_order_relaxed)) {
         g_fly_off[0] = g_fly_off[1] = g_fly_off[2] = g_fly_yaw = g_fly_pitch = 0.0f;
         g_fly_frame = 0;
@@ -3509,7 +3530,20 @@ void water_step_call(Cpu &c) {
     }
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
 }
+// v0.10.66: what falls into or wades through the water, for the water on the lens (host/lens_rain.cpp): the last ones, with their place
+// on the piece's grid and their force. The ones the water makes by itself (its own ripples: called from 0x23B8C8) are marked.
+std::mutex g_water_lock;
+std::vector<ps2::WaterHit> g_water_hits;
 void water_drop_call(Cpu &c) {
+    {
+        const std::uint32_t piece = c.r[18].w[0];   // (the piece's wave block, 0x2C into its record)
+        if (piece >= 0x6804E0u + 0x2Cu && piece < 0x6804E0u + 32u * 0x280u) {
+            std::lock_guard<std::mutex> lock(g_water_lock);
+            if (g_water_hits.size() < 64)
+                g_water_hits.push_back({static_cast<int>((piece - 0x2Cu - 0x6804E0u) / 0x280u), static_cast<int>(c.r[17].w[0]), static_cast<int>(c.r[16].w[0]),
+                                        word_float(c.f[12]), ld32(c.r[29].w[0] + 0x40u) == 0x23B8D0u});
+        }
+    }
     static float due = 0.0f;
     const float n = water_steps();
     due += 1.0f;
@@ -4458,7 +4492,7 @@ void anim_step() {
     g_hb.wet += ((w > 0.0f ? w : 0.0f) - g_hb.wet) * std::min(1.0f, dt * 0.5f);
     // the body temperature: 30000 warm; the HUD's arrow is blue from about two thirds down
     const std::uint32_t pid = ld32(g_head.player), ch = ld32(g_head.table + 4u * pid);
-    const float temp = in_ram(ch) ? static_cast<float>(static_cast<std::int32_t>(ld32(ch + 0x370))) : 30000.0f;
+    const float temp = in_ram(ch) ? word_float(ld32(ch + 0x370)) : 30000.0f;   // (v0.10.66: a float, as the health: read as a whole number until now, so nobody was ever cold or hurt here)
     g_hb.cold += (std::clamp((24000.0f - temp) / 10000.0f, 0.0f, 1.0f) - g_hb.cold) * std::min(1.0f, dt * 0.5f);
     // v0.10.21, Body language. Out of breath: running (over 2.5 m/s) builds it, standing or walking lets it go
     const float fwd_speed_now = g_hb.vel[0] * g_hb.forward[0] + g_hb.vel[2] * g_hb.forward[2];
@@ -4468,8 +4502,8 @@ void anim_step() {
     g_hb.idle_for = speed < 0.25f ? g_hb.idle_for + dt : 0.0f;
     // hurt: the health (character +0x368) under half its most (+0x36C)
     {
-        const std::int32_t hp = in_ram(ch) ? static_cast<std::int32_t>(ld32(ch + 0x368)) : 0, most = in_ram(ch) ? static_cast<std::int32_t>(ld32(ch + 0x36C)) : 0;
-        const float want = most > 0 && most < 1000000 && hp >= 0 ? std::clamp((0.5f - static_cast<float>(hp) / static_cast<float>(most)) / 0.4f, 0.0f, 1.0f) : 0.0f;
+        const float hp = in_ram(ch) ? word_float(ld32(ch + 0x368)) : 0.0f, most = in_ram(ch) ? word_float(ld32(ch + 0x36C)) : 0.0f;
+        const float want = most > 0.5f && most < 1e6f && hp >= 0.0f ? std::clamp((0.5f - hp / most) / 0.4f, 0.0f, 1.0f) : 0.0f;
         g_hb.hurt += (want - g_hb.hurt) * std::min(1.0f, dt * 0.7f);
     }
     // the upper body carried on by a start or a stop: a spring pushed by the change of speed (a stop tips it forward, a start back)
@@ -4841,6 +4875,16 @@ float mouth(int who) {
     const float a = shape(g_line.text[i]), b = i + 1 < g_line.text.size() ? shape(g_line.text[i + 1]) : 0.0f;
     return a + (b - a) * f * f;   // (held on the letter, moving to the next at its end)
 }
+// v0.10.66 (faces.inc): whether this character's line is being said now, and the mark it ends with
+bool speaking(int who) {
+    if (who < 0 || who != g_line.who || g_line.text.empty()) return false;
+    return static_cast<float>(g_frames - g_line.start) / 60.0f < g_line.at.back() + 0.4f;
+}
+char ends() {
+    for (auto it = g_line.text.rbegin(); it != g_line.text.rend(); ++it)
+        if (*it == '!' || *it == '?' || *it == '.') return *it;
+    return 0;
+}
 }  // namespace talk
 // v0.10.45: models whose head is part of the chest's piece (nothing on the head bone: the low-poly "Man" models), found by the
 // soft regions' read (soft_build); their head's turns go on the chest bone instead (a recording: "add body language support for
@@ -4969,11 +5013,11 @@ void others_step(float dt, const float player[3]) {
         if (speed > 2.5f) o.exertion = std::min(1.0f, o.exertion + dt * 0.12f * std::min(speed / 4.0f, 1.5f));
         else o.exertion = std::max(0.0f, o.exertion - dt / 12.0f);
         {
-            const std::int32_t hp = static_cast<std::int32_t>(ld32(ch + 0x368)), most = static_cast<std::int32_t>(ld32(ch + 0x36C));
-            const float want = most > 0 && most < 1000000 && hp >= 0 && hp <= most ? std::clamp((0.5f - static_cast<float>(hp) / static_cast<float>(most)) / 0.4f, 0.0f, 1.0f) : 0.0f;
+            const float hp = word_float(ld32(ch + 0x368)), most = word_float(ld32(ch + 0x36C));
+            const float want = most > 0.5f && most < 1e6f && hp >= 0.0f && hp <= most ? std::clamp((0.5f - hp / most) / 0.4f, 0.0f, 1.0f) : 0.0f;
             o.hurt += (want - o.hurt) * std::min(1.0f, dt * 0.7f);
-            const std::int32_t temp = static_cast<std::int32_t>(ld32(ch + 0x370));   // (0 where the game keeps none: warm)
-            const float cold = temp > 1000 && temp <= 30000 ? std::clamp((24000.0f - static_cast<float>(temp)) / 10000.0f, 0.0f, 1.0f) : 0.0f;
+            const float temp = word_float(ld32(ch + 0x370));   // (0 where the game keeps none: warm)
+            const float cold = temp > 1000.0f && temp <= 30000.0f ? std::clamp((24000.0f - temp) / 10000.0f, 0.0f, 1.0f) : 0.0f;
             o.cold += (cold - o.cold) * std::min(1.0f, dt * 0.5f);
             // v0.10.42 (a recording: "phsycs in general should change depending on the dampness"): a hero's top as wet as the game
             // keeps it (read twice a second: the pool walk is not free), soaked cloth swinging less and settling sooner
@@ -6201,6 +6245,8 @@ bool hero_palette(const float m[9], const float place[3]) {
 }
 float hero_wet_shown() { return g_wet_shown; }
 
+#include "faces.inc"
+
 // dmac.cpp: a DMA call on VIF1's channel into a model file with copies: the copy of the character whose bones made the palette
 // before it (tag_at: the call's tag), or the file itself
 std::uint32_t soft_call(std::uint32_t target, std::uint32_t tag_at) {
@@ -6327,6 +6373,7 @@ void head_follow_call(Cpu &c) {
             if (now != last) {
                 const float dt = std::clamp(static_cast<float>(now - last) / 60.0f, 1.0f / 60.0f, 0.1f);
                 last = now;
+                face_step(dt);   // v0.10.66: before the regions (faces.inc)
                 soft_step(dt);
             }
         }
@@ -6478,6 +6525,12 @@ bool set_hero_wetness(float amount) {
         if (ld8(t + h.worn) == 1) st32(t + h.wet, float_word(v)), any = true;
     });
     return any;
+}
+std::vector<WaterHit> take_water_hits() {
+    std::lock_guard<std::mutex> lock(g_water_lock);
+    std::vector<WaterHit> out;
+    out.swap(g_water_hits);
+    return out;
 }
 void set_wet_look_on(bool on) { g_wet_look_on = on; }
 void set_wet_force(float amount) { g_wet_force = amount; }

@@ -1,9 +1,14 @@
 #pragma once
 // rawdanger-recomp: rain drops on the lens while playing (see lens_rain.cpp)
+#include <string>
 namespace lens_rain {
-void set_level(int level);   // 0 off, 1 light, 2 heavy
+void set_level(int level);   // 0 off, 1 light, 2 normal, 3 heavy
+void set_size(int size);     // v0.10.66: the drops: 0 small, 1 normal, 2 large
 int level();
 void set_air(bool on, float focal_x, float focal_y);   // v0.10.65: the rain in the air (keys.ini rain_look), and the picture's focal lengths in game pixels
+void set_splashes(bool on);  // v0.10.66: also from water near the camera
+std::string water_text();    // what water is near, for Settings > Debug
+std::string near_text();     // v0.10.66: the game's effects near the camera, and what they do to the lens
 bool knows_when();           // PS2_LENS_WHEN is set: drops only while the game is playing
 void frame(float seconds);   // once per video frame, on the game's thread (reads its memory)
 }

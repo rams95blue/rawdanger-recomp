@@ -1647,7 +1647,7 @@ std::atomic<int> g_ao{[] { const char *v = std::getenv("PS2_AO"); return v ? std
 // v0.10.36: the picture's effects after the 3D (gs.wgsl game_post; Settings > Picture; PS2_POST="bloom,dof,motion,grade,contact")
 enum PostEffect { kPostBloom, kPostDof, kPostMotion, kPostGrade, kPostContact, kPostShadow, kPostEffects };
 std::atomic<int> g_post[kPostEffects] = {};
-std::atomic<std::uint32_t> g_rain[10] = {};   // v0.10.65: the rain in the air (float bits): how hard, time, yaw, pitch, pixels a slope across and down, slant, the camera's place
+std::atomic<std::uint32_t> g_rain[11] = {};   // v0.10.65: the rain in the air (float bits): how hard, time, yaw, pitch, pixels a slope across and down, slant, the camera's place
 std::atomic<std::uint32_t> g_post_motion[2] = {};   // float bits: how far the picture moved since the last game step, game pixels
 const bool g_post_env = [] {
     if (const char *v = std::getenv("PS2_POST")) {
@@ -1856,9 +1856,9 @@ void run_post(std::uint32_t zbp, std::uint32_t zpsm) {
     const int motion = g_post[kPostMotion].load(std::memory_order_relaxed), grade_look = g_post[kPostGrade].load(std::memory_order_relaxed);
     const int contact = g_post[kPostContact].load(std::memory_order_relaxed), shadow = g_post[kPostShadow].load(std::memory_order_relaxed);
     (void)shadow;   // (v0.10.42: the hero's shadow is drawn in the game's own round shadow's place, heroblob below, not here)
-    float fall[10];
-    for (int i = 0; i < 10; ++i) { const std::uint32_t b = g_rain[i].load(std::memory_order_relaxed); std::memcpy(&fall[i], &b, 4); }
-    const bool rain = fall[0] > 0.004f;   // v0.10.65
+    float fall[11];
+    for (int i = 0; i < 11; ++i) { const std::uint32_t b = g_rain[i].load(std::memory_order_relaxed); std::memcpy(&fall[i], &b, 4); }
+    const bool rain = fall[0] > 0.004f || fall[10] > 0.004f;   // v0.10.65
     if (!(bloom || dof || motion || grade_look || contact || rain) || !gpu_on() || !g_scene_bp || g_scene_bw < 8 || g_scene_bw > 16) return;
     std::uint32_t flags = 0;
     if (bloom) flags |= 1u;
@@ -4954,7 +4954,7 @@ bool far_shares(float (&all)[16], float (&top)[16]) {
     return false;
 }
 void set_rain(const float *v) {
-    for (int i = 0; i < 10; ++i) { std::uint32_t b; std::memcpy(&b, &v[i], 4); ps2::gs::rdfilter::g_rain[i].store(b, std::memory_order_relaxed); }
+    for (int i = 0; i < 11; ++i) { std::uint32_t b; std::memcpy(&b, &v[i], 4); ps2::gs::rdfilter::g_rain[i].store(b, std::memory_order_relaxed); }
 }
 void set_post_motion(float dx, float dy) {
     std::uint32_t a, b;

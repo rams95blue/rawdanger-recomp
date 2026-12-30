@@ -1177,3 +1177,13 @@ makes video.mp4 with ffmpeg (each picture as long as the game showed it; ffmpeg 
 it, how far apart the players are, how far each moved, the camera's yaw) and then, for every column, the first refresh where they
 part: the same place recorded at 20 and at 60 steps, with the same presses, shows what runs at the wrong speed at 60.
 
+## v0.10.66
+
+- **Settings > Debug > Bodies > Faces**: off, on, or each expression in turn (docs/ANIMATION.md, "The faces").
+- **Settings > Debug > Light and HUD > Water at the lens / Effects at the lens**: what near the camera reaches the lens (docs/GRAPHICS.md, "The lens").
+- **"Minimap text corruption"** (f098087): not the map's font. The picture kept in the report shows the developers' debug text ("ZD =
+  0.984392 0.000000 0.175") printed over the top left corner, where the map is; "motspeed 1.000" in f102714 is the same. A state saved with
+  *Developers' debug text* on brought the consoles' switches back (0x709E80 + 64 n + 56). Since v0.10.65 they are cleared every frame while
+  the row is off.
+- The frame-rate tables have 351 more words (docs/FRAMERATE.md). A recording made before them parts ways when played back: use
+  `--replay-continue`.

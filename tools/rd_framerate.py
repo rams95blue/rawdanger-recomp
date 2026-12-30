@@ -150,6 +150,63 @@ def data_words(ub, uw, eb, ew, fps, start=0x380000, W=1024):
         i += W
     return words, notes
 
+def int_scale(a, b, fps):
+    """A whole number in the data that changed with the frame rate (20 -> 30: a count of steps x1.5, a step's amount /1.5, the
+    European one rounded up as they did: 5 -> 8, 7 -> 10, 1 -> 2): its value at `fps`, or None. (v0.10.66: until then only the
+    floats of the data were compared, and some 300 waits stayed at 20 steps a second.)"""
+    if not (0 < abs(a) < 100000 and 0 < abs(b) < 100000) or (a < 0) != (b < 0): return None
+    if abs(b) > abs(a) and abs(b - 1.5 * a) <= 0.51 or (a, b) in ((14, 20), (10, 14)): n = 1
+    elif abs(b) < abs(a) and abs(b - a / 1.5) <= 0.51 and abs(a) >= 30: n = -1
+    elif (a, b) == (6, 8): n = 1
+    else: return None
+    return b if fps == 30 else int(round(a * 3.0 ** n))
+
+def int_word(a, b, fps):
+    """The same for a word: one whole number, or two halves (tables of shorts). None: not a frame-rate change."""
+    s = lambda v: v - (1 << 32) if v >> 31 else v
+    r = int_scale(s(a), s(b), fps)
+    if r is not None: return r & 0xFFFFFFFF
+    out, any_ = 0, False
+    for sh in (0, 16):
+        p, q = ((((v >> sh) & 0xFFFF) ^ 0x8000) - 0x8000 for v in (a, b))
+        if p != q:
+            r = int_scale(p, q, fps) if abs(p) < 4096 and abs(q) < 4096 else None
+            if r is None: return None
+            p, any_ = r, True
+        out |= (p & 0xFFFF) << sh
+    return out if any_ else None
+
+def data_ints(ub, uw, eb, ew, fps, start=0x380000, W=48):
+    """The whole numbers of the program's data (small blocks lined up one after the other: the texts' lengths move them)."""
+    ptr = lambda v: 0x100000 <= v < 0x1000000
+    same = lambda p, q: p == q or (ptr(p) and ptr(q) and abs(p - q) < 0x20000)
+    words, notes, prev, i = {}, [], 0, (start - ub) // 4
+    while i + W < len(uw):
+        blk, best = uw[i:i + W], None
+        if any(blk):
+            for off in sorted(range(-0x900, 0x901), key=lambda o: abs(o - prev)):
+                j = i + off
+                if j < 0 or j + W > len(ew): continue
+                m = sum(1 for p, q in zip(blk, ew[j:j + W]) if same(p, q)) - abs(off - prev) * 0.0005
+                if best is None or m > best[1]: best = (off, m)
+                if m > W * 0.93: break
+            # (a table whose every entry changed matches nowhere: taken where the block before it lay, if all that differs there is
+            # a frame-rate change)
+            j = i + prev
+            every = 0 <= j and j + W <= len(ew) and all(same(a, b) or int_word(a, b, fps) is not None for a, b in zip(blk, ew[j:j + W]))
+            if every or best and best[1] > W * 0.6:
+                if not every: prev = best[0]
+                for k, (a, b) in enumerate(zip(blk, ew[i + prev:i + prev + W])):
+                    if same(a, b): continue
+                    v = int_word(a, b, fps)
+                    if v is None and isfloat(a) and isfloat(b) and (fl(a), fl(b)) in ((17.0, 25.0), (10.0, 14.0)):
+                        v = b if fps == 30 else fw(fl(a) * 3)
+                    if v is not None and v != a:
+                        ua = ub + 4 * (i + k)
+                        words[ua] = v; notes.append((ua, "data %s -> %s" % ((("%g" % fl(a), "%g" % fl(v)) if isfloat(a) else ("%d" % a, "%d" % v) if a < 65536 else ("%X" % a, "%X" % v)))))
+        i += W
+    return words, notes
+
 def overlay_words(usd, eud, fps):
     """One code overlay (MWo3, OVERLAY\\DISC\\*.BIN): {offset in the file: new word} and notes. The European overlays are the US
     ones built for 30 against the European program (their calls and pointers into it moved: those are left alone, the law below
@@ -170,6 +227,12 @@ def overlay_words(usd, eud, fps):
                 off = 0x40 + text + 4 * k
                 words[off] = scale(x, y, True, fps)
                 notes.append((off, "data %g -> %g" % (fl(x), fl(words[off]))))
+            elif x != y and not (0x100000 <= x < 0x2000000) and x < 0x10000 and y < 0x10000:   # (v0.10.66: the whole numbers)
+                v = int_word(x, y, fps)
+                if v is not None and v != x:
+                    off = 0x40 + text + 4 * k
+                    words[off] = v
+                    notes.append((off, "data %d -> %d" % (x, v)))
     return words, notes
 
 
@@ -188,6 +251,8 @@ def main(argv=None):
     ub, uw = segments(a.us); eb, ew = segments(a.eu)
     cw, cn = code_words(ub, uw, eb, ew, a.fps)
     dw, dn = data_words(ub, uw, eb, ew, a.fps)
+    iw, in_ = data_ints(ub, uw, eb, ew, a.fps)
+    dw, dn = {**iw, **dw}, dn + in_
     words = {**cw, **dw}
     print(f"{len(cw)} code words, {len(dw)} data words for {a.fps} steps a second", file=sys.stderr)
     if a.pnach:

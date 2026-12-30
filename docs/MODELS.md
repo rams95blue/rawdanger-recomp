@@ -213,3 +213,10 @@ for each character within 20 m:
   soft characters; 1.3 MB of copies.
 
 Switches: with Body language (off: everyone as made); `PS2_SOFT=0` off; Settings > Debug (docs/DEBUG.md).
+
+## Pieces with shapes (v0.10.66)
+
+A second kind of piece, in heads and in some hair and hats: header `0x6C, 0, 4, counts`; +0x10 eight bone numbers; +0x30 eight channels
+(-1 the shape at rest, then 0, 1, 2...); +0x50 eight weights (1, 0, 0...: as made); +0x70 the number of shapes; +0x90 the ret tag, then batches
+as the other pieces'. A vertex: for each shape a place and a normal (as v0 and v1 above, each with its own scale), then the texture's place,
+then, for more than one bone, the weights. The packet before the call: `UNPACK V4-32 x2` to 0x5C, the weights.

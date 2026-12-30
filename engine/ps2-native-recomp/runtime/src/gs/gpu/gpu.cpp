@@ -130,9 +130,11 @@ WGPUBindGroup g_blit_group = nullptr;
 WGPUBuffer g_blit_params = nullptr;
 // rawdanger-recomp: rain drops on the lens (ps2::set_lens_drops, host/lens_rain.cpp), drawn by blit.wgsl over the picture
 WGPUBuffer g_lens_params = nullptr;
-constexpr std::uint32_t kLensDrops = 64, kLensUi = 32, kLensBytes = 16 + kLensDrops * 32 + kLensUi * 16;
+constexpr std::uint32_t kLensDrops = 256, kLensUi = 32, kLensTiles = 16 * 9 * 8, kLensBytes = 16 + kLensDrops * 32 + kLensUi * 16 + kLensTiles * 4 + 16 + 48;
 std::mutex g_lens_mutex;
-float g_lens[4 + kLensDrops * 8 + kLensUi * 4] = {};
+float g_lens[kLensBytes / 4] = {};
+constexpr std::uint32_t kLensTilesAt = 4 + kLensDrops * 8 + kLensUi * 4, kLensMoreAt = kLensTilesAt + kLensTiles, kLensHeatAt = kLensMoreAt + 4;   // (in words)
+inline bool lens_any() { return g_lens[1] > 0.01f || g_lens[kLensMoreAt] > 0.01f || g_lens[kLensMoreAt + 2] > 0.01f || g_lens[kLensMoreAt + 3] > 0.01f || g_lens[kLensHeatAt + 3] > 0.0f; }
 std::uint32_t g_view_rows = 448;  // the console picture's rows (both fields), for whole-number scaling
 // rawdanger-recomp: SMAA 1x on the console picture (video option bit 4; smaa.wgsl), run in the same submit as the picture,
 // before it is enlarged to the window
@@ -279,7 +281,7 @@ void write_lens() {
     std::uint32_t boxes = 0;
     std::uint32_t drops = 0;
     std::memcpy(&drops, &g_lens[0], 4);
-    if (drops || g_lens[1] > 0.01f) boxes = ps2::gs::ui_boxes(&g_lens[4 + kLensDrops * 8]);
+    if (drops || lens_any()) boxes = ps2::gs::ui_boxes(&g_lens[4 + kLensDrops * 8]);
     std::memcpy(&g_lens[3], &boxes, 4);
     wgpuQueueWriteBuffer(g_queue, g_lens_params, 0, g_lens, kLensBytes);
 }
@@ -10014,7 +10016,7 @@ bool show_picture(const DisplaySource &src, bool from_store) {
         std::lock_guard<std::mutex> lock(g_lens_mutex);
         std::uint32_t drops = 0;
         std::memcpy(&drops, &g_lens[0], 4);
-        return drops != 0 || g_lens[1] > 0.01f;
+        return drops != 0 || lens_any();
     }();
     if (skip_same && !g_live && !moving) {
         std::uint32_t key[30];
@@ -10599,7 +10601,7 @@ void set_button_prompts(const std::string labels[4]) {
     ++ps2::gs::gpu::g_prompt_gen;
 }
 
-void set_lens_drops(const float *drops, unsigned count, float mist, float clock) {
+void set_lens_drops(const float *drops, unsigned count, float mist, float clock, float beads, float bead_size, float frost) {
     count = std::min<unsigned>(count, ps2::gs::gpu::kLensDrops);
     std::lock_guard<std::mutex> lock(ps2::gs::gpu::g_lens_mutex);
     const std::uint32_t n = count;
@@ -10607,5 +10609,22 @@ void set_lens_drops(const float *drops, unsigned count, float mist, float clock)
     ps2::gs::gpu::g_lens[1] = mist;
     ps2::gs::gpu::g_lens[2] = clock;
     if (count) std::memcpy(&ps2::gs::gpu::g_lens[4], drops, count * 32u);
+    // v0.10.66: which drops reach into each of the 16 x 9 tiles (their trail with them), so that a pixel looks at those alone
+    static std::uint32_t tiles[ps2::gs::gpu::kLensTiles];
+    std::memset(tiles, 0, sizeof tiles);
+    for (unsigned i = 0; i < count; ++i) {
+        const float *d = drops + i * 8, r = d[2] * 1.65f, tall = std::max(r * d[5], d[4]), aside = r + std::fabs(d[7]) * tall + d[2] * 0.4f;
+        const int x0 = std::clamp(static_cast<int>((d[0] - aside) * 16.0f), 0, 15), x1 = std::clamp(static_cast<int>((d[0] + aside) * 16.0f), 0, 15);
+        const int y0 = std::clamp(static_cast<int>((d[1] - tall) * 9.0f), 0, 8), y1 = std::clamp(static_cast<int>((d[1] + r) * 9.0f), 0, 8);
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) tiles[(y * 16 + x) * 8 + i / 32] |= 1u << (i % 32);
+    }
+    std::memcpy(&ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensTilesAt], tiles, sizeof tiles);
+    ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensMoreAt] = beads, ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensMoreAt + 1] = bead_size, ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensMoreAt + 2] = frost;
+}
+void set_lens_air(float dust, const float heat[12]) {   // v0.10.66
+    std::lock_guard<std::mutex> lock(ps2::gs::gpu::g_lens_mutex);
+    ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensMoreAt + 3] = dust;
+    std::memcpy(&ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensHeatAt], heat, 48);
 }
 }

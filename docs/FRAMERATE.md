@@ -356,3 +356,20 @@ v0.10.59 has the measurements.
 
 The waves were three times as fast at 60: the stepper (0x23BDB0) takes its speed and what is left of a wave per step from the maps'
 data, which no table reaches. Host calls 210 (the step) and 211 (the drops) scale them by the step rate; docs/DEBUG.md v0.10.65.
+
+## v0.10.66: the whole numbers of the data
+
+The comparison with the European program (`tools/rd_framerate.py`) read the code's constants and the data's floats, and left the
+data's whole numbers out. Read now (`data_ints`, small blocks lined up one after the other; a table whose every entry changed is taken
+where the block before it lay): **351 more words** in the program's table for 30 and 60, and the whole numbers of the menus' overlays
+(the title 28, the compass menu 4, the results 4). At 60 steps a second these ran three times too fast:
+
+- **the wait between blinks** (0x48C110 / 0x48C114: 20 to 60 steps, used at 0x143444, 0x14350C, 0x14356C): people blinked about once a
+  second; now every two or three
+- the time an expression takes to come in (0x3A9CF8 to 0x3A9E9C, shorts: 6 steps, the European 8)
+- a count of 1200 steps (a minute) in each of the 236 characters' own record (0x3AB620, every 0xF8)
+- some forty waits of what characters do (0x48C034 to 0x48C28C, read by the code at 0x127000 to 0x17FE20): 7, 10, 14, 20, 60, 140, 600
+- the opening and closing of windows and menus (5, 7 and 40 steps), the title's timeline
+
+All are constants (never written by the program). Checked: the blinks timed for 17 s, five recordings played on with the new table.
+Not reached by any comparison: numbers in the maps' data, which are the same on both discs (the water's was one, v0.10.65).

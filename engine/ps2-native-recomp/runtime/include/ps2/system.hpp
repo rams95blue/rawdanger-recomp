@@ -283,6 +283,10 @@ std::string soft_mark_nearest();  // the nearest character's model given a bust 
 std::uint32_t soft_call(std::uint32_t target, std::uint32_t tag_at);   // dmac.cpp: a call on VIF1's chain, sent to a copy or not
 const std::uint8_t *soft_window(std::uint32_t address);                // dmac.cpp: a copy's bytes (0x0A000000..)
 bool soft_window_on();
+// v0.10.66: the faces' own shapes while playing (faces.inc): dmac.cpp hands over the packet with a face's weights
+void face_weights(std::uint32_t tag_at);
+int face_mode();   // 0 off, 1 on, 2 test (each shape in turn)
+void set_face_mode(int mode);
 // rawdanger-recomp (v0.10.29): dmac.cpp tells each tag of VIF1's chain (its id; for a call, whether it goes to a character's piece);
 // vif1_from_character: the data sent now is a character's piece, for the softer character lighting's rigid pieces (vu_micro.cpp)
 void note_vif1_tag(std::uint32_t id, bool call_to_piece);
@@ -302,6 +306,8 @@ float anim_gain();
 float head_test();
 // rawdanger-recomp (v0.9.5): how wet the hero's worn clothes are (0 ... 1, the wettest; -1 no hero), set them (debug), and the wet
 // look (PS2_HERO_WET, system.cpp; keys.ini wet_look, on) with its debug switches: a forced wetness (-1 the game's), the capsules shown
+struct WaterHit { int piece, x, y; float force; bool own; };   // v0.10.66: something disturbed a piece of water (system.cpp water_drop_call)
+std::vector<WaterHit> take_water_hits();
 float hero_wetness();
 int hero_wet_each(float *out, int most);   // v0.10.18: each worn thing's wetness 0 ... 1 (the lens' "under the rain")
 // v0.10.3: how many steps the game has taken (counted when the hero's head bone is built, once a step; 0 without head follow)

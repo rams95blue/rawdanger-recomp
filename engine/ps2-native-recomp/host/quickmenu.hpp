@@ -61,6 +61,8 @@ enum class Command {
     pause_unfocused,  // Graphics page: the game waits (this menu opens) when the window goes to the background
     integer_scale, // Graphics and sound page: whole-number enlargement only (even pixel rows)
     antialias,     // Graphics and sound page: off / smooth edges / SMAA
+    lens_splash,   // v0.10.66: water near the camera splashes onto it
+    lens_size,     // v0.10.66: how big the drops on the lens are
     lens_rain,     // Graphics and sound page: rain drops on the lens while playing (on / off; how hard follows the map)
     master_volume, // Graphics and sound page: the volume of the game's sound (left / right: 10 % steps)
     menu_skin,     // Graphics and sound page: the menu's look (hazard / Japanese)
@@ -122,7 +124,8 @@ struct Values {
     bool integer_scale = false;
     int antialias = 0;             // 0 off, 1 smooth edges, 2 SMAA
     std::string filter;            // the upscale filter's name (raw pixels, soft, sharp, FSR 1)
-    int lens_rain = 1;             // 0 off, 1 on
+    int lens_size = 1, lens_splash = 1;
+    int lens_rain = 2;             // 0 off, 1 on
     bool lens_rain_known = true;   // the game says when it is playing (PS2_LENS_WHEN); false: the drops would also fall on menus
     std::string title;             // the game's name for the panel's title ("Raw Danger! Enhanced Edition")
     std::string language_now, language_other;

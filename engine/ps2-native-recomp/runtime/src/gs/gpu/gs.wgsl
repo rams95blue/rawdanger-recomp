@@ -2595,6 +2595,52 @@ fn rain_air(px: f32, py: f32, z: f32) -> f32 {
     }
     return min(out, 0.7) * (0.45 + 0.55 * hard);
 }
+// v0.10.66: snow in the same shells: soft flakes that sink a metre or so a second, sway, and drift with the wind
+fn snow_air(px: f32, py: f32, z: f32) -> f32 {
+    let hard = bitcast<f32>(prm(30u));
+    let time = bitcast<f32>(prm(21u));
+    let pitch = bitcast<f32>(prm(23u));
+    let fx = bitcast<f32>(prm(24u));
+    let a = (px - f32(prm(2u)) * 0.5) / fx;
+    let b = (py - f32(prm(3u)) * 0.5) / bitcast<f32>(prm(25u));
+    let ahead = cos(pitch) - b * sin(pitch);
+    let down = sin(pitch) + b * cos(pitch);
+    let flat_len = max(length(vec2<f32>(a, ahead)), 0.05);
+    let turn = bitcast<f32>(prm(22u)) + atan2(a, ahead);
+    var kD = array<f32, 6>(1.3, 2.4, 4.4, 8.0, 14.0, 24.0);
+    var out = 0.0;
+    for (var l = 0u; l < 6u; l = l + 1u) {
+        let dist = kD[l];
+        let seen = smoothstep(dist * 0.9, dist * 1.05, z * flat_len);
+        if (seen <= 0.0) {
+            continue;
+        }
+        let count = ceil(6.2831853 * dist / (0.20 + 0.026 * dist));
+        let cell = 6.2831853 * dist / count;
+        let y = down / flat_len * dist;
+        let fall = 0.9 + 0.12 * f32(l % 3u);
+        let v = (y - time * fall) / cell;
+        let row = floor(v);
+        // (each row drifts by its own share of the wind: nothing slides as one sheet; whole cells wrap round the ring)
+        let drift = bitcast<f32>(prm(26u)) * 6.0 * (0.7 + 0.6 * rain_hash(u32(i32(row) + 0x40000000), l, 3u)) * time * 0.5 / cell;
+        let u = (turn / 6.2831853 + 1.0) * count + drift;
+        let col = u32(i32(floor(u)) + 0x400000) % u32(count);
+        let r1 = rain_hash(col, u32(i32(row) + 0x40000000), l + 40u);
+        if (r1 > 0.22 + 0.55 * hard) {
+            continue;
+        }
+        let r2 = rain_hash(u32(i32(row) + 0x40000000), col, l + 50u);
+        let r3 = rain_hash(col, l, u32(i32(row) + 0x40000000));
+        let sway = 0.16 * sin(time * (0.9 + r2) + r3 * 6.28);
+        let off = (vec2<f32>(fract(u), fract(v)) - vec2<f32>(0.34 + 0.32 * r2 + sway, 0.3 + 0.4 * r3)) * cell;
+        let texel = dist / flat_len / (fx * f32(SCALE));
+        let size = (0.0075 + 0.0130 * r2 * r3);
+        let wide = max(size, texel * 0.8);
+        let near = 1.0 - smoothstep(select(0.55, 0.1, l < 2u), 1.0, length(off) / (wide * select(1.0, 1.7, l < 2u)));   // (the nearest are out of focus)
+        out = max(out, near * seen * select(0.92, 0.55, l < 2u) * clamp(size * size / (wide * wide) * 1.6, 0.25, 1.0));
+    }
+    return out;
+}
 fn rain_place(x: i32, y: i32, w: u32, h: u32) -> vec3<f32> {
     let z = post_metres(post_z(x, y, w, h));
     let a = (f32(x) + 0.5 - f32(w) * 0.5) / bitcast<f32>(prm(24u));
@@ -2795,8 +2841,13 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
         if ((flags & 64u) != 0u) {
             let ox = (f32(k % SCALE) + 0.5) / f32(SCALE);
             let oy = (f32(k / SCALE) + 0.5) / f32(SCALE);
-            var fall = rain_air(f32(x) + ox, f32(y) + oy, rain_z);
-            if (wet_level > 0.0) {
+            if (bitcast<f32>(prm(30u)) > 0.004) {
+                let white = snow_air(f32(x) + ox, f32(y) + oy, rain_z);
+                col = mix(col, max(col * 0.55 + vec3<f32>(118.0, 124.0, 136.0), col), white);
+            }
+            var fall = 0.0;
+            if (bitcast<f32>(prm(20u)) > 0.004) { fall = rain_air(f32(x) + ox, f32(y) + oy, rain_z); }
+            if (wet_level > 0.0 && bitcast<f32>(prm(20u)) > 0.004) {
                 let p = wet_at + wet_dx * (ox - 0.5) + wet_dy * (oy - 0.5);
                 fall = fall + rain_ring(p.xz, max(length(wet_dx), length(wet_dy) * 0.5) / f32(SCALE)) * wet_level * 0.6;
             }
