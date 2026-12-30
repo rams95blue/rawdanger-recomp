@@ -1406,6 +1406,21 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
         blit(*m.arrow, 1, 1, std::min(15, m.arrow->w), std::min(23, m.arrow->h), ax + fx * 14.0f * unit * 0.8f, ay + fy * 14.0f * unit * 0.8f, unit * 0.8f, t);
     }
     Canvas cv{out};
+    // v0.10.60: the points' names beside their notes, at the screen's size (the notes' own words are a few pixels at the map's scale):
+    // a dark band behind each, placed where the drawing puts the note (turned and scaled like it), kept on the sheet
+    if (m.labels)
+        for (const LiveMap::Label &l : *m.labels) {
+            const float du = l.x - m.hero_x, dv = l.y - m.hero_y;
+            const float i = ax + (du * cs + dv * sn) * k, j = ay + (-du * sn + dv * cs) * k;
+            const int ts = std::max(1, s);
+            const int tw = shown_text_width(ts, l.text), th = 9 * ts;
+            int x = static_cast<int>(i) + static_cast<int>(6 * ts), y = static_cast<int>(j) - th / 2;
+            if (i < 0 || j < 0 || i >= pw || j >= ph) continue;
+            x = std::clamp(x, 2, std::max(2, pw - tw - 4));
+            y = std::clamp(y, bar_h + 2, std::max(bar_h + 2, ph - th - 2));
+            cv.fill(x - 2, y - 1, tw + 4, th + 2, rgba(18, 22, 30, 230));
+            cv.text(x, y, ts, l.text, rgba(235, 228, 196, 255));
+        }
     // north: the map screen's compass (13306) in the sheet's top left corner, turning with the drawing
     if (m.compass && m.compass->w > 0) {
         const float cs2 = std::max(24.0f, ph * 0.16f) / std::max(m.compass->w, m.compass->h);

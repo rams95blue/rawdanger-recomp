@@ -256,6 +256,9 @@ public:
         int size = 2, zoom = 1, corner = 0, opacity = 100;
         std::string title;
         const Tex *title_art = nullptr;  // v0.10.29: the title in the game's own font (24-pixel cells), when the game has uploaded it
+        // v0.10.60: the notes' names (the map screen's points: "Table 9", "Kitchen"), at their place on the page
+        struct Label { float x = 0, y = 0; std::string text; };
+        const std::vector<Label> *labels = nullptr;
     };
     static void draw_live_map(int window_width, int window_height, const LiveMap &m, Picture &out);
     // rawdanger-recomp: the achievement pop-up - its picture (straight RGBA, red in the low byte; may be empty) beside two lines

@@ -185,6 +185,17 @@ heap (render lists, garbage), so compare only what changes steadily. The softwar
 - keys.ini `first_person_fov = 90 deg` (Settings > Controls > *First-person view*): the first-person camera block's zoom factor
   (block 0x5FDC60 + 0x450), written like the follow camera's.
 
+## v0.10.60: the notes' names on the live map, PC save texts, mouse look in crawl spaces, out of breath
+
+| Note (recording) | Done |
+|---|---|
+| "these little reminders on the map would be useful to appear on the minimap also with the text they represent" (f059563) | a point's mark (kinds 4 to 6 of the floor's record, 0x24 bytes each) has its name at +0x14, then its three descriptions by state (+0x18 to +0x20); the map screen shows the name when the point is picked. The live map now writes each shown point's name beside its note, at the screen's size on a dark band ("Table 9", "Center Table", "Survival Point"; "NULL" ones and a point's second state left out). Settings: Live map notes NAMED / PLAIN (keys.ini `live_map_labels`; also on Settings > Game > LIVE MAP). Checked from the recording's memory: 21 marks, 14 names after the doubles |
+| "PS2 game saving mechanic needs to look like a PC native save feature, without the console GUI saying it's a console" (f019194) | the save and load screen's texts are the overlay MCMENU's words at 0x73DDD0 on ("Checking memory card (8MB)(for PlayStation 2) in MEMORY CARD slot 1 ... or switch off the console"). Once the overlay is in, 18 of them are written over with a PC's words, each in its own place and no longer than the one it replaces ("Checking the save data... Do not close the game.", "Not enough free disk space to save. At least 300KB is needed.", "Prepare the save folder?"). The game draws them from there (checked with the recording's state). `PS2_CONSOLE_SAVE_TEXTS=1` keeps the console's |
+| "add option by default to use mouse look while crouching inside a hole, right now it's wasd to look around" (f068782) | the crawl space's camera is mode 9 (data.csv `camera_mode`), which looks with the left stick like first person; the mouse now drives it the same way (`PS2_MOUSE_LOOK_STICK_MODE`, 9 by default, 0 off) |
+| "player and partners and npcs should have a more alive facial expression doing stuff in game, for example running" (f063744) | out of breath: each body's head speed (its jaw region's centre) builds an effort while above about 3 m/s, fading over several seconds after; with it the mouth opens and closes with each breath, faster the harder (under any line spoken). Checked on the recording (`PS2_BREATH_LOG=1`): the hero ran at 4 to 6 m/s, the effort rose to 0.58 and the mouth to 0.24 |
+| "fast water physics" (f173594) | the flowing water's scrolls (floats in the map's data that move by a fixed amount each step, -0.0017 to -0.01) are moved by the animation player (0x324ED0), whose rate the 60-step table already scales (0x48DC74); not shown to be wrong yet |
+| "make sure every jp texture is imported" (f076058), "light emitters", "2d sprites following camera" (f046138) | not done in this build |
+
 ## v0.10.59: wet and cold at the PS2's pace, fixed cameras in rooms, water seams, high frame rates
 
 | Note (recording) | Done |

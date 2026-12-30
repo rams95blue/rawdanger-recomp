@@ -333,6 +333,7 @@ std::string with_live_map(const std::string &file_text, const Config &c) {
     t = with_line(t, "livemapcutscenes", std::string("live_map_cutscenes = ") + (c.live_map_events ? "on" : "off"));
     t = with_line(t, "livemapcar", std::string("live_map_car = ") + (c.live_map_car ? "on" : "off"));
     t = with_line(t, "livemapname", std::string("live_map_name = ") + (c.live_map_name ? "on" : "off"));
+    t = with_line(t, "livemaplabels", std::string("live_map_labels = ") + (c.live_map_labels ? "on" : "off"));
     return with_line(t, "livemapopacity", "live_map_opacity = " + std::to_string(c.live_map_opacity));
 }
 std::string with_tile_thread(const std::string &file_text, int mode) {
@@ -1317,11 +1318,11 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             (name == "hudafter" ? config.hud_after : config.live_map_after) = n;
             continue;
         }
-        if (name == "livemapcutscenes" || name == "livemapcar" || name == "livemapname") {   // v0.10.29 (live_map_name v0.10.57)
+        if (name == "livemapcutscenes" || name == "livemapcar" || name == "livemapname" || name == "livemaplabels") {   // v0.10.29 (name v0.10.57, labels v0.10.60)
             const std::string v = squash(value);
             const int n = (v == "on" || v == "1" || v == "yes") ? 1 : (v == "off" || v == "0" || v == "no") ? 0 : -1;
-            if (n < 0) { bad(std::string(name == "livemapcar" ? "live_map_car" : name == "livemapname" ? "live_map_name" : "live_map_cutscenes") + " is on or off, ignored"); continue; }
-            (name == "livemapcar" ? config.live_map_car : name == "livemapname" ? config.live_map_name : config.live_map_events) = n;
+            if (n < 0) { bad(std::string(name == "livemapcar" ? "live_map_car" : name == "livemapname" ? "live_map_name" : name == "livemaplabels" ? "live_map_labels" : "live_map_cutscenes") + " is on or off, ignored"); continue; }
+            (name == "livemapcar" ? config.live_map_car : name == "livemapname" ? config.live_map_name : name == "livemaplabels" ? config.live_map_labels : config.live_map_events) = n;
             continue;
         }
         if (name == "livemapshow") {   // v0.10.28

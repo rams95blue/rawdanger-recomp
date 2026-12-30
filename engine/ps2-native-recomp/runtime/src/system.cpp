@@ -5261,6 +5261,8 @@ struct SoftModel {
     float wet = 0.0f, wet_want = 0.0f, wet_check = 0.0f;   // v0.10.42: the top's wetness (heroes' layouts; 0 for the people around), eased
     int index = -1;                                         // v0.10.42: the character's number (the speaker's lips)
     float jaw = 0.0f, jaw_spd = 0.0f;                       // v0.10.42: the mouth's opening (0 ... 1), a quick spring
+    float head_prev[3] = {}, head_speed = 0.0f, exert = 0.0f, breath = 0.0f;   // v0.10.60: running out of breath (the jaw below)
+    bool head_seen = false;
 };
 std::unordered_map<std::uint32_t, SoftModel> g_soft;   // by the character's record
 std::atomic<bool> g_soft_on{[] { const char *v = std::getenv("PS2_SOFT"); return !(v && *v == '0'); }()};
@@ -5862,7 +5864,36 @@ void soft_step_inner(float dt) {
         talk::poll();
         for (SoftRegion &r : m.regions) {
             if (r.kind == 3) {   // v0.10.42: the jaw (talk above): a quick, well damped spring toward the mouth's opening
-                const float want = talk::mouth(m.index);
+                float want = talk::mouth(m.index);
+                // v0.10.60 (a recording: "player and partners and npcs should have a more alive facial expression doing stuff in game,
+                // for example running"): out of breath. The head's speed over the ground (its region's centre, smoothed): running
+                // (above about 3 m/s) builds up an effort that fades over some seconds once they slow down; with it the mouth opens
+                // and closes with each breath (faster the harder), under any line spoken (the talk wins when it opens wider)
+                {
+                    float hw[3], hr[3][3];
+                    soft_world(m, r, hw, hr);
+                    if (std::isfinite(hw[0]) && std::isfinite(hw[1]) && std::isfinite(hw[2]) && dt > 0.0f) {
+                        if (m.head_seen) {
+                            const float dx = hw[0] - m.head_prev[0], dz = hw[2] - m.head_prev[2];
+                            const float v = std::min(12.0f, std::sqrt(dx * dx + dz * dz) / dt);   // (a jump, a cut: not a run)
+                            m.head_speed += (v - m.head_speed) * std::min(1.0f, dt * 4.0f);
+                        }
+                        for (int k = 0; k < 3; ++k) m.head_prev[k] = hw[k];
+                        m.head_seen = true;
+                    }
+                    const float run = std::clamp((m.head_speed - 2.4f) / 2.0f, 0.0f, 1.0f);
+                    m.exert = run > m.exert ? m.exert + (run - m.exert) * std::min(1.0f, dt * 0.35f) : m.exert - std::min(m.exert, dt * 0.12f);
+                    m.breath = std::fmod(m.breath + dt * (0.55f + 0.75f * m.exert), 1.0f);
+                    if (static const bool blog = std::getenv("PS2_BREATH_LOG") != nullptr; blog) {   // (tests: each model's run and effort, twice a second)
+                        static std::uint64_t told = 0;
+                        if (g_frames / 30 != told) told = g_frames / 30, std::fprintf(stderr, "[breath] frame %llu model %d: speed %.2f m/s, effort %.2f, mouth %.2f\n",
+                                                                                          static_cast<unsigned long long>(g_frames), m.index, m.head_speed, m.exert, m.jaw);
+                    }
+                    if (m.exert > 0.05f && g_anim_on.load(std::memory_order_relaxed)) {
+                        const float in_out = 0.5f - 0.5f * std::cos(m.breath * 6.2831853f);   // (0 shut, 1 open, each breath)
+                        want = std::max(want, m.exert * (0.15f + 0.35f * in_out));
+                    }
+                }
                 m.jaw_spd += ((want - m.jaw) * 900.0f - m.jaw_spd * 50.0f) * dt;
                 m.jaw = std::clamp(m.jaw + m.jaw_spd * dt, -0.1f, 1.2f);
                 const float off[3] = {0.0f, 0.0075f * m.jaw, 0.0025f * m.jaw};   // (down and back: y down, the front is -z)

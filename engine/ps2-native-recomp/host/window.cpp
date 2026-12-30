@@ -405,7 +405,8 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       kHeadingRow = static_cast<std::size_t>(-200),    // v0.10.57: a group's title (nothing to switch)
                       kHiddenRow0 = static_cast<std::size_t>(-210),    // v0.10.57: kHiddenRow0 - n is kHiddenSwitches[n]
                       kLiveMapStaysRow = static_cast<std::size_t>(-201), kLiveMapScenesRow = static_cast<std::size_t>(-202),   // v0.10.57: Settings > Game
-                      kLiveMapCarRow = static_cast<std::size_t>(-203), kLiveMapNameRow = static_cast<std::size_t>(-204);
+                      kLiveMapCarRow = static_cast<std::size_t>(-203), kLiveMapNameRow = static_cast<std::size_t>(-204),
+                      kLiveMapLabelsRow = static_cast<std::size_t>(-205);   // v0.10.60
 // v0.10.57: Settings > Debug "From the next start": the project's switches read once at the start (environment variables, docs/DEBUG.md),
 // kept in keys.ini debug_env and set to 1 when the game starts again (a variable already set by hand is left as it is)
 struct HiddenSwitch { const char *env, *label, *detail; };
@@ -1211,6 +1212,7 @@ struct Page {
     bool loaded = false;
     std::vector<std::uint32_t> px;   // 640 x 448: the drawing (alpha high), as the map screen lays it out
     std::uint64_t flags_hash = ~0ull;
+    std::vector<quickmenu::Menu::LiveMap::Label> labels;   // v0.10.60: the shown notes' names
 };
 std::map<std::string, Page> g_pages;
 bool g_showing = false;
@@ -1332,6 +1334,7 @@ void build(Page &p, std::uint32_t rec, std::uint64_t hash) {
     p.flags_hash = hash;
     p.drawn = 0;
     p.px.assign(640u * 448u, 0u);
+    p.labels.clear();
     const std::uint32_t texs = ps2::ld32(rec + 0x40), ntex = ps2::ld32(rec + 0x44), sprites = ps2::ld32(rec + 0x48),
                         nspr = ps2::ld32(rec + 0x4C), marks = ps2::ld32(rec + 0x50), nmark = ps2::ld32(rec + 0x54);
     if (!ram(texs) || !ram(sprites) || !ram(marks) || ntex > 64 || nspr > 256 || nmark > 256) return;
@@ -1361,7 +1364,31 @@ void build(Page &p, std::uint32_t rec, std::uint64_t hash) {
         // blocked ways (the icons 3, 4 and 5), waits for its flag too: ATL_01_01_01 has fifteen of them, one per story moment, and in
         // the recording only one's flag was set; all fifteen were drawn
         const bool gated = kind == 3 || kind == 4 || kind == 5 || kind == 6 || stamp;
-        if (s < nspr && (g_all || !gated || flag(static_cast<std::int32_t>(ps2::ld32(a + 8))))) shown[s] = 1;
+        if (s < nspr && (g_all || !gated || flag(static_cast<std::int32_t>(ps2::ld32(a + 8))))) {
+            shown[s] = 1;
+            // v0.10.60 (a recording: "these little reminders on the map would be useful to appear on the minimap also with the text
+            // they represent"): a point's mark (kinds 4 to 6) has its name at +0x14 (then its three descriptions, by state): the
+            // map screen shows it when the point is picked ("Table 9", "Center Table"); "NULL" and empty ones have none. One label a
+            // place: two marks of one point (its states) share the sprite and the name
+            if (kind >= 4 && kind <= 6 && g_keys.live_map_labels) {
+                const std::uint32_t name = ps2::ld32(a + 0x14);
+                std::string text;
+                for (std::uint32_t k = 0; ram(name) && k < 40; ++k) {
+                    const std::uint8_t ch = ps2::ld8(name + k);
+                    if (!ch) break;
+                    if (ch >= 32 && ch < 127) text += static_cast<char>(ch);
+                }
+                while (!text.empty() && text.back() == ' ') text.pop_back();
+                const std::uint32_t sp = sprites + 0x2C * s;
+                const float lx = static_cast<float>(static_cast<std::int32_t>(ps2::ld32(sp + 4))), ly = static_cast<float>(static_cast<std::int32_t>(ps2::ld32(sp + 8)));
+                bool dup = text.empty() || text == "NULL";
+                for (const auto &l : p.labels) dup = dup || (l.text == text && std::fabs(l.x - lx) < 2.0f && std::fabs(l.y - ly) < 2.0f);
+                if (!dup) {
+                    p.labels.push_back({lx, ly, text});
+                    if (log) std::fprintf(stderr, "[live map]   label \"%s\" at %.0f, %.0f (mark %u)\n", text.c_str(), lx, ly, m);
+                }
+            }
+        }
     }
     if (log)
         for (std::uint32_t k = 0; k < nspr; ++k) {
@@ -1616,6 +1643,7 @@ bool frame() {
     g_paint_wait = 0;
     g_key = file, g_last_x = x, g_last_y = y, g_fade_shown = g_fade;
     g_view.art = &p.px;
+    g_view.labels = &p.labels;
     const Tex *sheet = shared(13004);
     g_view.paper = sheet ? &sheet->px : nullptr, g_view.paper_w = sheet ? sheet->w : 0, g_view.paper_h = sheet ? sheet->h : 0;
     g_view.ring = shared(13100), g_view.arrow = shared(13101), g_view.bar = shared(13301), g_view.compass = shared(13306);
@@ -2750,7 +2778,16 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
                 first_x = first_y = 0;
                 return;
             }
-            if (g_look_first.set && ps2::ld32(g_look_first.word) == g_look_first.value) {
+            // v0.10.60 (a recording: "add option by default to use mouse look while crouching inside a hole, right now it's wasd to
+            // look around"): the crawl-space camera (mode 9 of the camera block at *0x48F4E0, +0x3EC; the hero crouched in a hole
+            // looks with the left stick, as in first person) takes the mouse the same way (PS2_MOUSE_LOOK_STICK_MODE, 0 none)
+            static const std::uint32_t stick_mode = [] {
+                const char *v = std::getenv("PS2_MOUSE_LOOK_STICK_MODE");
+                return v ? static_cast<std::uint32_t>(std::strtoul(v, nullptr, 16)) : 9u;
+            }();
+            const std::uint32_t cam_block = ps2::ld32(0x48F4E0u);
+            const bool stick_camera = stick_mode && cam_block >= 0x100000u && cam_block < 0x2000000u && ps2::ld32(cam_block + 0x3ECu) == stick_mode;
+            if (stick_camera || (g_look_first.set && ps2::ld32(g_look_first.word) == g_look_first.value)) {
                 // right on the left stick turns the view right, up looks up: the mouse the same way (dx and dy are the stick's way
                 // round already, so their sign flips)
                 first_x = std::clamp(first_x - dx * 8.0 * speed, -1200.0, 1200.0);
@@ -3613,6 +3650,7 @@ void menu_paint(bool show_again) {
                 debug_row(kLiveMapCornerRow, "Live map corner", "<  " + std::string(keymap::live_map_corner_word(k.live_map_corner)) + "  >", "Live map corner: where it is on the screen");
                 debug_row(kLiveMapOpacityRow, "Live map opacity", "<  " + std::to_string(k.live_map_opacity) + " %  >", "Live map opacity: how see-through it is (40 to 100 %)");
                 debug_row(kLiveMapNameRow, "Live map name", on_off(k.live_map_name != 0), "Live map name: the floor's name in a bar along its top");
+                debug_row(kLiveMapLabelsRow, "Live map notes' names", on_off(k.live_map_labels != 0), "Live map notes' names: each point's name beside its note (\"Table 9\", \"Kitchen\"), as the map screen names it");
                 debug_row(kLiveMapShowRow, "Live map shows", std::string(k.live_map_show ? "<  moving  >" : "<  always  >"), "Live map shows: while the hero moves, or always");
                 if (k.live_map_show)
                     debug_row(kLiveMapStaysRow, "Live map stays", "<  " + std::to_string(k.live_map_after) + " s  >", "Live map stays: the seconds it stays once he stops");
@@ -4407,6 +4445,47 @@ void mouse(int &cursor, int shown, int total) {
 }  // namespace nopt
 bool options_list_up() { return nopt::g_list_at != 0; }
 
+// v0.10.60 (a recording: "PS2 game saving mechanic needs to look like a PC native save feature, without the console GUI saying it's
+// a console"): the save and load screen's texts (the overlay MCMENU\MCMENU.DAT, its words at 0x73DDD0 on) speak of a "memory card
+// (8MB)(for PlayStation 2) in MEMORY CARD slot 1" and of switching off the console. Once the overlay is in (its first text there),
+// they are written over with a PC's words, each in its own place (none longer than the one it replaces; the game reads them where
+// they are). PS2_CONSOLE_SAVE_TEXTS=1 keeps the console's.
+void pc_save_texts() {
+    static const bool keep = std::getenv("PS2_CONSOLE_SAVE_TEXTS") != nullptr;
+    if (keep) return;
+    static const char kMark[] = "Checking memory card";
+    for (std::uint32_t k = 0; k < sizeof kMark - 1; ++k)
+        if (ps2::ld8(0x73DDD0u + k) != static_cast<std::uint8_t>(kMark[k])) return;
+    struct Text { std::uint32_t at; std::uint32_t room; const char *text; };
+    static const Text kTexts[] = {
+        {0x73DDD0u, 159, "Checking the save data...\n\nDo not close the game."},
+        {0x73DE70u, 175, "Preparing the save folder...\n\nDo not close the game."},
+        {0x73DF20u, 175, "Clearing the save folder...\n\nDo not close the game."},
+        {0x73DFD0u, 111, "Saving game data...\n\nDo not close the game."},
+        {0x73E040u, 111, "Saving system data...\n\nDo not close the game."},
+        {0x73E0B0u, 111, "Loading game data...\n\nDo not close the game."},
+        {0x73E120u, 111, "Loading system data...\n\nDo not close the game."},
+        {0x73E210u, 63, "No save folder found."},
+        {0x73E250u, 239, "Not enough free disk space\nto save. At least <mc>KB\nis needed."},
+        {0x73E340u, 239, "Not enough free disk space\nto save. At least <mn>KB\nis needed."},
+        {0x73E430u, 159, "No save folder found.\nAt least <mc>KB of free\ndisk space is needed."},
+        {0x73E520u, 63, "The save file is not ready."},
+        {0x73E560u, 63, "Could not read the save file."},
+        {0x73E5A0u, 63, "Could not prepare\nthe save folder."},
+        {0x73E5E0u, 63, "Could not clear\nthe save folder."},
+        {0x73E670u, 47, "Prepare the save folder?"},
+        {0x73E6A0u, 47, "Clear the save folder?"},
+        {0x73E730u, 119, "System data will not be saved.\nAt least <mn>KB of free disk\nspace is needed to save.\n\nDo you wish to continue?"},
+    };
+    for (const Text &t : kTexts) {
+        const std::size_t n = std::min<std::size_t>(std::strlen(t.text), t.room);
+        for (std::size_t k = 0; k < n; ++k) ps2::st8(t.at + static_cast<std::uint32_t>(k), static_cast<std::uint8_t>(t.text[k]));
+        ps2::st8(t.at + static_cast<std::uint32_t>(n), 0);
+    }
+    static bool told = false;
+    if (!told) told = true, std::fprintf(stderr, "[save] the save screen's texts in a PC's words (no memory card, no console)\n");
+}
+
 void keep_scene_request() {
     if (!g_scene_request) return;
     const DebugScenes &d = debug_scenes();
@@ -4940,6 +5019,8 @@ void native_option_rows() {
              [](int d) { set_live_map(3, d); });
         spin("Live map name", "The floor's name in a bar along its top", [] { return std::string(g_keys.live_map_name ? "ON" : "OFF"); },
              [](int d) { set_live_map(10, d); });
+        spin("Live map notes", "Each point's name beside its note", [] { return std::string(g_keys.live_map_labels ? "NAMED" : "PLAIN"); },
+             [](int d) { set_live_map(11, d); });
         spin("Live map floor parts", "Every part of the floor, or the parts found (as the game's map screen)", [] { return std::string(livemap::g_all ? "EVERY PART" : "FOUND"); },
              [](int) {
                  livemap::g_all = !livemap::g_all;
@@ -5062,6 +5143,10 @@ void set_live_map(int what, int d) {
     else if (what == 8) k.live_map_events = !k.live_map_events;
     else if (what == 9) k.live_map_car = !k.live_map_car;
     else if (what == 10) k.live_map_name = !k.live_map_name;   // v0.10.57
+    else if (what == 11) {   // v0.10.60 (the pages laid out again)
+        k.live_map_labels = !k.live_map_labels;
+        for (auto &page : livemap::g_pages) page.second.flags_hash = ~0ull;
+    }
     else k.live_map_opacity = 40 + ((std::clamp(k.live_map_opacity, 40, 100) - 40) / 10 + d + 7) % 7 * 10;   // (v0.10.57: 40 to 100, wraps round: Enter alone was stuck at 100)
     rewrite_keys_file([](const std::string &t) { return keymap::with_live_map(t, g_keys); }, "live map");
     g_recomp_note = std::string("Live map: ") + keymap::live_map_size_word(k.live_map) + ", zoom " + std::to_string(k.live_map_zoom) + ", " +
@@ -5620,7 +5705,7 @@ void menu_command(quickmenu::Command c, int step) {
             const std::size_t sec = g_recomp_row_section[row];
             const int what = sec == kLiveMapRow ? 0 : sec == kLiveMapZoomRow ? 1 : sec == kLiveMapCornerRow ? 2 : sec == kLiveMapOpacityRow ? 3
                              : sec == kLiveMapTurnRow ? 5 : sec == kLiveMapShowRow ? 6 : sec == kLiveMapStaysRow ? 7 : sec == kLiveMapScenesRow ? 8
-                             : sec == kLiveMapCarRow ? 9 : sec == kLiveMapNameRow ? 10 : -1;
+                             : sec == kLiveMapCarRow ? 9 : sec == kLiveMapNameRow ? 10 : sec == kLiveMapLabelsRow ? 11 : -1;
             if (what >= 0) {
                 set_live_map(what, 1);
                 break;
@@ -6328,6 +6413,7 @@ void poll() {
     ps2::quick_watchdog();
     take_key_card_answer();
     keep_scene_request();
+    pc_save_texts();   // v0.10.60
     if (debug_scenes().set) {   // rawdanger-recomp: the developers' scenes' text at its own size (gs.cpp, sjis)
         const DebugScenes &d = debug_scenes();
         const std::uint32_t scene = ps2::ld32(d.address - 4);
