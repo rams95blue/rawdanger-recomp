@@ -32,7 +32,7 @@ std::unordered_map<std::uint32_t, FaceSent> g_face_sent;   // (a packet sent aga
 
 // what the shapes of the head at `piece` mean, from how far, how much and where they move the face
 const FaceFile *face_file(std::uint32_t piece) {
-    std::uint32_t check = 0;
+    std::uint32_t check = ld32(piece + 0x90);   // (how long it is, too: another head may be loaded at the same place)
     for (std::uint32_t k = 0; k < 0x50; k += 4) check = check * 31u + ld32(piece + k);
     if (const auto it = g_face_files.find(piece); it != g_face_files.end() && it->second.check == check) return &it->second;
     if (g_face_files.size() > 256) g_face_files.clear();
@@ -99,6 +99,7 @@ void face_step(float dt) {
         if (!in_ram(ch) || !in_ram(ld32(ch + g_head.model))) continue;
         Face &f = g_faces[ch];
         if (!f.ch) f.ch = ch, f.seed = (ch * 2654435761u) | 1u, f.wait = 0.3f + 4.0f * face_random(f), f.drift = 100.0f * face_random(f);
+        if (f.shut > now || f.theirs > now) f.shut = f.theirs = 0;   // (a state loaded or a rewind: the frames went back)
         f.seen = now;
         float exert = 0.0f, hurt = 0.0f, cold = 0.0f, worry = 0.0f, start = 0.0f;
         if (c == player) exert = g_hb.exertion, hurt = g_hb.hurt, cold = g_hb.cold;
@@ -164,6 +165,7 @@ void face_weights(std::uint32_t tag_at) {
     if (g_faces.empty() || tag_at + 0x400u >= kRamSize) return;
     std::uint32_t at = tag_at + 48u, matrix = 0, piece = 0;
     for (int n = 0; n < 8; ++n) {
+        if (at + 0x420u >= kRamSize) return;
         const std::uint32_t tag = ld32(at), id = (tag >> 28) & 7u;
         if (id == 5) { piece = ld32(at + 4) & 0x7FFFFFF0u; break; }
         if (id != 1 || (tag & 0xFFFFu) > 0x40u) return;
@@ -181,6 +183,7 @@ void face_weights(std::uint32_t tag_at) {
     float best = 0.36f;
     // (a head's pieces are one person's, and two records can stand at one place: the head's last owner first, by 5 cm)
     static std::unordered_map<std::uint32_t, std::uint32_t> owners;
+    if (owners.size() > 512) owners.clear();
     std::uint32_t &owner = owners[file->base];
     for (const auto &[ch, f] : g_faces) {
         const std::uint32_t model = ld32(ch + g_head.model);

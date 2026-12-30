@@ -26,6 +26,7 @@
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 
+#include <mutex>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -350,7 +351,8 @@ float g_strength = 0.0f;   // the map's rain, eased (0 ... 1)
 //   - the camera itself under the surface, and coming out of it: the water runs off in sheets
 bool g_splashes = true;
 std::string g_water_said = "no water here";
-std::string water_text() { return g_water_said; }
+std::mutex g_said_lock;   // v0.10.67: written on the emulation's thread, read by the settings on the window's
+std::string water_text() { std::lock_guard<std::mutex> hold(g_said_lock); return g_water_said; }
 void set_splashes(bool on) { g_splashes = on; }
 float g_spray = 0.0f;   // how much spray there has been, eased (the fine beads)
 bool g_under = false;
@@ -370,7 +372,8 @@ void water_near(float seconds) {
     g_spray = std::max(0.0f, g_spray - seconds * 0.12f);
     const std::uint32_t who = ps2::ld32(0x48F3E4u), hero = who < 235u ? ps2::ld32(0x5EAC80u + 4u * who) : 0u, block = ps2::ld32(0x48F4E0u);
     if (!g_splashes || g_level == 0 || !playing() || hero < 0x100000u || hero >= 0x2000000u || block < 0x100000u || block >= 0x2000000u) {
-        have = false, g_under = false, g_water_said = "no water here";
+        have = false, g_under = false;
+        { std::lock_guard<std::mutex> hold(g_said_lock); g_water_said = "no water here"; }
         return;
     }
     float h[3], cam[3];
@@ -461,10 +464,10 @@ void water_near(float seconds) {
     else for (Drop &d : g_drops) d.life = std::min(d.life, d.age + 0.2f);   // (no drops under water)
     g_under = under, depth_was = depth, have = true;
     char line[160];
-    if (!count) g_water_said = "no water here";
+    if (!count) { std::lock_guard<std::mutex> hold(g_said_lock); g_water_said = "no water here"; }
     else {
         std::snprintf(line, sizeof line, "%d water(s), the nearest %.1f m from the camera (%.1f m below it), he stands %.2f m deep, %.1f m/s, chop %.2f m/s%s", count, nearest, above, depth, pace, restless, under ? ", the camera is under water" : "");
-        g_water_said = line;
+        { std::lock_guard<std::mutex> hold(g_said_lock); g_water_said = line; }
     }
     if (static const bool log = std::getenv("PS2_LENS_LOG") != nullptr; log) {
         static float next = 0.0f;
@@ -597,13 +600,13 @@ void effects_near(float seconds) {
     char line[200];
     std::snprintf(line, sizeof line, "near the camera (25 m): %d spray, %d steam, %d smoke, %d dust, %d blown snow, %d fire; on the lens: fog %.2f, dust %.2f, heat %.2f", counts[kSpray], counts[kSteam],
                   counts[kSmoke], counts[kDust], counts[kSnow], counts[kFire], g_steam, g_dust, g_warm);
-    g_near_said = line;
+    { std::lock_guard<std::mutex> hold(g_said_lock); g_near_said = line; }
     if (static const bool log = std::getenv("PS2_LENS_LOG") != nullptr; log) {
         static float next = 0.0f;
         if ((next -= seconds) <= 0.0f) next = 1.0f, std::fprintf(stderr, "[lens] %s; %d fire(s) in the picture at %.2f %.2f\n", line, n, heat[0], heat[1]);
     }
 }
-std::string near_text() { return g_near_said; }
+std::string near_text() { std::lock_guard<std::mutex> hold(g_said_lock); return g_near_said; }
 void air(float seconds);
 void frame(float seconds) {
     static bool warmed = false;   // PS2_LENS_WARM=seconds: that much rain on the lens already at the start (tests)

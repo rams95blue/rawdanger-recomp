@@ -34,7 +34,11 @@ runtime_build() {
     mkdir -p "$dir"
     cmake -S "$ROOT" -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE="$build_type" "${cxx_flags[@]}" "$@" > "$dir/cmake.log" 2>&1 || { tail -30 "$dir/cmake.log"; return 1; }
   fi
-  ninja -C "$dir" ${ninja_jobs:-} "$target" > "$dir/ninja.log" 2>&1 || { tail -30 "$dir/ninja.log"; return 1; }
+  ninja -C "$dir" ${ninja_jobs:-} "$target" > "$dir/ninja.log" 2>&1 || {
+    # rawdanger-recomp v0.10.67: the errors first (ninja lets the other files finish, so the end of the log is often only warnings)
+    grep -aE -A3 '^FAILED:|(fatal )?error:' "$dir/ninja.log" | cut -c1-400 | head -60 || true
+    echo "-- the end of $dir/ninja.log:"
+    tail -30 "$dir/ninja.log"; return 1; }
   local built
   built=$(grep -c ' Building ' "$dir/ninja.log" || true)
   [ "$built" = 0 ] || echo "$([ "$target" = ps2runtime ] && echo runtime || echo renderer): built $built files in ${dir#$ROOT/}"

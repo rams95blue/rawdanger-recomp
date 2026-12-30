@@ -1187,3 +1187,17 @@ part: the same place recorded at 20 and at 60 steps, with the same presses, show
   the row is off.
 - The frame-rate tables have 351 more words (docs/FRAMERATE.md). A recording made before them parts ways when played back: use
   `--replay-continue`.
+
+## v0.10.67: the Windows build, and an audit
+
+- **v0.10.65 and v0.10.66 did not build on Windows**: `env_reverb.hpp` used `std::max` without `<algorithm>`; Linux's C++ library brings it
+  in by itself. The error did not reach problems.log: ninja lets the files under way finish, and `scripts/runtime.sh` showed the last 30 lines
+  only. It now shows every error first, and the launcher no longer lists a compiler's warning as an ERROR.
+- **`tools/check_windows.sh`** compiles everything with the launcher's own compiler, on Linux, before a release (with a generated folder it links
+  ps2run.exe too).
+- **Found by the audit** (static analysis; the engine run with the address, undefined behaviour and thread checkers in six places):
+  - Settings > Debug: the lines for the lens and the room's echo were read by the window while the emulation wrote them; could crash. Locked.
+  - Quitting while the live translation compiles: ps2run stayed, without a window, until the compiler was done (it held the log's pipe). At most 2 s now.
+  - The room's echo kept a value that is not a number for good, had one ever come in. Refused now.
+  - Faces after a loaded state or a rewind: the added blinks could wait for minutes; a head loaded in another's place kept its shapes.
+

@@ -1635,7 +1635,7 @@ index 62d2f26..a6b076f 100644
  bool is_reserved(int input);
  
 diff --git a/host/main.cpp b/host/main.cpp
-index 32bbfcc..e8cbdeb 100644
+index 32bbfcc..a169538 100644
 --- a/host/main.cpp
 +++ b/host/main.cpp
 @@ -75,10 +75,67 @@
@@ -1706,7 +1706,59 @@ index 32bbfcc..e8cbdeb 100644
  void register_generated_code();
  void register_generated_vu();
  
-@@ -915,7 +972,7 @@ int main(int argc, char **argv) {
+@@ -298,9 +355,24 @@ public:
+         _dup2(saved_, err_fd_);
+         _setmode(err_fd_, _O_BINARY);
+         SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(err_fd_)));
+-        _close(write_fd_);
+ #else
+         dup2(saved_, 2);
++#endif
++        // rawdanger-recomp v0.10.67: a program started from here (the compiler of the live translation) has the pipe's end too, so the
++        // reader saw no end of it until that program was done, and quitting waited for it with the window gone. It is told instead;
++        // again when the mark was cut in two; after 2 s the program ends without it.
++        for (int k = 0; k < 20 && !ended_.load(); ++k) {
++            last_ = ++sent_;
++            put(write_fd_, kMarker, sizeof kMarker - 1);
++            for (int ms = 0; ms < 100 && !ended_.load(); ++ms) std::this_thread::sleep_for(std::chrono::milliseconds(1));
++        }
++        if (!ended_.load()) {
++            if (thread_.joinable()) thread_.detach();
++            return;   // (what it reads from and writes to stays open)
++        }
++#ifdef _WIN32
++        _close(write_fd_);
++#else
+         close(write_fd_);
+ #endif
+         if (thread_.joinable()) thread_.join();
+@@ -360,6 +432,7 @@ private:
+ #endif
+             if (n <= 0) {
+                 take({}, true);
++                ended_ = true;
+                 return;
+             }
+             std::string_view chunk(buffer, static_cast<std::size_t>(n));
+@@ -371,6 +444,7 @@ private:
+                 chunk.remove_prefix(at + sizeof kMarker - 1);
+                 take({}, true);  // everything written before the flush is out, also an end held back by take()
+                 ++seen_;
++                if (last_.load()) { ended_ = true; return; }   // (stop)
+             }
+         }
+     }
+@@ -422,7 +496,8 @@ private:
+     char prev_ = 0;     // the last character take() looked at
+     std::thread thread_;
+     std::mutex m_;
+-    std::atomic<std::uint64_t> sent_{0}, seen_{0};
++    std::atomic<std::uint64_t> sent_{0}, seen_{0}, last_{0};
++    std::atomic<bool> ended_{false};
+     std::uint64_t written_ = 0;
+     std::deque<std::string> ring_;
+     std::vector<std::string> head_;
+@@ -915,7 +990,7 @@ int main(int argc, char **argv) {
          }
          else if (a == "--misses" && i + 1 < argc) ps2::g_options.misses_path = argv[++i];
          else if (a == "--trace-syscalls") ps2::g_options.trace_syscalls = true;
@@ -1715,7 +1767,7 @@ index 32bbfcc..e8cbdeb 100644
          else if (a == "--language" && i + 1 < argc) {
              // the language the console is set to, which multi-language discs (Urban Reign PAL: en fr de es it) show their text in
              ps2::g_options.language = language_number(argv[++i]);
-@@ -1358,6 +1415,7 @@ int main(int argc, char **argv) {
+@@ -1358,6 +1433,7 @@ int main(int argc, char **argv) {
          const char *profile = std::getenv("PS2_PROFILE");
          const char *profile_from = std::getenv("PS2_PROFILE_FROM");
          if (profile) start_profile(profile_from ? std::strtoull(profile_from, nullptr, 10) : 0);
@@ -1723,7 +1775,7 @@ index 32bbfcc..e8cbdeb 100644
          const int result = ps2::run();
          ps2::g_options.netplay_frame = {};
          ps2::g_options.netplay_confirm = {};
-@@ -1379,6 +1437,7 @@ int main(int argc, char **argv) {
+@@ -1379,6 +1455,7 @@ int main(int argc, char **argv) {
      };
  #ifdef PS2_WINDOW
      if (window) {
@@ -12082,7 +12134,7 @@ index 79f4061..c071577 100644
 +
  }
 diff --git a/runtime/include/ps2/state.hpp b/runtime/include/ps2/state.hpp
-index 17638f5..ff749c7 100644
+index 17638f5..1b033f9 100644
 --- a/runtime/include/ps2/state.hpp
 +++ b/runtime/include/ps2/state.hpp
 @@ -2,6 +2,7 @@
@@ -12111,7 +12163,11 @@ index 17638f5..ff749c7 100644
          return v;
      }
  
-@@ -173,6 +178,7 @@ public:
+@@ -170,9 +175,11 @@ public:
+     Reader(const std::uint8_t *data, std::size_t size) : Stream(false), at_(data), end_(data + size) {}
+     void bytes(void *data, std::size_t size) override {
+         if (static_cast<std::size_t>(end_ - at_) < size) throw std::runtime_error("state file is truncated");
++        if (!size) return;
          std::memcpy(data, at_, size);
          at_ += size;
      }
@@ -27293,10 +27349,23 @@ index 4e0cace..a5330f3 100755
      [ "$added" -gt 0 ] || [ "$captured" -gt 0 ] || [ "${started:-0}" -gt 0 ] || break
      translate
 diff --git a/scripts/runtime.sh b/scripts/runtime.sh
-index 76e8cca..8d57d4d 100644
+index 76e8cca..99fed17 100644
 --- a/scripts/runtime.sh
 +++ b/scripts/runtime.sh
-@@ -77,6 +77,8 @@ renderer_classic="the classic graphics draw"
+@@ -34,7 +34,11 @@ runtime_build() {
+     mkdir -p "$dir"
+     cmake -S "$ROOT" -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE="$build_type" "${cxx_flags[@]}" "$@" > "$dir/cmake.log" 2>&1 || { tail -30 "$dir/cmake.log"; return 1; }
+   fi
+-  ninja -C "$dir" ${ninja_jobs:-} "$target" > "$dir/ninja.log" 2>&1 || { tail -30 "$dir/ninja.log"; return 1; }
++  ninja -C "$dir" ${ninja_jobs:-} "$target" > "$dir/ninja.log" 2>&1 || {
++    # rawdanger-recomp v0.10.67: the errors first (ninja lets the other files finish, so the end of the log is often only warnings)
++    grep -aE -A3 '^FAILED:|(fatal )?error:' "$dir/ninja.log" | cut -c1-400 | head -60 || true
++    echo "-- the end of $dir/ninja.log:"
++    tail -30 "$dir/ninja.log"; return 1; }
+   local built
+   built=$(grep -c ' Building ' "$dir/ninja.log" || true)
+   [ "$built" = 0 ] || echo "$([ "$target" = ps2runtime ] && echo runtime || echo renderer): built $built files in ${dir#$ROOT/}"
+@@ -77,6 +81,8 @@ renderer_classic="the classic graphics draw"
  # with the headers of X11 or Wayland (its shader compiler, the shaderc library, is loaded when the renderer starts).
  renderer_wanted() {
    local system header
@@ -28044,10 +28113,10 @@ index 0000000..db1d6da
 +}  // namespace achievements
 diff --git a/host/lens_rain.cpp b/host/lens_rain.cpp
 new file mode 100644
-index 0000000..2eb82dd
+index 0000000..47cff21
 --- /dev/null
 +++ b/host/lens_rain.cpp
-@@ -0,0 +1,814 @@
+@@ -0,0 +1,817 @@
 +// rawdanger-recomp: rain on the lens while playing (keys.ini rain_on_lens = on / off, on by default; F1 -> Settings -> Picture, and
 +// the game's own Options list). How hard is not a setting: it follows the map's rain (light, steady, heavy), eased in and out over
 +// a few seconds, and gusts: a slow random swell that makes the drops come in bursts and the mist come and go.
@@ -28076,6 +28145,7 @@ index 0000000..2eb82dd
 +#include "ps2/system.hpp"
 +#include "ps2/video.hpp"
 +
++#include <mutex>
 +#include <algorithm>
 +#include <cmath>
 +#include <cstdint>
@@ -28400,7 +28470,8 @@ index 0000000..2eb82dd
 +//   - the camera itself under the surface, and coming out of it: the water runs off in sheets
 +bool g_splashes = true;
 +std::string g_water_said = "no water here";
-+std::string water_text() { return g_water_said; }
++std::mutex g_said_lock;   // v0.10.67: written on the emulation's thread, read by the settings on the window's
++std::string water_text() { std::lock_guard<std::mutex> hold(g_said_lock); return g_water_said; }
 +void set_splashes(bool on) { g_splashes = on; }
 +float g_spray = 0.0f;   // how much spray there has been, eased (the fine beads)
 +bool g_under = false;
@@ -28420,7 +28491,8 @@ index 0000000..2eb82dd
 +    g_spray = std::max(0.0f, g_spray - seconds * 0.12f);
 +    const std::uint32_t who = ps2::ld32(0x48F3E4u), hero = who < 235u ? ps2::ld32(0x5EAC80u + 4u * who) : 0u, block = ps2::ld32(0x48F4E0u);
 +    if (!g_splashes || g_level == 0 || !playing() || hero < 0x100000u || hero >= 0x2000000u || block < 0x100000u || block >= 0x2000000u) {
-+        have = false, g_under = false, g_water_said = "no water here";
++        have = false, g_under = false;
++        { std::lock_guard<std::mutex> hold(g_said_lock); g_water_said = "no water here"; }
 +        return;
 +    }
 +    float h[3], cam[3];
@@ -28511,10 +28583,10 @@ index 0000000..2eb82dd
 +    else for (Drop &d : g_drops) d.life = std::min(d.life, d.age + 0.2f);   // (no drops under water)
 +    g_under = under, depth_was = depth, have = true;
 +    char line[160];
-+    if (!count) g_water_said = "no water here";
++    if (!count) { std::lock_guard<std::mutex> hold(g_said_lock); g_water_said = "no water here"; }
 +    else {
 +        std::snprintf(line, sizeof line, "%d water(s), the nearest %.1f m from the camera (%.1f m below it), he stands %.2f m deep, %.1f m/s, chop %.2f m/s%s", count, nearest, above, depth, pace, restless, under ? ", the camera is under water" : "");
-+        g_water_said = line;
++        { std::lock_guard<std::mutex> hold(g_said_lock); g_water_said = line; }
 +    }
 +    if (static const bool log = std::getenv("PS2_LENS_LOG") != nullptr; log) {
 +        static float next = 0.0f;
@@ -28647,13 +28719,13 @@ index 0000000..2eb82dd
 +    char line[200];
 +    std::snprintf(line, sizeof line, "near the camera (25 m): %d spray, %d steam, %d smoke, %d dust, %d blown snow, %d fire; on the lens: fog %.2f, dust %.2f, heat %.2f", counts[kSpray], counts[kSteam],
 +                  counts[kSmoke], counts[kDust], counts[kSnow], counts[kFire], g_steam, g_dust, g_warm);
-+    g_near_said = line;
++    { std::lock_guard<std::mutex> hold(g_said_lock); g_near_said = line; }
 +    if (static const bool log = std::getenv("PS2_LENS_LOG") != nullptr; log) {
 +        static float next = 0.0f;
 +        if ((next -= seconds) <= 0.0f) next = 1.0f, std::fprintf(stderr, "[lens] %s; %d fire(s) in the picture at %.2f %.2f\n", line, n, heat[0], heat[1]);
 +    }
 +}
-+std::string near_text() { return g_near_said; }
++std::string near_text() { std::lock_guard<std::mutex> hold(g_said_lock); return g_near_said; }
 +void air(float seconds);
 +void frame(float seconds) {
 +    static bool warmed = false;   // PS2_LENS_WARM=seconds: that much rain on the lens already at the start (tests)
@@ -29268,12 +29340,13 @@ index 0000000..52614eb
 +}  // namespace recomp
 diff --git a/host/space_sound.cpp b/host/space_sound.cpp
 new file mode 100644
-index 0000000..cd616ce
+index 0000000..3c98409
 --- /dev/null
 +++ b/host/space_sound.cpp
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,179 @@
 +#include "space_sound.hpp"
 +
++#include <mutex>
 +#include <algorithm>
 +#include <atomic>
 +#include <cmath>
@@ -29387,15 +29460,17 @@ index 0000000..cd616ce
 +
 +float g_inside = 0.0f;
 +float inside() { return g_inside; }
-+std::string text() { return g_text; }
++std::mutex g_text_lock;   // v0.10.67: measured on the emulation's thread, read by the settings on the window's
++std::string text() { std::lock_guard<std::mutex> hold(g_text_lock); return g_text; }
++void say(std::string t) { std::lock_guard<std::mutex> hold(g_text_lock); g_text = std::move(t); }
 +
 +void frame(float seconds, bool on, const std::string &floor, bool driving) {
 +    float all[16], top[16];
 +    static const bool log = std::getenv("PS2_ECHO_LOG") != nullptr;
-+    if (!on) ps2::env_reverb::set({}), g_text = "off";
++    if (!on) ps2::env_reverb::set({}), say("off");
 +    if (!ps2::far_shares(all, top)) {
 +        ps2::env_reverb::set({});
-+        g_text = "no graphics card picture to measure";
++        say("no graphics card picture to measure");
 +        return;
 +    }
 +    // the last three seconds or so, whichever way the camera looked
@@ -29411,7 +29486,7 @@ index 0000000..cd616ce
 +        if (metres > 34.0f) far_ += g_all[i] * w;
 +        if (metres < 24.0f) roof += g_top[i];
 +    }
-+    if (sum < 2000.0f) { ps2::env_reverb::set({}); g_text = "nothing to measure"; return; }
++    if (sum < 2000.0f) { ps2::env_reverb::set({}); say("nothing to measure"); return; }
 +    const float walls = std::exp(mean / sum), open = far_ / sum, cover = high > 1000.0f ? roof / high : 0.0f;
 +    const int sky = space_sound::g_sky.load(std::memory_order_relaxed);
 +    float inside = std::clamp((cover - 0.35f) / 0.4f, 0.0f, 1.0f) * std::clamp(1.35f - open * 1.6f, 0.0f, 1.0f);
@@ -29444,7 +29519,7 @@ index 0000000..cd616ce
 +    ps2::env_reverb::set(p);
 +    char line[200];
 +    std::snprintf(line, sizeof line, "%s, walls %.0f m, %.0f %% inside: echo %.2f, tail %.1f s", name, walls, driving ? 100.0f : inside * 100.0f, p.wet, p.seconds);
-+    g_text = line;
++    say(line);
 +    if (log && g_text != g_said) g_said = g_text, std::fprintf(stderr, "[echo] %s: %s (far %.2f, cover %.2f)\n", floor.c_str(), line, open, cover);
 +}
 +}  // namespace surroundings
@@ -29898,16 +29973,17 @@ index 0000000..8083cd4
 +}  // namespace text_voice
 diff --git a/runtime/include/ps2/env_reverb.hpp b/runtime/include/ps2/env_reverb.hpp
 new file mode 100644
-index 0000000..5410427
+index 0000000..5769994
 --- /dev/null
 +++ b/runtime/include/ps2/env_reverb.hpp
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,88 @@
 +#pragma once
 +// rawdanger-recomp (v0.10.65): the place's own echo (keys.ini room_echo). The game asks the sound chip for next to no reverb; this adds
 +// one on the PC's side for the chip's voices (steps, doors, shouts, things falling: not the streamed music), shaped by where the hero
 +// is: early reflections as far apart as the walls are, then a tail of eight delay lines fed into each other (a Hadamard mix: each
 +// reflection becomes eight), dulled as the walls dull it. Nothing here goes back into the machine: the game's sound memory and a
 +// recording's replay do not change with it.
++#include <algorithm>
 +#include <atomic>
 +#include <cmath>
 +#include <cstdint>
@@ -29924,7 +30000,8 @@ index 0000000..5410427
 +inline std::atomic<float> g_want[5] = {{0.0f}, {0.0f}, {0.6f}, {4000.0f}, {5.0f}};
 +inline void set(const Place &p) {
 +    const float v[5] = {p.wet, p.early, p.seconds, p.bright, p.metres};
-+    for (int i = 0; i < 5; ++i) g_want[i].store(v[i], std::memory_order_relaxed);
++    for (int i = 0; i < 5; ++i)
++        if (std::isfinite(v[i])) g_want[i].store(v[i], std::memory_order_relaxed);   // (v0.10.67: one that is not a number would stay in the tail for good)
 +}
 +
 +class Engine {
@@ -29990,10 +30067,10 @@ index 0000000..5410427
 +}  // namespace ps2::env_reverb
 diff --git a/runtime/src/faces.inc b/runtime/src/faces.inc
 new file mode 100644
-index 0000000..dc04424
+index 0000000..5d3a92f
 --- /dev/null
 +++ b/runtime/src/faces.inc
-@@ -0,0 +1,233 @@
+@@ -0,0 +1,236 @@
 +// rawdanger-recomp v0.10.66 (asked: "faces: keep going"): the game's own expressions, while playing. Part of system.cpp.
 +//
 +// Found: a head's model (IMD\CHR\*\PARTS\PARTS_*_HEAD_*.IMD) has pieces of a second kind, header 0x6C, whose vertices are kept two
@@ -30028,7 +30105,7 @@ index 0000000..dc04424
 +
 +// what the shapes of the head at `piece` mean, from how far, how much and where they move the face
 +const FaceFile *face_file(std::uint32_t piece) {
-+    std::uint32_t check = 0;
++    std::uint32_t check = ld32(piece + 0x90);   // (how long it is, too: another head may be loaded at the same place)
 +    for (std::uint32_t k = 0; k < 0x50; k += 4) check = check * 31u + ld32(piece + k);
 +    if (const auto it = g_face_files.find(piece); it != g_face_files.end() && it->second.check == check) return &it->second;
 +    if (g_face_files.size() > 256) g_face_files.clear();
@@ -30095,6 +30172,7 @@ index 0000000..dc04424
 +        if (!in_ram(ch) || !in_ram(ld32(ch + g_head.model))) continue;
 +        Face &f = g_faces[ch];
 +        if (!f.ch) f.ch = ch, f.seed = (ch * 2654435761u) | 1u, f.wait = 0.3f + 4.0f * face_random(f), f.drift = 100.0f * face_random(f);
++        if (f.shut > now || f.theirs > now) f.shut = f.theirs = 0;   // (a state loaded or a rewind: the frames went back)
 +        f.seen = now;
 +        float exert = 0.0f, hurt = 0.0f, cold = 0.0f, worry = 0.0f, start = 0.0f;
 +        if (c == player) exert = g_hb.exertion, hurt = g_hb.hurt, cold = g_hb.cold;
@@ -30160,6 +30238,7 @@ index 0000000..dc04424
 +    if (g_faces.empty() || tag_at + 0x400u >= kRamSize) return;
 +    std::uint32_t at = tag_at + 48u, matrix = 0, piece = 0;
 +    for (int n = 0; n < 8; ++n) {
++        if (at + 0x420u >= kRamSize) return;
 +        const std::uint32_t tag = ld32(at), id = (tag >> 28) & 7u;
 +        if (id == 5) { piece = ld32(at + 4) & 0x7FFFFFF0u; break; }
 +        if (id != 1 || (tag & 0xFFFFu) > 0x40u) return;
@@ -30177,6 +30256,7 @@ index 0000000..dc04424
 +    float best = 0.36f;
 +    // (a head's pieces are one person's, and two records can stand at one place: the head's last owner first, by 5 cm)
 +    static std::unordered_map<std::uint32_t, std::uint32_t> owners;
++    if (owners.size() > 512) owners.clear();
 +    std::uint32_t &owner = owners[file->base];
 +    for (const auto &[ch, f] : g_faces) {
 +        const std::uint32_t model = ld32(ch + g_head.model);

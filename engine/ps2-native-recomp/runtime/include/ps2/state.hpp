@@ -175,6 +175,7 @@ public:
     Reader(const std::uint8_t *data, std::size_t size) : Stream(false), at_(data), end_(data + size) {}
     void bytes(void *data, std::size_t size) override {
         if (static_cast<std::size_t>(end_ - at_) < size) throw std::runtime_error("state file is truncated");
+        if (!size) return;
         std::memcpy(data, at_, size);
         at_ += size;
     }

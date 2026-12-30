@@ -355,9 +355,24 @@ public:
         _dup2(saved_, err_fd_);
         _setmode(err_fd_, _O_BINARY);
         SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(err_fd_)));
-        _close(write_fd_);
 #else
         dup2(saved_, 2);
+#endif
+        // rawdanger-recomp v0.10.67: a program started from here (the compiler of the live translation) has the pipe's end too, so the
+        // reader saw no end of it until that program was done, and quitting waited for it with the window gone. It is told instead;
+        // again when the mark was cut in two; after 2 s the program ends without it.
+        for (int k = 0; k < 20 && !ended_.load(); ++k) {
+            last_ = ++sent_;
+            put(write_fd_, kMarker, sizeof kMarker - 1);
+            for (int ms = 0; ms < 100 && !ended_.load(); ++ms) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!ended_.load()) {
+            if (thread_.joinable()) thread_.detach();
+            return;   // (what it reads from and writes to stays open)
+        }
+#ifdef _WIN32
+        _close(write_fd_);
+#else
         close(write_fd_);
 #endif
         if (thread_.joinable()) thread_.join();
@@ -417,6 +432,7 @@ private:
 #endif
             if (n <= 0) {
                 take({}, true);
+                ended_ = true;
                 return;
             }
             std::string_view chunk(buffer, static_cast<std::size_t>(n));
@@ -428,6 +444,7 @@ private:
                 chunk.remove_prefix(at + sizeof kMarker - 1);
                 take({}, true);  // everything written before the flush is out, also an end held back by take()
                 ++seen_;
+                if (last_.load()) { ended_ = true; return; }   // (stop)
             }
         }
     }
@@ -479,7 +496,8 @@ private:
     char prev_ = 0;     // the last character take() looked at
     std::thread thread_;
     std::mutex m_;
-    std::atomic<std::uint64_t> sent_{0}, seen_{0};
+    std::atomic<std::uint64_t> sent_{0}, seen_{0}, last_{0};
+    std::atomic<bool> ended_{false};
     std::uint64_t written_ = 0;
     std::deque<std::string> ring_;
     std::vector<std::string> head_;

@@ -1612,7 +1612,9 @@ namespace RawDangerLauncher
         static void Scan(BuildJob job, string line)
         {
             if (NotAProblem.IsMatch(line) && !line.Contains("error:")) return;
-            bool error = ErrorLine.IsMatch(line), warning = !error && WarningLine.IsMatch(line);
+            // v0.10.67: a compiler's warning is a warning whatever words are in it ("warning: missing field ..." was listed as an ERROR)
+            bool compiler = line.Contains(" warning: ") && !line.Contains(" error: ");
+            bool error = !compiler && ErrorLine.IsMatch(line), warning = !error && (compiler || WarningLine.IsMatch(line));
             if (!error && !warning) return;
             if (error) job.Errors++; else job.Warnings++;
             if (job.Flagged.Count < 2000) job.Flagged.Add((error ? "ERROR    " : "warning  ") + "step " + job.Step + "  " + job.Clock.Elapsed.ToString(@"hh\:mm\:ss") + "  " + line);

@@ -1,5 +1,6 @@
 #include "space_sound.hpp"
 
+#include <mutex>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -113,15 +114,17 @@ std::string g_text = "not measured yet", g_said;
 
 float g_inside = 0.0f;
 float inside() { return g_inside; }
-std::string text() { return g_text; }
+std::mutex g_text_lock;   // v0.10.67: measured on the emulation's thread, read by the settings on the window's
+std::string text() { std::lock_guard<std::mutex> hold(g_text_lock); return g_text; }
+void say(std::string t) { std::lock_guard<std::mutex> hold(g_text_lock); g_text = std::move(t); }
 
 void frame(float seconds, bool on, const std::string &floor, bool driving) {
     float all[16], top[16];
     static const bool log = std::getenv("PS2_ECHO_LOG") != nullptr;
-    if (!on) ps2::env_reverb::set({}), g_text = "off";
+    if (!on) ps2::env_reverb::set({}), say("off");
     if (!ps2::far_shares(all, top)) {
         ps2::env_reverb::set({});
-        g_text = "no graphics card picture to measure";
+        say("no graphics card picture to measure");
         return;
     }
     // the last three seconds or so, whichever way the camera looked
@@ -137,7 +140,7 @@ void frame(float seconds, bool on, const std::string &floor, bool driving) {
         if (metres > 34.0f) far_ += g_all[i] * w;
         if (metres < 24.0f) roof += g_top[i];
     }
-    if (sum < 2000.0f) { ps2::env_reverb::set({}); g_text = "nothing to measure"; return; }
+    if (sum < 2000.0f) { ps2::env_reverb::set({}); say("nothing to measure"); return; }
     const float walls = std::exp(mean / sum), open = far_ / sum, cover = high > 1000.0f ? roof / high : 0.0f;
     const int sky = space_sound::g_sky.load(std::memory_order_relaxed);
     float inside = std::clamp((cover - 0.35f) / 0.4f, 0.0f, 1.0f) * std::clamp(1.35f - open * 1.6f, 0.0f, 1.0f);
@@ -170,7 +173,7 @@ void frame(float seconds, bool on, const std::string &floor, bool driving) {
     ps2::env_reverb::set(p);
     char line[200];
     std::snprintf(line, sizeof line, "%s, walls %.0f m, %.0f %% inside: echo %.2f, tail %.1f s", name, walls, driving ? 100.0f : inside * 100.0f, p.wet, p.seconds);
-    g_text = line;
+    say(line);
     if (log && g_text != g_said) g_said = g_text, std::fprintf(stderr, "[echo] %s: %s (far %.2f, cover %.2f)\n", floor.c_str(), line, open, cover);
 }
 }  // namespace surroundings

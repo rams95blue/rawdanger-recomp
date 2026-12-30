@@ -4,6 +4,7 @@
 // is: early reflections as far apart as the walls are, then a tail of eight delay lines fed into each other (a Hadamard mix: each
 // reflection becomes eight), dulled as the walls dull it. Nothing here goes back into the machine: the game's sound memory and a
 // recording's replay do not change with it.
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -20,7 +21,8 @@ struct Place {
 inline std::atomic<float> g_want[5] = {{0.0f}, {0.0f}, {0.6f}, {4000.0f}, {5.0f}};
 inline void set(const Place &p) {
     const float v[5] = {p.wet, p.early, p.seconds, p.bright, p.metres};
-    for (int i = 0; i < 5; ++i) g_want[i].store(v[i], std::memory_order_relaxed);
+    for (int i = 0; i < 5; ++i)
+        if (std::isfinite(v[i])) g_want[i].store(v[i], std::memory_order_relaxed);   // (v0.10.67: one that is not a number would stay in the tail for good)
 }
 
 class Engine {
