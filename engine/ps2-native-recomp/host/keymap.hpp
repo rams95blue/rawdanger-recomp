@@ -65,7 +65,7 @@ struct Config {
     int mouse_stick = 0;       // 0 the mouse moves no stick, 1 it pushes the left stick, 2 the right stick
     double mouse_speed = 1.0;  // 0.1 to 10
     int mouse_invert = 0;      // 0 none, 1 left-right, 2 up-down, 3 both
-    int mouse_wheel = 0;       // v0.10.57: keys.ini mouse_wheel = pace | zoom | fov: what the wheel does when no button has it
+    int mouse_wheel = 1;       // v0.10.57: keys.ini mouse_wheel = pace | zoom | fov: what the wheel does when no button has it
     double mouse_deadzone = 0; // 0 to 0.9: how far the stick jumps out as soon as the mouse moves
     int look = -1;             // the picture look (F2) written in keys.ini, -1 when the file has no 'look' line
     int scale = 0;             // the inner resolution (1 to 4 times the console's, or kScaleAuto) used at the next start, 0 when the file has no 'scale' line
@@ -82,6 +82,9 @@ struct Config {
     // ps2::set_post_effect): bloom off/soft/strong, depth of field off/scenes/always, motion blur off/light/strong, colour grade
     // off/film/cold/warm/bleach/noir, contact shadows off/light/strong
     int post[6] = {0, 0, 0, 0, 1, 0};   // (v0.10.65: contact shadows light by default)   // (v0.10.37: depth of field off by default, was "in scenes"; [5] the characters' shadows: v0.10.57 the game's by default, or improved)
+    int menu_size = 1;         // v0.10.69: keys.ini menu_size = normal | large | huge: the F1 menu and its pages
+    int wheel_click = 1;       // v0.10.69: keys.ini wheel_click = reset | off: the middle button puts the wheel's zoom or width back
+    int water_drips = 1;       // v0.10.69: keys.ini water_drips = improved | game: the drops that fall off wet people
     int popup_size = 1;        // rawdanger-recomp: pop-ups (achievements, notes, the keys on screen): 0 small, 1 normal, 2 large, 3 huge
     int keys_on_screen = 0;    // rawdanger-recomp: the list of the player's keys stays on the screen while playing (F10)
     int pause_unfocused = 0;   // rawdanger-recomp: the quick menu opens (the game waits) when the window goes to the background (v0.10.3: off by default)
@@ -189,6 +192,9 @@ std::string with_sharp_2d(const std::string &file_text, int sharp);
 const char *sharp_2d_word(int sharp);  // "soft", "sharp", "sharpest"
 std::string with_menu_game_runs(const std::string &file_text, int on);  // the 'menu_game_runs' line
 std::string with_popup_size(const std::string &file_text, int size);
+std::string with_menu_size(const std::string &file_text, int size);      // v0.10.69
+std::string with_wheel_click(const std::string &file_text, int resets);  // v0.10.69
+std::string with_water_drips(const std::string &file_text, int improved);   // v0.10.69
 std::string with_filter_pass(const std::string &file_text, int fast);
 std::string with_field_of_view(const std::string &file_text, int degrees);  // the 'field_of_view' line ("90 deg", or "ps2" for 0)
 // rawdanger-recomp: the horizontal fields of view offered (degrees; 0 first: the game's own) and the game's own at an aspect

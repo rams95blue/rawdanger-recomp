@@ -15,6 +15,9 @@ std::uint32_t video_options();
 // rawdanger-recomp: rain on the lens (host/lens_rain.cpp): count drops of 8 floats (x, y, radius, opacity, trail, stretch, seed,
 // 0), how misted the lens is (0 ... 1) and a clock in seconds
 void set_lens_drops(const float *drops, unsigned count, float mist, float clock, float beads, float bead_size, float frost);   // (up to 256; beads: how thick the fine ones lie, 0 ... 1)
+void set_lens_ui_beads(const float *beads, unsigned count);   // v0.10.69: the beads on the game's HUD (host/ui_water.cpp): x, y (0 ... 1 of the picture), radius (of its height), ice * 50 + seed; at most 64
+int lens_ui_corners(float box[2][4]);   // v0.10.69: where the HUD's two bottom corner pieces are (x0 y0 x1 y1, 0 ... 1): bit 0 the left, bit 1 the right
+void set_lens_ui_ice(float ice, float grime);   // v0.10.69: ice on the HUD, dust and soot on it (0 ... 1)
 void set_lens_ui(float wet, float snow, float warm);   // v0.10.68: how wet the game's HUD looks, the snow on it, a fire's warm light (0 ... 1)
 void set_lens_air(float dust, const float heat[12]);   // v0.10.66: dust on it (0 ... 1); three fires' hot air (x, y, reach, strength; 0 none, the first ones first)
 // rawdanger-recomp: the sound chip's reverb (the game's echo of rooms and tunnels), on unless the player switches it off
@@ -145,6 +148,8 @@ int post_effect(int which);
 // draws them (0); vif.cpp crowdcards. note_crowd_camera: the emulation thread, once a frame
 void set_crowd_cards(int mode);
 // v0.10.63: the hand lamps' light: 0 the game's (flat inside a volume), 1 soft (per pixel: by distance, angle and surface)
+void set_water_drips(bool improved);   // v0.10.69: the drops that fall off wet people (Raw Danger's sizuku picture)
+bool water_drips_available();
 bool hand_light_available();
 void set_hand_light(int mode);
 int hand_light();

@@ -21,6 +21,7 @@
 // hero walks out). The log says each change ([lens] under the rain / under a roof).
 #include "lens_rain.hpp"
 #include "space_sound.hpp"
+#include "ui_water.hpp"
 
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
@@ -59,6 +60,7 @@ struct Drop {
     bool runs = false;
     float ice = 0.0f, melt = 0.3f;   // a flake: its ice (1 ... 0) and how much of it goes a second
     float stuck = 0.0f, soft = 0.0f; // it lies frozen for this long, then softens down to this much ice (0: to water)
+    float frozen = 0.0f;             // v0.10.69: a drop that turns to ice in the cold (0 water ... 1 ice)
     int fate = 0;                    // then: 0 it is a drop, 1 it loses its hold and slides off as slush, 2 it wastes away where it is
 };
 
@@ -634,8 +636,9 @@ void effects_near(float seconds) {
 // What the weather does to the player's things: how wet they are, the snow lying on them, how wet they have been (a paper keeps its
 // stains), and the warmth of a fire he has just warmed himself at. The live map's sheet (quickmenu.cpp) and the game's HUD (blit.wgsl) show it.
 std::atomic<float> g_feel[4] = {};
+std::atomic<float> g_ui_ice{0.0f}, g_ui_grime{0.0f};
 void set_ui_weather(bool on) { g_ui_on = on; ps2::set_ui_boxes(g_level > 0 || on); }
-UiFeel ui_feel() { return {g_feel[0].load(std::memory_order_relaxed), g_feel[1].load(std::memory_order_relaxed), g_feel[2].load(std::memory_order_relaxed), g_feel[3].load(std::memory_order_relaxed)}; }
+UiFeel ui_feel() { return {g_feel[0].load(std::memory_order_relaxed), g_feel[1].load(std::memory_order_relaxed), g_feel[2].load(std::memory_order_relaxed), g_feel[3].load(std::memory_order_relaxed), g_ui_ice.load(std::memory_order_relaxed), g_ui_grime.load(std::memory_order_relaxed)}; }
 void feel(float seconds) {
     static float warm_was = -1.0f, clock = 0.0f, rising = 0.0f, near_heat = 0.0f;
     if (playing()) {
@@ -677,6 +680,32 @@ void feel(float seconds) {
     static const char *test = std::getenv("PS2_UI_WET");   // "WET,SNOW,WARM" (tests): that much, whatever the weather
     float v[4] = {g_ui_wet, g_ui_snow, g_hearth, g_ui_was};
     if (test && std::sscanf(test, "%f,%f,%f", &v[0], &v[1], &v[2]) >= 1) v[3] = std::max(v[0], v[3]);
+    // v0.10.69 (a recording: "minimap/ui should react to other envirioments like ice"): the cold on his things, and what is in the air of a
+    // fire or a collapse; host/ui_water.cpp works out where the water, the ice and the beads are
+    static float cold = 0.0f, ice = 0.0f, grime = 0.0f;
+    if (playing()) {
+        const float falling = snow_now(), warm_ = std::min(1.0f, v[2] + g_warm * 0.8f);
+        const float want = falling > 0.0f && !g_under ? (0.45f + 0.55f * falling) * (1.0f - warm_) : 0.0f;
+        cold += (want - cold) * std::min(1.0f, seconds * (want > cold ? 0.12f : 0.5f));
+        if (want == 0.0f && cold < 0.02f) cold = 0.0f;
+        static const char *icy = std::getenv("PS2_UI_ICE");   // "COLD" (tests)
+        if (icy) cold = static_cast<float>(std::atof(icy)), ice = std::max(ice, cold * 0.9f);
+        const float iced = cold * (0.35f + 0.65f * std::max(v[0], v[1]));
+        ice += (iced - ice) * std::min(1.0f, seconds * (iced > ice ? 0.025f : 0.10f + 0.5f * warm_));
+        if (iced == 0.0f && ice < 0.02f) ice = 0.0f;
+        grime = std::clamp(grime + seconds * (g_dust * 0.03f - v[0] * 0.05f - 0.0015f), 0.0f, 0.8f);
+        if (g_ui_on) {
+            const bool open_ = g_exposed == 1 || (g_exposed == -2 && surroundings::inside() < 0.35f);
+            ui_water::step({v[0], v[3], warm_, cold, std::min(1.0f, (open_ || test ? rain() : 0.0f) + g_spray * 0.8f)}, seconds);
+        }
+    }
+    static bool was_on = true;
+    if (was_on != g_ui_on) {
+        was_on = g_ui_on;
+        if (!g_ui_on) ui_water::clear(), ps2::set_lens_ui_beads(nullptr, 0);
+    }
+    ps2::set_lens_ui_ice(g_ui_on && playing() ? ice : 0.0f, g_ui_on && playing() ? grime : 0.0f);
+    g_ui_ice = ice, g_ui_grime = grime;
     if (!g_ui_on) v[0] = v[1] = v[3] = 0.0f;
     for (int i = 0; i < 4; ++i) g_feel[i].store(v[i], std::memory_order_relaxed);
     if (!playing()) v[0] = v[1] = v[2] = 0.0f;
@@ -685,7 +714,7 @@ void feel(float seconds) {
 std::string ui_text() {
     const UiFeel f = ui_feel();
     char line[120];
-    std::snprintf(line, sizeof line, "wet %.0f%%, snow %.0f%%, stains %.0f%%; warmed at a fire %.0f%%", 100.0f * f.wet, 100.0f * f.snow, 100.0f * f.was, 100.0f * f.warm);
+    std::snprintf(line, sizeof line, "wet %.0f%%, snow %.0f%%, ice %.0f%%, stains %.0f%%, dust %.0f%%; by a fire %.0f%%", 100.0f * f.wet, 100.0f * f.snow, 100.0f * f.ice, 100.0f * f.was, 100.0f * f.grime, 100.0f * f.warm);
     return line;
 }
 std::string near_text() { std::lock_guard<std::mutex> hold(g_said_lock); return g_near_said; }
@@ -785,21 +814,27 @@ void frame(float seconds) {
             continue;
         }
         if (!stays) d.life = std::min(d.life, d.age + 1.6f);   // a menu, a film: the lens clears
+        // v0.10.69 (a recording: "improve the water and ice mix ... the water turning into ice then sludge should be refined"): water that lands
+        // in the cold freezes where it clings: the small ones first, a running one last; it holds on while it is ice, and out of the cold (or
+        // under new water, or by a fire) goes back through slush to a drop
+        if (snowing && g_frost > 0.05f && g_warm < 0.2f) d.frozen = std::min(1.0f, d.frozen + (d.age > 1.2f ? seconds * (0.05f + 0.22f * g_frost) * (0.5f + 0.9f * d.seed) * std::min(1.6f, 0.010f * g_size / std::max(d.full, 0.002f)) * (d.runs ? 0.25f : 1.0f) : 0.0f));
+        else if (d.frozen > 0.0f) d.frozen = std::max(0.0f, d.frozen - seconds * (0.13f + 0.9f * g_warm + 0.25f * g_strength + 0.10f * std::fabs(g_drift)));
+        if (d.frozen > 0.0f && stays) d.age -= seconds * 0.75f * d.frozen, d.hold -= seconds * 0.75f * d.frozen;   // (ice does not dry away)
         const float land = std::min(d.age / 0.16f, 1.0f);
         const float splat = land < 1.0f ? 0.4f + 1.15f * land - 0.25f * land * land * land : 1.0f + 0.30f * std::exp(-(d.age - 0.16f) * 14.0f);
-        if (!d.runs && d.full > heavy * (0.85f + 0.4f * d.seed) && d.age > d.hold) d.runs = true;
+        if (!d.runs && d.full > heavy * (0.85f + 0.4f * d.seed) && d.age > d.hold && d.frozen < 0.35f) d.runs = true;
         if (d.runs && d.full < heavy * 0.62f) d.runs = false, d.life = d.age + uniform(3.0f, 7.0f);
         float goal = 0.0f;
         if (d.runs) {
             const float go = std::clamp(0.55f + 0.9f * wander(g_clock * 1.4f, d.seed), 0.03f, 1.3f);
-            goal = 0.30f * std::pow(d.full / (0.0165f * g_size), 1.5f) * go * (1.0f + std::min(g_forward, 5.0f) * 0.1f + std::fabs(g_drift) * 0.5f);
+            goal = 0.30f * std::pow(d.full / (0.0165f * g_size), 1.5f) * go * (1.0f + std::min(g_forward, 5.0f) * 0.1f + std::fabs(g_drift) * 0.5f) * std::max(0.0f, 1.0f - 1.6f * d.frozen);
         }
         d.vel += (std::min(goal, 1.3f) - d.vel) * std::min(1.0f, seconds * (goal > d.vel ? 5.0f : 9.0f));
         const float step = d.vel * seconds;
         const float aside = d.runs ? 0.22f * wander(g_clock * 0.9f + d.y * 6.0f, d.seed * 0.7f) + g_drift : 0.0f;
         d.y += step, d.x += aside * step * 0.6f;
         d.slant += (aside * 0.6f - d.slant) * std::min(1.0f, seconds * 5.0f);
-        if (!d.runs) d.x += g_drift * seconds * 0.04f * std::min(1.0f, d.full / heavy);   // a clinging one creeps the way the air pushes it
+        if (!d.runs && d.frozen < 0.3f) d.x += g_drift * seconds * 0.04f * std::min(1.0f, d.full / heavy);   // a clinging one creeps the way the air pushes it
         if (g_forward > 2.0f) {   // the wind of the run: outward from the middle
             const float push = (g_forward - 2.0f) * 0.004f * seconds * std::min(1.0f, d.full / heavy);
             d.x += (d.x - 0.5f) * push * 2.0f, d.y += (d.y - 0.45f) * push;
@@ -835,6 +870,7 @@ void frame(float seconds) {
                     if (d.runs) d.vel *= std::max(0.0f, 1.0f - 5.0f * seconds);
                 }
             }
+            if (d.frozen > 0.6f && o.frozen > 0.6f) continue;   // (ice beside ice stays so)
             if (d.ice > 0.0f || o.ice > 0.3f || (o.ice > 0.0f && o.fate != 0)) continue;   // (flakes lie on each other; a drop takes in only the melted)
             if (a == b || o.life <= o.age || o.full > d.full || (o.full == d.full && b < a) || (!d.runs && !o.runs && o.age < 0.16f)) continue;
             const float dx = (o.x - d.x) * 1.78f, dy = o.y - d.y, touch = (d.full + o.full) * 0.82f;
@@ -842,6 +878,7 @@ void frame(float seconds) {
             const float m = d.full * d.full * d.full, n = o.full * o.full * o.full;
             d.x += (o.x - d.x) * n / (m + n), d.y += (o.y - d.y) * n / (m + n);
             d.full = std::min(std::cbrt(m + n), 0.042f * g_size);
+            d.frozen = (d.frozen * m + o.frozen * n) / (m + n);
             d.life = std::max(d.life, d.age + 3.0f);
             o.life = o.age;
         }
@@ -862,7 +899,7 @@ void frame(float seconds) {
         p[3] = d.alpha;
         p[4] = d.ice > 0.0f ? -d.ice : d.trail;
         p[5] = d.stretch;
-        p[6] = d.seed;
+        p[6] = std::min(d.seed, 0.99f) + 2.0f * std::floor(d.frozen * 50.0f);   // (v0.10.69: how far it has frozen, with its seed)
         p[7] = d.slant;
         ++n;
     }

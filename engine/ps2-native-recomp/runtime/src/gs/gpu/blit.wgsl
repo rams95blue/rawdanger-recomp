@@ -38,6 +38,8 @@ struct Lens {
     more: vec4<f32>,                // v0.10.66: how thick the fine beads lie (0 ... 1), their size, frost (0 ... 1), dust (0 ... 1)
     heat: array<vec4<f32>, 3>,      // hot air: where a fire is (0 ... 1 of the picture), its reach (picture heights), how strong
     feel: vec4<f32>,                // v0.10.68: how wet the HUD is, the snow on it, a fire's warmth
+    ice: vec4<f32>,                 // v0.10.69: ice on the HUD, dust on it, how many beads stand on it
+    beads: array<vec4<f32>, 64>,    // each: x, y (0 ... 1 of the picture), radius (of its height), its ice * 50 + its seed
 }
 @group(0) @binding(2) var<uniform> lens: Lens;
 @group(0) @binding(3) var<storage, read> hud: array<u32>;   // v0.10.68: two pairs of 640 x 448 pictures: before the game's 2D, after it
@@ -563,16 +565,59 @@ fn ui_weather(uv: vec2<f32>, plain: vec3<f32>) -> vec3<f32> {
     var c = plain;
     let g = uv * vec2<f32>(640.0, 448.0);
     let light = dot(c, vec3<f32>(0.30, 0.59, 0.11));
-    if (lens.feel.x > 0.02) {
-        let at = g / 5.5;
-        let id = floor(at);
-        if (bead_hash(id, 51.0) < lens.feel.x * 0.55) {
-            let r = 0.13 + 0.20 * bead_hash(id, 52.0);
-            let q = (at - id - 0.35 - 0.3 * vec2<f32>(bead_hash(id, 53.0), bead_hash(id, 54.0))) / r;
-            let d = length(q);
-            let body = 1.0 - smoothstep(0.75, 1.0, d);
-            c = c * (1.0 + body * (0.45 * q.y * d - 0.10));
-            c = c + vec3<f32>(0.80, 0.90, 1.0) * (1.0 - smoothstep(0.0, 0.38, length(q + vec2<f32>(0.35, 0.40)))) * (0.22 + 0.3 * light) * body;
+    let aspect = f32(blit.out_width) / max(f32(blit.out_height), 1.0);
+    let to = vec2<f32>(aspect, 1.0);
+    if (lens.ice.y > 0.02) {   // v0.10.69: dust and soot on it
+        let g1 = frost_noise(g * 0.09) * 0.6 + frost_noise(g * 0.45) * 0.4;
+        c = mix(c, vec3<f32>(0.30, 0.27, 0.24) * (0.35 + 0.9 * light), clamp(lens.ice.y * (0.15 + 0.75 * g1), 0.0, 0.6));
+    }
+    if (lens.feel.x > 0.02) { c = c * (1.0 - 0.10 * lens.feel.x); }
+    if (lens.ice.x > 0.02) {   // v0.10.69: ice: from the rims of the letters and the ring inwards, in short crystals, a glint wandering over them
+        let o = vec2<i32>(floor(g));
+        let pair = select(0u, 573440u, (lens.ui_count & 512u) != 0u);
+        var rim = 0.0;   // how near its edge this place is
+        for (var k = 1; k <= 4; k = k + 1) {
+            let least = min(min(hud_changed(o.x, o.y - k, pair), hud_changed(o.x, o.y + k, pair)), min(hud_changed(o.x - k, o.y, pair), hud_changed(o.x + k, o.y, pair)));
+            if (least < 0.08) { rim = 1.0 - (f32(k) - 1.0) * 0.25; break; }
+        }
+        let p = uv * to;
+        let grain = ice_plates(p * 1.3, 17.0);
+        let patch_ = frost_noise(p * 19.0) * 0.6 + frost_noise(p * 47.0) * 0.4;
+        let much = clamp(lens.ice.x * 1.30 - 0.70 * patch_ - 0.60 * (1.0 - rim) + 0.75 * (grain - 0.5), 0.0, 1.0);
+        let body = smoothstep(0.0, 0.45, much) * (0.25 + 0.60 * grain) * (0.62 + 0.38 * rim);   // (what it says stays to be read)
+        let cold = vec3<f32>(0.78, 0.88, 1.0) * (0.34 + 0.52 * light + 0.22 * grain);
+        let spark = pow(bead_hash(floor(g * 1.5), 61.0), 40.0) * smoothstep(0.75, 1.0, sin(lens.clock * 0.7 + bead_hash(floor(g * 1.5), 62.0) * 6.28)) * body;
+        c = mix(c, cold, clamp(body, 0.0, 0.85)) + vec3<f32>(0.8, 0.9, 1.0) * spark;
+    }
+    // v0.10.69 (a recording: "dew are way too static on ui elements"): the beads are water with a place and a weight of their own (host/ui_water.cpp):
+    // they grow, flow together, run down and off. Each shows the piece behind it, bent
+    let n = u32(lens.ice.z);
+    if (n > 0u) {
+        var w = Water(0.0, vec2<f32>(0.0), 0.0, vec2<f32>(0.0), 0.0);
+        for (var i = 0u; i < min(n, 64u); i = i + 1u) {
+            let b = lens.beads[i];
+            let q = (uv - b.xy) * to;
+            if (abs(q.x) > b.z * 1.65 || abs(q.y) > b.z * 1.65) { continue; }
+            add_water(&w, q, b.z, fract(b.w), b.xy, 1.0, floor(b.w) / 50.0);
+        }
+        if (w.height > 0.02) {
+            let soft = min(0.08 + 0.0011 * w.height / max(w.size, 1e-6), 0.30);
+            let cover = smoothstep(kWaterEdge - soft * 0.5, kWaterEdge + soft * 0.5, w.height);
+            if (cover > 0.0) {
+                let r = w.size / w.height;
+                let ice = w.ice / w.height;
+                let dist = clamp(sqrt(max(1.0 - sqrt(min(w.height, 1.0)), 0.0)) * 1.35, 0.0, 1.0);
+                let normal = w.lean / max(length(w.lean), 1e-5) * dist;
+                let rim = smoothstep(0.45, 1.0, dist);
+                var view = scene(clamp(uv - normal / to * r * (0.35 + 0.9 * dist * dist), vec2<f32>(0.002), vec2<f32>(0.998)));
+                let lit = max(dot(view, vec3<f32>(0.30, 0.59, 0.11)), light * 0.6) + 0.05;
+                view = view * (1.06 - rim * (0.40 - 0.34 * normal.y)) + vec3<f32>(0.75, 0.85, 1.0) * lit * 0.45 * rim * smoothstep(0.2, 1.0, normal.y);
+                let up = sqrt(max(0.0, 1.0 - dist * dist));
+                let glint = pow(max(dot(vec3<f32>(normal, up), normalize(vec3<f32>(-0.42, -0.58, 0.70))), 0.0), 38.0);
+                view = view + vec3<f32>(0.85, 0.92, 1.0) * glint * (0.30 + 0.45 * lit) * (1.0 - 0.5 * ice);
+                view = frozen_over(uv * to, view, ice, dist, normal, lit);
+                c = mix(c, view, cover);
+            }
         }
     }
     if (lens.feel.y > 0.02) {
@@ -608,8 +653,9 @@ struct Water {
     middle: vec2<f32>,
     size: f32,
     lean: vec2<f32>,
+    ice: f32,       // v0.10.69: how much of it has frozen
 }
-fn add_water(w: ptr<function, Water>, q: vec2<f32>, r: f32, seed: f32, middle: vec2<f32>, amount: f32) {
+fn add_water(w: ptr<function, Water>, q: vec2<f32>, r: f32, seed: f32, middle: vec2<f32>, amount: f32, ice: f32) {
     let len = length(q);
     if (len >= r * 1.62) { return; }
     // no drop is a circle: two bulges and three small ones, turned by its seed
@@ -625,6 +671,29 @@ fn add_water(w: ptr<function, Water>, q: vec2<f32>, r: f32, seed: f32, middle: v
     (*w).middle = (*w).middle + middle * t;
     (*w).size = (*w).size + r * t;
     (*w).lean = (*w).lean + q / r * t;
+    (*w).ice = (*w).ice + ice * t;
+}
+// v0.10.69 (a recording: "improve the water and ice mix shader if both enviroments are met, the water turning into ice then sludge should be
+// refined"): a drop that freezes, or an iced one that thaws. The ice stands in from the rim: needles first, then a cloudy body with air
+// shut into its middle; between the ice and the water that is left lies slush, loose grains in water, moving a little. `p` a place on the
+// glass (picture heights), `view` what the water shows, `ice` 0 ... 1, `dist` 0 the drop's middle ... 1 its rim.
+fn frozen_over(p: vec2<f32>, view: vec3<f32>, ice: f32, dist: f32, normal: vec2<f32>, light: f32) -> vec3<f32> {
+    if (ice <= 0.01) { return view; }
+    let n = normal / max(length(normal), 1e-4);
+    let turn = atan2(n.y, n.x);
+    let needles = frost_noise(vec2<f32>(turn * 5.5 + p.x * 40.0, dist * 3.0)) * 0.6 + frost_noise(vec2<f32>(turn * 13.0, dist * 5.0 + p.y * 60.0)) * 0.4;
+    let grain = frost_noise(p * 310.0) * 0.55 + frost_noise(p * 720.0) * 0.45;
+    // how deep in from the rim it has got here (under 0 water, over 1 ice)
+    let front = (ice * 1.75 - (1.0 - dist) - 0.38 + (needles - 0.5) * 0.55) / 0.42;
+    let solid = smoothstep(0.55, 1.15, front);
+    let mush = smoothstep(-0.25, 0.45, front) * (1.0 - solid);
+    let air = smoothstep(0.55, 0.0, dist) * (0.5 + 0.5 * grain) * smoothstep(0.6, 1.0, ice);
+    let glass = mix(view, vec3<f32>(0.80, 0.89, 1.0) * (0.10 + 0.95 * light), 0.34 + 0.30 * needles + 0.30 * air);
+    let edge = pow(clamp(0.5 - 0.5 * n.y * dist - 0.25 * n.x * dist, 0.0, 1.0), 3.0) * smoothstep(0.55, 0.95, dist);
+    let iced = glass + vec3<f32>(0.85, 0.93, 1.0) * (edge * 0.22 + smoothstep(0.80, 0.95, needles) * 0.10) * (0.25 + light);
+    let grains = smoothstep(0.42, 0.66, grain + 0.22 * front - 0.08);
+    let slush = mix(view * 0.94, vec3<f32>(0.74, 0.81, 0.90) * (0.12 + 0.85 * light), grains * 0.62) + vec3<f32>(0.8, 0.9, 1.0) * smoothstep(0.62, 0.72, grain) * (1.0 - smoothstep(0.72, 0.82, grain)) * 0.12 * (0.3 + light);
+    return mix(mix(view, slush, mush), iced, solid);
 }
 
 // v0.10.66 (asked: "Game have snow environments as well ... improve upon based on the water shader"): snow on the lens. A flake is a clump
@@ -677,11 +746,28 @@ fn frost_fibre(p: vec2<f32>, id: vec2<f32>) -> f32 {
     let q = vec2<f32>(p.x * cos(turn) + p.y * sin(turn), p.y * cos(turn) - p.x * sin(turn));
     return frost_noise(q * vec2<f32>(26.0, 120.0) + id * 7.0) * 0.6 + frost_noise(q * vec2<f32>(60.0, 230.0) + id * 3.0) * 0.4;
 }
-fn frost_over(uv: vec2<f32>, c: vec3<f32>, much: f32, aspect: f32) -> vec3<f32> {
+// (v0.10.69: the grain of the ice at a place: that of the two plates nearest, one going over into the other)
+fn ice_plates(p: vec2<f32>, many: f32) -> f32 {
+    let g = p * many + (vec2<f32>(frost_noise(p * many * 1.5), frost_noise(p * many * 1.5 + vec2<f32>(5.2, 1.3))) - 0.5) * 1.3;
+    let id = floor(g);
+    var f1 = 9.0;
+    var f2 = 9.0;
+    var one = vec2<f32>(0.0);
+    var two = vec2<f32>(0.0);
+    for (var j = -1; j <= 1; j = j + 1) {
+        for (var i = -1; i <= 1; i = i + 1) {
+            let n = id + vec2<f32>(f32(i), f32(j));
+            let d = length(n + vec2<f32>(bead_hash(n, 33.0), bead_hash(n, 34.0)) - g);
+            if (d < f1) { f2 = f1; two = one; f1 = d; one = n; } else if (d < f2) { f2 = d; two = n; }
+        }
+    }
+    return mix(frost_fibre(p, one), frost_fibre(p, two), 0.5 * (1.0 - smoothstep(0.0, 0.45, f2 - f1)));
+}
+fn frost_over(uv: vec2<f32>, c: vec3<f32>, much: f32, aspect: f32, thaw: f32, halo: f32) -> vec3<f32> {
     let p = vec2<f32>((uv.x - 0.5) * aspect, uv.y - 0.5);
     let out = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.0, 1.08)) * 1.42;   // 0 the middle, 1 the corners
     let start = 1.10 - 0.50 * much;
-    if (out < start - 0.24) { return c; }
+    if (out < start - 0.24 && halo < 0.02) { return c; }
     let big = frost_noise(p * 5.0) * 0.55 + frost_noise(p * 12.0 + 3.7) * 0.30 + frost_noise(p * 27.0 + 9.1) * 0.15;
     // the two plates nearest here, one going over into the other
     let warp = vec2<f32>(frost_noise(p * 9.0), frost_noise(p * 9.0 + vec2<f32>(5.2, 1.3))) - 0.5;
@@ -699,10 +785,13 @@ fn frost_over(uv: vec2<f32>, c: vec3<f32>, much: f32, aspect: f32) -> vec3<f32> 
         }
     }
     let grain = mix(frost_fibre(p, one), frost_fibre(p, two), 0.5 * (1.0 - smoothstep(0.0, 0.45, f2 - f1)));
-    let depth = (out - start) / 0.34 + (big - 0.5) * 1.15;   // under 0 none, 1 and over closed
+    // v0.10.69: it grows out from frozen drops as well (halo), and running water eats a way through it (thaw), with a hem of slush
+    let depth = max((out - start) / 0.34 + (big - 0.5) * 1.15, -0.15) + halo * (0.75 + 0.6 * (big - 0.5)) - thaw * 1.7;   // under 0 none, 1 and over closed
     let closed = smoothstep(0.30, 1.05, depth);
     let loose = smoothstep(0.58, 0.80, grain + (frost_noise(p * 95.0) - 0.5) * 0.35) * smoothstep(-0.10, 0.40, depth);
-    let ice = clamp(max(closed * (0.66 + 0.55 * (grain - 0.35)), loose * 0.55), 0.0, 0.92);
+    let hem = smoothstep(0.04, 0.30, thaw) * (1.0 - smoothstep(0.55, 0.95, thaw));
+    let lumps = smoothstep(0.38, 0.62, frost_noise(p * 330.0) * 0.6 + frost_noise(p * 700.0) * 0.4);
+    let ice = clamp(max(closed * (0.66 + 0.55 * (grain - 0.35)), loose * 0.55), 0.0, 0.92) * (1.0 - hem * (0.80 - 0.62 * lumps));
     if (ice <= 0.003) { return c; }
     let push = warp * 0.014 * closed / vec2<f32>(aspect, 1.0);
     let r = vec2<f32>(0.010 / aspect, 0.010) * (0.3 + closed);
@@ -712,7 +801,7 @@ fn frost_over(uv: vec2<f32>, c: vec3<f32>, much: f32, aspect: f32) -> vec3<f32> 
                   scene_under(clamp(uv + push + vec2<f32>(-r.x, r.y), lo, hi))) * 0.25;
     let light = dot(behind, vec3<f32>(0.30, 0.59, 0.11));
     let white = mix(behind, vec3<f32>(0.88, 0.94, 1.0) * light, 0.75) * (0.95 + 0.55 * grain) + vec3<f32>(0.10, 0.115, 0.135) * (0.55 + 0.9 * grain);
-    return mix(c, white, ice);
+    return mix(c, mix(white, white * vec3<f32>(0.78, 0.84, 0.90) + vec3<f32>(0.10, 0.11, 0.12) * lumps * light, hem), ice);
 }
 
 // v0.10.66 (asked: "check if there is any more environment that works to implement into the shader on screen"): the air over a fire
@@ -782,7 +871,7 @@ fn drops_over(uv: vec2<f32>, picture: vec3<f32>, on_ui: bool) -> vec3<f32> {
         let push = heat_push(uv, to);
         if (abs(push.x) + abs(push.y) > 0.00002) { c = scene(clamp(uv + push, vec2<f32>(0.0), vec2<f32>(1.0))); }
     }
-    var w = Water(0.0, vec2<f32>(0.0), 0.0, vec2<f32>(0.0));
+    var w = Water(0.0, vec2<f32>(0.0), 0.0, vec2<f32>(0.0), 0.0);
     var film = 0.0;       // the wet path a running drop leaves: the fog and the beads are wiped there
     var film_lean = 0.0;
     let tile = min(u32(uv.x * 16.0), 15u) + min(u32(uv.y * 9.0), 8u) * 16u;
@@ -795,15 +884,17 @@ fn drops_over(uv: vec2<f32>, picture: vec3<f32>, on_ui: bool) -> vec3<f32> {
             let e = lens.drops[i].b;
             let r = max(d.z, 0.0001);
             var q = (uv - d.xy) * to;
+            let frozen = floor(max(e.z, 0.0) * 0.5) / 50.0;   // v0.10.69: (its seed under 1, on top of twice its ice in fiftieths)
+            let seed = max(e.z, 0.0) - 2.0 * floor(max(e.z, 0.0) * 0.5);
             if (e.x < 0.0) {   // a flake (its ice, 1 ... 0, below nought where a drop has its trail), its water coming out under it
                 snow = max(snow, flake(q, r, e.z, -e.x) * d.w * smoothstep(0.0, 0.25, -e.x) * mix(0.62, 1.0, smoothstep(0.45, 0.95, -e.x)));
-                if (e.x > -0.92) { add_water(&w, q, r * (0.62 + 0.40 * (1.0 - smoothstep(0.45, 0.92, -e.x))), e.z, d.xy, d.w * (1.0 - smoothstep(0.45, 0.92, -e.x))); }
+                if (e.x > -0.92) { add_water(&w, q, r * (0.62 + 0.40 * (1.0 - smoothstep(0.45, 0.92, -e.x))), e.z, d.xy, d.w * (1.0 - smoothstep(0.45, 0.92, -e.x)), 0.0); }
                 continue;
             }
             if (e.x > 0.002 && q.y < 0.0 && -q.y < e.x) {
                 let t = -q.y / e.x;
                 // (the path is not a ruler's: it wavers a little, by where it is on the glass)
-                let off = q.x + q.y * e.w * aspect + r * 0.35 * sin(uv.y * 61.0 + e.z * 20.0) * smoothstep(0.0, 0.12, t);
+                let off = q.x + q.y * e.w * aspect + r * 0.35 * sin(uv.y * 61.0 + seed * 20.0) * smoothstep(0.0, 0.12, t);
                 let across = off / (r * (0.82 - 0.4 * t));
                 let there = d.w * (1.0 - t) * (1.0 - smoothstep(0.55, 1.0, abs(across)));
                 if (there > film) { film = there; film_lean = across; }
@@ -814,7 +905,7 @@ fn drops_over(uv: vec2<f32>, picture: vec3<f32>, on_ui: bool) -> vec3<f32> {
                 q.y = q.y / e.y;
                 q.x = q.x * (1.0 + (e.y - 1.0) * 0.9 * min(-q.y / r, 1.5));
             }
-            add_water(&w, q, r, e.z, d.xy, d.w);
+            add_water(&w, q, r, seed, d.xy, d.w, frozen);
         }
     }
     // the fine beads: two sizes, each in a place of its own for some seconds; none where a drop has just run
@@ -841,7 +932,7 @@ fn drops_over(uv: vec2<f32>, picture: vec3<f32>, on_ui: bool) -> vec3<f32> {
                 let r = full * cell * smoothstep(0.0, 0.012, t) * (1.0 - 0.8 * smoothstep(0.65, 1.0, t));
                 let off = (at - middle) * cell;
                 let q = vec2<f32>(off.x * cs - off.y * sn, off.x * sn + off.y * cs);
-                add_water(&w, q, max(r, 1e-5), r1, uv - q / to, 1.0 - smoothstep(0.1, 0.4, film));
+                add_water(&w, q, max(r, 1e-5), r1, uv - q / to, 1.0 - smoothstep(0.1, 0.4, film), smoothstep(0.12 + 0.5 * r1, 0.40 + 0.5 * r1, lens.more.z));
             }
         }
     }
@@ -851,7 +942,11 @@ fn drops_over(uv: vec2<f32>, picture: vec3<f32>, on_ui: bool) -> vec3<f32> {
     }
     if (misted) { c = mix(lens_mist(uv, c, false), c, clamp(film * 1.3, 0.0, 0.9)); }
     if (lens.more.w > 0.01) { c = dust_over(uv, c, lens.more.w, to, clamp(film * 1.4 + smoothstep(0.05, 0.2, w.height), 0.0, 1.0)); }
-    if (lens.more.z > 0.01) { c = frost_over(uv, c, lens.more.z, aspect); }
+    if (lens.more.z > 0.01) {
+        let solid = select(0.0, w.ice / max(w.height, 1e-5), w.height > 1e-5);
+        let near_ = smoothstep(0.004, 0.20, w.height);
+        c = frost_over(uv, c, lens.more.z, aspect, clamp(film * 1.2 + near_ * (1.0 - smoothstep(0.1, 0.5, solid)), 0.0, 1.0), near_ * smoothstep(0.55, 0.95, solid) * min(lens.more.z * 1.6, 1.0));
+    }
     if (w.height < 0.02) { return snow_over(uv, c, snow); }
     let soft = min(0.08 + 0.0011 * w.height / max(w.size, 1e-6), 0.30);   // (a pixel or so wide, whatever the size)
     let cover = smoothstep(kWaterEdge - soft * 0.5, kWaterEdge + soft * 0.5, w.height);
@@ -884,6 +979,7 @@ fn drops_over(uv: vec2<f32>, picture: vec3<f32>, on_ui: bool) -> vec3<f32> {
     view = view + vec3<f32>(0.72, 0.80, 0.92) * light * 0.55 * rim * smoothstep(0.35, 1.0, normal.y);   // the sky gathered at the lower rim
     let glint = pow(max(dot(vec3<f32>(normal, up), normalize(vec3<f32>(-0.42, -0.58, 0.70))), 0.0), 60.0);
     view = view + vec3<f32>(0.85, 0.92, 1.0) * glint * (0.16 + 0.5 * light) * smoothstep(0.0025, 0.007, r);
+    view = frozen_over(uv * to, view, w.ice / w.height, dist, normal, light);
     return slush_over(uv, c, view, snow, cover, normal, light);
 }
 
@@ -915,7 +1011,7 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
         let sharpen_level = (blit.options >> 5u) & 3u;   // rawdanger-recomp: bits 5-6
         if (sharpen_level != 0u) { c = sharpen(uv, c, sharpen_level); }
     }
-    if (lens.count > 0u || lens.mist > 0.01 || lens.more.x > 0.01 || lens.more.z > 0.01 || lens.more.w > 0.01 || lens.heat[0].w > 0.0 || lens.feel.x > 0.02 || lens.feel.y > 0.02 || lens.feel.z > 0.01) {
+    if (lens.count > 0u || lens.mist > 0.01 || lens.more.x > 0.01 || lens.more.z > 0.01 || lens.more.w > 0.01 || lens.heat[0].w > 0.0 || lens.feel.x > 0.02 || lens.feel.y > 0.02 || lens.feel.z > 0.01 || lens.ice.x > 0.02 || lens.ice.y > 0.02 || lens.ice.z > 0.5) {
         let ui = over_ui(uv);
         if ((lens.ui_count & 1024u) != 0u) { return vec4<f32>(c * 0.3 + vec3<f32>(ui, 0.0, select(0.0, 0.25, ui > 0.0)), 1.0); }   // (PS2_LENS_HUD=2)
         let plain = c;

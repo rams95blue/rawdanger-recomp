@@ -675,7 +675,9 @@ void note() {   // the emulation thread, once a frame
         const float len = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
         if (!(len > 1e-3f && len < 100.0f)) continue;
         for (int c = 0; c < 3; ++c) out[c] = flt(e + 0x60 + 4 * c), out[3 + c] = f[c] / len;
-        out[6] = len;
+        // v0.10.69 (a recording: "first person should have the light also"): the game makes a held lantern's volume 1.75 times as big, but
+        // not in first person, where the eye is inside it: the light was half as wide there and all but gone
+        out[6] = kind == 1 || kind == 3 ? std::max(len, 1.75f) : len;
         for (int c = 0; c < 4; ++c) out[7 + c] = static_cast<float>(ps2::ld32(k + 0x10 + 4 * c));
         out[11] = static_cast<float>(ps2::ld32(k + 0xC));
         out[12] = static_cast<float>(kind);

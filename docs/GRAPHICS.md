@@ -120,7 +120,7 @@ when it rains (the game's weather/indoor flag is not found yet), more drops when
 | Ambient occlusion (SSAO / GTAO) | **Research.** It needs the scene's depth: the engine keeps the GS depth buffer at 1x, but the game also draws 2D (text, HUD) and its own post filter over the 3D, and the depth format changes between scenes, so AO would darken the HUD unless the 3D part is known. Step 1: read Raw Danger's depth buffer after the 3D and before the HUD (a GS register change marks it). |
 | Higher-resolution textures | With upstream's `PS2_TEX_OVERRIDES` (in the engine update list): PNG replacements, after the engine update. |
 | Rim light | **In (v0.10.29)**, characters only: their edges lit by the room from behind and the side, per vertex in the same pass as the softer character light, with the view's direction read from the game's own matrices (docs/MODELS.md, "Rim light"). Settings > Options *Rim light*: off / soft (default) / strong. |
-| Japanese textures | **In (v0.6.7), Enhanced Edition.** Both versions of the 151 textures the US release redrew are on its disc; F1 -> Game options -> *Japanese faces and hair* (79: the characters as the Japanese release draws them) and *Japanese signs and packets* (72: the writing in the world). |
+| Japanese textures | **In (v0.6.7), Enhanced Edition.** Both versions of the 151 textures the US release redrew are on its disc; F1 -> Game options -> *Japanese faces and hair* (79: the characters as the Japanese release draws them) and *Japanese world textures* (before v0.10.69: "Japanese signs and packets") (72: the writing in the world). |
 
 ## Ambient occlusion (v0.8.2)
 
@@ -611,6 +611,19 @@ distance, +0x14 how many, +0x18 how many used; an object: +0x60 its place, +0x18
 | a warm room after the snow | the cold glass fogs over and clears in some 15 seconds |
 
 Left alone: blood, sparks and electricity (they would hide the picture in a fight for one's life), the three winds (not placed anywhere).
+
+### v0.10.69: water that lives on the map and the HUD, and drops that freeze
+
+- **The map's sheet** (host/ui_water.cpp) is a grid of 96 x 96 cells, stepped 20 times a second: drops land and soak in, the water creeps along the
+  paper's fibres and a little downwards, dries from the thin places and the edges first, and leaves the brown line of what it carried where it
+  stopped. In the cold, frost grows from the edges and the wet places; warmth turns it back to water. Dust and soot from a fire or a collapse
+  dull it until water washes them off. How wet it all is still follows one number (Settings > Debug > *Weather on map and HUD*).
+- **The beads** (sheet and HUD) have a place and a weight: they land, grow, flow together, run down in starts and off the edge, and freeze where they
+  are. On the HUD each shows the piece behind it, bent (blit.wgsl `ui_weather`); at most 64.
+- **Ice on the HUD** stands in from the rims of the letters and the ring; what they say stays readable.
+- **Drops on the lens** each have their own ice (lens_rain.cpp `Drop::frozen`): in the cold the small ones freeze first, needles from the rim, then a
+  cloudy body; out of the cold, under new water or by a fire they go back through slush, loose grains in water (blit.wgsl `frozen_over`). The frost of the
+  corners grows out from frozen drops too, and running water eats a way through it with a hem of slush.
 
 ### v0.10.68: under the UI, wet snow, the stove, and the UI's own weather
 

@@ -139,11 +139,12 @@ std::atomic<std::uint32_t> g_hud_pair{0};   // bit 8: there is a pair, bit 9: wh
 std::atomic<std::uint64_t> g_hud_pair_frame{0};
 std::atomic<bool> g_lens_live{false};
 const bool g_hud_exact = [] { const char *v = std::getenv("PS2_LENS_HUD"); return !(v && *v == '0'); }();
-constexpr std::uint32_t kLensDrops = 256, kLensUi = 32, kLensTiles = 16 * 9 * 8, kLensBytes = 16 + kLensDrops * 32 + kLensUi * 16 + kLensTiles * 4 + 16 + 48 + 16;
+constexpr std::uint32_t kLensUiBeads = 64;   // v0.10.69
+constexpr std::uint32_t kLensDrops = 256, kLensUi = 32, kLensTiles = 16 * 9 * 8, kLensBytes = 16 + kLensDrops * 32 + kLensUi * 16 + kLensTiles * 4 + 16 + 48 + 16 + 16 + kLensUiBeads * 16;
 std::mutex g_lens_mutex;
 float g_lens[kLensBytes / 4] = {};
-constexpr std::uint32_t kLensTilesAt = 4 + kLensDrops * 8 + kLensUi * 4, kLensMoreAt = kLensTilesAt + kLensTiles, kLensHeatAt = kLensMoreAt + 4, kLensFeelAt = kLensHeatAt + 12;   // (in words)
-inline bool lens_any() { return g_lens[1] > 0.01f || g_lens[kLensMoreAt] > 0.01f || g_lens[kLensMoreAt + 2] > 0.01f || g_lens[kLensMoreAt + 3] > 0.01f || g_lens[kLensHeatAt + 3] > 0.0f || g_lens[kLensFeelAt] > 0.02f || g_lens[kLensFeelAt + 1] > 0.02f || g_lens[kLensFeelAt + 2] > 0.02f; }
+constexpr std::uint32_t kLensTilesAt = 4 + kLensDrops * 8 + kLensUi * 4, kLensMoreAt = kLensTilesAt + kLensTiles, kLensHeatAt = kLensMoreAt + 4, kLensFeelAt = kLensHeatAt + 12, kLensIceAt = kLensFeelAt + 4, kLensUiBeadsAt = kLensIceAt + 4;   // (in words)
+inline bool lens_any() { return g_lens[1] > 0.01f || g_lens[kLensMoreAt] > 0.01f || g_lens[kLensMoreAt + 2] > 0.01f || g_lens[kLensMoreAt + 3] > 0.01f || g_lens[kLensHeatAt + 3] > 0.0f || g_lens[kLensFeelAt] > 0.02f || g_lens[kLensFeelAt + 1] > 0.02f || g_lens[kLensIceAt] > 0.02f || g_lens[kLensIceAt + 2] > 0.5f || g_lens[kLensFeelAt + 2] > 0.02f; }
 std::uint32_t g_view_rows = 448;  // the console picture's rows (both fields), for whole-number scaling
 // rawdanger-recomp: SMAA 1x on the console picture (video option bit 4; smaa.wgsl), run in the same submit as the picture,
 // before it is enlarged to the window
@@ -212,6 +213,12 @@ bool g_cap_colour = false;   // the colours were taken too (a frame buffer the e
 std::atomic<bool> g_fill_before{[] { const char *v = std::getenv("PS2_FRAME_GEN_FILL_BEFORE"); return !(v && *v == '0'); }()};   // Settings > Debug
 std::atomic<bool> g_hud_mask_on{[] { const char *v = std::getenv("PS2_FRAME_GEN_HUD_MASK"); return !(v && *v == '0'); }()};   // Settings > Debug
 int g_since = 1000, g_period = 3;
+// v0.10.69: nothing to make: the game already draws a new picture for every refresh (its 60 steps a second mode) and the window shows no
+// more than those. The copies of depth and colour, and the notes of the things that move, are left out then (they cost the graphics chip
+// and the drawing thread time for pictures that were never made). g_every_one: how surely each step takes one refresh (a hitch
+// takes off a part, so one late picture does not start the copies again). PS2_FRAME_GEN_ALWAYS=1 keeps them.
+int g_every_one = 0;
+std::atomic<bool> g_idle{false};
 std::chrono::steady_clock::time_point g_mark_time{};   // v0.10.7: when the last step's mark came (the paced pictures' clock)
 double g_step_seconds = 3.0 / 59.94;                   // v0.10.7: the real time between two steps' marks, smoothed
 Pic g_show_cur, g_show_prev, g_show_prev2;
@@ -2166,7 +2173,34 @@ std::unordered_set<std::uint64_t> g_dumped_tex_keys;
 std::vector<std::array<std::uint32_t, kClutEntries>> g_dump_clut;
 inline bool track_ids() { return g_dec_on || !g_tex_pack.empty(); }
 
+// v0.10.69: a falling drop of clear water, as light added to the picture (the game adds this picture): what is behind it shows through; it
+// gathers the light at its lower rim, has a thin bright outline, a small glint high on one side, and thins into the thread it hangs from
+constexpr std::uint64_t kDripKey = 0xa7ed1d9e22381a10ull;
+const char *const kDripPicture = "engine:drip";
+std::atomic<bool> g_drips{true};
+void make_drip(std::uint32_t &w, std::uint32_t &h, std::vector<std::uint32_t> &words) {
+    w = h = 128;
+    words.assign(128 * 128, 0u);
+    const auto smooth = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3 - 2 * t); };
+    for (int y = 0; y < 128; ++y)
+        for (int x = 0; x < 128; ++x) {
+            // (the game draws it four times as tall as wide: the picture is a squat drop, wide in its square, so that it stays one there)
+            const float u = (x + 0.5f) / 128 - 0.5f, v = (y + 0.5f) / 128;
+            constexpr float kWide = 0.42f, kLow = 0.17f, kMid = 0.78f, kTop = 0.06f;   // the belly's half width, its depth below its middle, where the thread ends
+            const float t = std::clamp((v - kTop) / (kMid - kTop), 0.0f, 1.0f), down = (v - kMid) / kLow;
+            const float half = v < kMid ? kWide * std::pow(t, 2.2f) * (1.0f + 0.30f * (1.0f - t) * t) : down < 1.0f ? kWide * std::sqrt(1.0f - down * down) : 0.0f;
+            if (half <= 0.004f) continue;
+            const float across = std::fabs(u) / half, body = 1.0f - smooth(1.0f - 0.05f / std::max(half, 0.05f), 1.0f, across);
+            float light = 0.20f + 0.34f * smooth(0.45f, 0.95f, across);                                                        // the outline
+            light += 0.80f * smooth(-0.15f, 0.80f, down) * (1.0f - smooth(0.60f, 1.0f, across));                               // the lower crescent
+            light += 0.90f * (1.0f - smooth(0.0f, 0.13f, std::hypot(u + 0.15f, (v - (kMid - 0.07f)) * 2.2f)));                 // the glint
+            light *= 1.25f * body * (0.15f + 0.85f * smooth(kTop, kMid - 0.05f, v));
+            const auto c = [&](float tint) { return static_cast<std::uint32_t>(std::clamp(light * tint * 255.0f, 0.0f, 255.0f)); };
+            words[static_cast<std::size_t>(y) * 128 + x] = c(0.90f) | c(0.96f) << 8 | c(1.0f) << 16 | 0xC0u << 24;   // (its own alpha times one and a half: the game's fades with it)
+        }
+}
 bool decode_png_rgba_ps2(const std::string &path, std::uint32_t &out_w, std::uint32_t &out_h, std::vector<std::uint32_t> &out_words) {
+    if (path == kDripPicture) { make_drip(out_w, out_h, out_words); return true; }
     return pcsx2tex::decode_png_rgba(path, g_override_capacity, true, out_w, out_h, out_words);
 }
 
@@ -2795,6 +2829,16 @@ void init_tex_overrides() {
         std::fprintf(stderr, "[gpu] texture dump enabled: writing drawn textures to %s (%zu already indexed)\n", os::utf8(dump_p).c_str(), g_dumped_tex_keys.size());
     }
 
+    {   // v0.10.69 (a recording: "improve water dripping of hero or npcs, the game originals are a simple white texture"): the drop that falls
+        // off wet people (sizuku_01.imd, picture 1720: a 16 x 16 white blob, added to the picture). The engine draws its own in its place, eight
+        // times as fine: see make_drip
+        TexIndexEntry e;
+        e.orig_w = e.orig_h = 16, e.tracked = e.modified = true;
+        e.files.push_back({});
+        e.files.back().png_path = kDripPicture;
+        g_tex_index[kDripKey] = e;
+        g_tex_size_in_index[4][4] = true;
+    }
     // rawdanger-recomp v0.10.28: the packs come after the engine's own pictures, whatever else is set
     g_packs_dir = os::env("PS2_TEX_PACKS");
     g_runtime_dump_dir = os::env("PS2_TEX_DUMP_DIR");   // where Settings > Debug's dump writes (PS2_TEX_DUMP dumps from the start)
@@ -3973,6 +4017,7 @@ std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t b
             for (const TexCandidateFile &cf : e.files)
                 if (!is_jp(cf.png_path) && (packs_on || !cf.pack)) { want = &cf.png_path; break; }
         if (!want) return 0xFFFFFFFFu;
+        if (*want == kDripPicture && !g_drips.load(std::memory_order_relaxed)) return 0xFFFFFFFFu;   // v0.10.69
         if (e.active_path != *want) {
             e.active_path = *want;
             e.cached_dec = 0xFFFFFFFFu;
@@ -8811,6 +8856,7 @@ void hud_picture(int stage, std::uint32_t fbp, std::uint32_t bw, std::uint32_t p
 void interp_capture(std::uint32_t zbp, std::uint32_t zpsm, std::uint32_t bw, std::uint32_t w, std::uint32_t h, float ofx, float ofy, std::uint32_t draws,
                     std::uint32_t fbp, std::uint32_t fpsm) {
     if (!interp::g_mode.load(std::memory_order_relaxed) || !g_interp_splat || !w || !h || w * h > kInterpDepthWords) return;
+    if (interp::g_idle.load(std::memory_order_relaxed)) return;
     // copied now: by the time the step's mark comes the game may already have cleared the depth for the next picture (it does with
     // the threads on). The game reads its picture more than once a step: at the start (a copy of the last picture, the depth just
     // cleared), after its 3D, after the rain (whose streaks write their depth): the one after the most drawing with the depth
@@ -8831,6 +8877,17 @@ void interp_mark(const float *data, int n) {
     using namespace interp;
     const float *m = data;
     ++g_marks;
+    {
+        static const bool always = std::getenv("PS2_FRAME_GEN_ALWAYS") != nullptr;
+        if (g_since == 1) g_every_one = std::min(g_every_one + 1, 40);
+        else if (g_since >= 2) g_every_one = std::max(g_every_one - 14, 0);
+        const bool was = g_idle.load(std::memory_order_relaxed);
+        const bool idle = !always && paced::g_limit.load(std::memory_order_relaxed) == 60 && g_every_one >= (was ? 12 : 24);
+        if (idle != was) {
+            g_idle.store(idle, std::memory_order_relaxed);
+            if (log_on()) std::fprintf(stderr, "[frame gen] %s\n", idle ? "rests: the game makes every picture itself" : "works again");
+        }
+    }
     if (g_captured) {
         const int period = g_since;
         g_prev2 = g_prev;
@@ -8928,6 +8985,7 @@ bool frame_generation_fill_before() { return interp::g_fill_before.load(std::mem
 void set_frame_generation_hud_mask(bool on) { interp::g_hud_mask_on.store(on, std::memory_order_relaxed); }
 bool frame_generation_hud_mask() { return interp::g_hud_mask_on.load(std::memory_order_relaxed); }
 void set_frame_generation_objects(bool on) { interp::g_objects_on.store(on, std::memory_order_relaxed); }
+bool frame_generation_rests() { return interp::g_idle.load(std::memory_order_relaxed); }
 bool frame_generation_objects() { return interp::g_objects_on.load(std::memory_order_relaxed); }
 
 void set_frame_generation(int mode) {
@@ -10477,6 +10535,9 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
         const std::uint32_t param = display_params(src, 0);
         push_display(src, 0, param);
         submit();
+        // v0.10.69: with the submit thread the drawing above may still be on its way to the chip: the copy below went in before it and took
+        // whatever the scratch memory held (the recordings of 3x, their pictures all lines and depths)
+        post::drain();
         WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
         wgpuCommandEncoderCopyBufferToBuffer(enc, g_scratch, 0, slot->buffer, 0, bytes);
         WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
@@ -10632,6 +10693,8 @@ void texture_counts(unsigned &packs, unsigned &pictures, unsigned &dumped, unsig
     dumped = ps2::gs::gpu::g_dumped_count.load();
     streamed = ps2::gs::gpu::g_streamed_count.load();
 }
+void set_water_drips(bool improved) { ps2::gs::gpu::g_drips.store(improved, std::memory_order_relaxed); }
+bool water_drips_available() { return ps2::gs::gpu::g_tex_overrides_enabled; }
 bool texture_replacing() { return ps2::gs::gpu::g_tex_overrides_enabled; }
 void watch_texture_override(std::uint64_t key) { ps2::gs::gpu::g_watched_key = key, ps2::gs::gpu::g_watched_uses = 0; }
 std::uint32_t texture_override_uses() { return ps2::gs::gpu::g_watched_uses.load(std::memory_order_relaxed); }
@@ -10673,6 +10736,33 @@ void set_lens_ui(float wet, float snow, float warm) {   // v0.10.68
     std::lock_guard<std::mutex> lock(ps2::gs::gpu::g_lens_mutex);
     float *f = &ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensFeelAt];
     f[0] = wet, f[1] = snow, f[2] = warm;
+}
+void set_lens_ui_beads(const float *beads, unsigned count) {   // v0.10.69
+    using namespace ps2::gs::gpu;
+    count = std::min<unsigned>(count, kLensUiBeads);
+    std::lock_guard<std::mutex> lock(g_lens_mutex);
+    if (count) std::memcpy(&g_lens[kLensUiBeadsAt], beads, count * 16u);
+    g_lens[kLensIceAt + 2] = static_cast<float>(count);
+}
+void set_lens_ui_ice(float ice, float grime) {
+    std::lock_guard<std::mutex> lock(ps2::gs::gpu::g_lens_mutex);
+    ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensIceAt] = ice, ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensIceAt + 1] = grime;
+}
+int lens_ui_corners(float box[2][4]) {
+    using namespace ps2::gs::gpu;
+    std::lock_guard<std::mutex> lock(g_lens_mutex);
+    std::uint32_t n = 0;
+    std::memcpy(&n, &g_lens[3], 4);
+    int have = 0;
+    for (std::uint32_t i = 0; i < std::min(n & 255u, kLensUi); ++i) {   // (the same pieces blit.wgsl ui_weather takes)
+        const float *b = &g_lens[4 + kLensDrops * 8 + i * 4];
+        const int side = b[2] < 0.30f ? 0 : b[0] > 0.60f ? 1 : -1;
+        if (side < 0 || !(b[3] > 0.90f)) continue;
+        float *o = box[side];
+        if (!((have >> side) & 1)) std::memcpy(o, b, 16), have |= 1 << side;
+        else o[0] = std::min(o[0], b[0]), o[1] = std::min(o[1], b[1]), o[2] = std::max(o[2], b[2]), o[3] = std::max(o[3], b[3]);
+    }
+    return have;
 }
 void set_lens_air(float dust, const float heat[12]) {   // v0.10.66
     std::lock_guard<std::mutex> lock(ps2::gs::gpu::g_lens_mutex);

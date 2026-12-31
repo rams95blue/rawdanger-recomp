@@ -6,6 +6,7 @@
 // window lays over the game's picture: the WebGPU present pass (runtime/src/gs/gpu/overlay.hpp) or the SDL renderer. The game itself,
 // its saved pictures and its save states never see it.
 
+#include "ui_water.hpp"
 #include <utility>
 #include <cstdint>
 #include <string>
@@ -23,6 +24,7 @@ bool game_font_loaded();
 int skin();
 // rawdanger-recomp: the size of the pop-ups (achievement, notes, the keys on screen): 0 small, 1 normal, 2 large, 3 huge
 void set_popup_size(int size);
+void set_menu_size(int size);   // v0.10.69: 0 normal, 1 large, 2 huge
 int popup_size();
 
 enum class Command {
@@ -37,6 +39,7 @@ enum class Command {
     graphics,      // rawdanger-recomp: the main menu's entry that opens the Graphics page
     widescreen,    // Graphics page: the game's widescreen option (its recomp.ini section with aspect = 16:9)
     menu_game_runs,   // Settings > Display: the game goes on behind this menu (off: it waits)
+    menu_size,        // v0.10.69: Settings > Display: how big this menu is
     popup_size,       // Settings > Display: the size of the pop-ups (small / normal / large / huge)
     frame_generation, // rawdanger-recomp (v0.10.5) Settings > Display: off / smooth / predict
     fps_limit,        // rawdanger-recomp (v0.10.7) Settings > Display: pictures a second with frame generation
@@ -51,6 +54,7 @@ enum class Command {
     wet_sheen,           // v0.10.33: Settings > Picture: soaked clothes glisten
     steady_speed,        // v0.10.65: Settings > Display: a lower resolution step while the graphics card cannot hold full speed
     rain_look,           // v0.10.65: Settings > Picture: more rain in the air and rings on the ground, or the game's own streaks alone
+    water_drips,         // v0.10.69: Settings > Picture: the drops that fall off wet people
     hand_light,          // v0.10.63: Settings > Picture: the flashlight's and lanterns' light, soft or the game's flat one
     crowd_cards,         // v0.10.62: Settings > Picture: the crowd's cut-out people stand upright or face the camera
     sound_quality,       // v0.10.33: Settings > Sound: the voices read on a curve or the PS2's line
@@ -85,6 +89,7 @@ enum class Command {
     mouse_speed,   // Settings > Controls: how far the camera turns for a move of the mouse
     mouse_invert,  // Settings > Controls: the mouse's up and down the other way round
     mouse_invert_x, // Settings > Controls: the mouse's left and right the other way round
+    wheel_click,    // v0.10.69: Settings > Camera: the middle button puts the zoom back
     mouse_wheel,    // v0.10.57: Settings > Camera: what the mouse wheel does (the walk keys' pace, the camera's distance, the field of view)
     language,      // rawdanger-recomp: restart the game in its other language (the launcher's other build; asked once, like Quit)
     back           // a page's Back line
@@ -108,6 +113,7 @@ struct Values {
     bool fullscreen = false;
     int widescreen = -1;           // the game's widescreen option: -1 the game has none, 0 off, 1 on
     bool menu_game_runs = true;    // the game goes on behind this menu
+    int menu_size = 1, wheel_click = 1, water_drips = -1;   // v0.10.69
     int popup_size = 1;            // 0 small, 1 normal, 2 large, 3 huge
     int field_of_view = 100;       // % of the game's
     int ambient_occlusion = 1;     // 0 off, 1 light, 2 strong
@@ -281,6 +287,8 @@ public:
         int label_size = 1, label_colour = 0, label_style = 0;   // small..huge; paper, white, yellow, orange, green, cyan; band, outline, shadow
         bool dots = false;               // v0.10.65: the notes' strips are left out: a dot at each named place
         float wet = 0, was = 0, snow = 0;   // v0.10.68: the weather on the sheet (lens_rain::ui_feel)
+        const ui_water::Sheet *water = nullptr;   // v0.10.69: where the sheet is soaked, stained, frozen, and the beads on it
+        float grime = 0;                 // v0.10.69: dust and soot on it
         bool hide_paper = false;         // v0.10.65: the drawing alone, without the note paper
         float label_range = 0;           // in the page's units; 0: every name on the sheet
     };
@@ -302,7 +310,7 @@ private:
     int settings_s_ = 0, settings_w_ = 0, settings_h_ = 0;
     bool native_ = false;   // the Settings panel's last size, so the Game tab has the same panel
     void draw_list(int window_width, int window_height, const Values &values, Picture &out);
-    int recomp_rows_ = 0;
+    int recomp_rows_ = 0, recomp_shown_ = 14, list_shown_ = 99;   // (v0.10.69: how many lines the panels have room for)
     std::vector<char> heading_;   // v0.10.57: set_recomp_headings
     void draw_recomp(int window_width, int window_height, const Values &values, Picture &out);
     int main_selected_ = 0;    // the main page's highlight while the keys page is shown

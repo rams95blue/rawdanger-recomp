@@ -2441,6 +2441,9 @@ bool camera_orbit_available() {
     return g_orbit.set && ld32(g_orbit.at) == (0x0C000000u | (((kHostCallBase + 4u * g_orbit.call) >> 2) & 0x03FFFFFFu));
 }
 void set_camera_orbit(bool on) { g_orbit_on = on; }
+bool reset_camera_zoom() {   // v0.10.69: (true when there was a zoom to take back)
+    return camera_orbit_available() && std::fabs(g_orbit_zoom.exchange(0.0f, std::memory_order_relaxed)) > 0.001f;
+}
 bool add_camera_zoom(float step) {
     if (!camera_orbit_available() || !g_orbit_on.load(std::memory_order_relaxed)) return false;
     float was = g_orbit_zoom.load(std::memory_order_relaxed);

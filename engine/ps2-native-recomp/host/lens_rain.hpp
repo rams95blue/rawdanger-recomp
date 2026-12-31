@@ -10,7 +10,7 @@ void set_splashes(bool on);  // v0.10.66: also from water near the camera
 std::string water_text();    // what water is near, for Settings > Debug
 std::string near_text();     // v0.10.66: the game's effects near the camera, and what they do to the lens
 // v0.10.68: what the weather does to the player's things (0 ... 1): wet, snow lying on them, a fire's warmth, how wet they have been
-struct UiFeel { float wet, snow, warm, was; };
+struct UiFeel { float wet, snow, warm, was, ice, grime; };   // (v0.10.69: ice on them, dust and soot)
 UiFeel ui_feel();
 void set_ui_weather(bool on);
 std::string ui_text();

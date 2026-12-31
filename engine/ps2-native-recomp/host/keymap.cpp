@@ -47,7 +47,7 @@ constexpr Info kInfo[ActionCount] = {
     {"start", "Start and Select"},
     {"select", ""},
     {"roll", "roll: while it is held, the walk keys push the right stick as well (for games that evade with the right stick; in Raw\n# Danger the right stick is the camera, so none by default)"},
-    {"rage", "one key that presses L3 and R3 together"},
+    {"rage", "one key that presses L3 and R3 together (Raw Danger has no use for it, so none by default)"},
     {"map", "the map (presses R3, which opens the map while playing)"},
     {"help", "a key that shows the key card at once (none by default: F1 opens the quick menu, whose Keys entry shows the card)"},
     {"menu", "another key for the quick menu (none by default: F1 opens it; on a controller: hold Select, then press Start, or press the Guide button)"},
@@ -495,6 +495,12 @@ std::string with_post_effect(const std::string &file_text, int which, int value)
     if (which < 0 || which >= 6) return file_text;
     return with_line(file_text, kPostKeys[which], std::string(kPostLines[which]) + " = " + post_effect_value(which, value));
 }
+std::string with_menu_size(const std::string &file_text, int size) {
+    static const char *const kNames[] = {"normal", "large", "huge"};
+    return with_line(file_text, "menusize", std::string("menu_size = ") + kNames[std::clamp(size, 0, 2)]);
+}
+std::string with_wheel_click(const std::string &file_text, int resets) { return with_line(file_text, "wheelclick", std::string("wheel_click = ") + (resets ? "reset" : "off")); }
+std::string with_water_drips(const std::string &file_text, int improved) { return with_line(file_text, "waterdrips", std::string("water_drips = ") + (improved ? "improved" : "game")); }
 std::string with_popup_size(const std::string &file_text, int size) {
     static const char *const kNames[] = {"small", "normal", "large", "huge"};
     return with_line(file_text, "popupsize", std::string("popup_size = ") + kNames[size < 0 ? 0 : size > 3 ? 3 : size]);
@@ -656,7 +662,7 @@ bool is_guide(PadBind bind) { return bind.kind == PadBindKind::Button && bind.co
 
 std::string pad_row_refusal(int action) {
     if (action >= LeftUp && action <= RightRight) return std::string(action_label(action)) + ": the controller's own stick does this.";
-    if (action == Roll) return "Roll is for the keyboard only.";
+    if (action == Roll) return "This one is for the keyboard only.";
     return action < 0 || action >= kChangeableCount ? "Not a button of the controller." : "";
 }
 
@@ -1329,6 +1335,28 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("field_of_view is ps2 or degrees across, from 30 to 130 (\"90 deg\"), ignored");
             continue;
         }
+        if (name == "menusize") {
+            const std::string v = squash(value);
+            if (v == "normal" || v == "small" || v == "0") config.menu_size = 0;
+            else if (v == "large" || v == "1") config.menu_size = 1;
+            else if (v == "huge" || v == "2") config.menu_size = 2;
+            else bad("menu_size is normal, large or huge, ignored");
+            continue;
+        }
+        if (name == "wheelclick") {
+            const std::string v = squash(value);
+            if (v == "reset" || v == "on" || v == "1") config.wheel_click = 1;
+            else if (v == "off" || v == "none" || v == "0") config.wheel_click = 0;
+            else bad("wheel_click is reset or off, ignored");
+            continue;
+        }
+        if (name == "waterdrips") {
+            const std::string v = squash(value);
+            if (v == "improved" || v == "on" || v == "1") config.water_drips = 1;
+            else if (v == "game" || v == "off" || v == "0") config.water_drips = 0;
+            else bad("water_drips is improved or game, ignored");
+            continue;
+        }
         if (name == "popupsize") {
             const std::string v = squash(value);
             if (v == "small" || v == "0") config.popup_size = 0;
@@ -1733,8 +1761,8 @@ const char *action_label(int action) {
     static const char *const labels[kChangeableCount] = {
         "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Left stick Up", "Left stick Down", "Left stick Left", "Left stick Right",
         "Right stick Up", "Right stick Down", "Right stick Left", "Right stick Right", "OK / walk (Cross)", "Act: talk, take (Circle)", "Square",
-        "Look first-person (Triangle)", "Shout (L1)", "Brace, crawl (R1)", "Camera behind (L2)", "R2", "L3", "R3", "Pause (Start)", "Select", "Roll",
-        "Rage (L3 + R3)", "Map (R3)"};
+        "Look first-person (Triangle)", "Shout (L1)", "Brace, crawl (R1)", "Camera behind (L2)", "R2", "L3", "R3", "Pause (Start)", "Select", "Walk keys turn too",
+        "L3 + R3 together", "Map (R3)"};   // (v0.10.69: these two were "Roll" and "Rage", named after another game)
     return action >= 0 && action < kChangeableCount ? labels[action] : action_name(action);
 }
 

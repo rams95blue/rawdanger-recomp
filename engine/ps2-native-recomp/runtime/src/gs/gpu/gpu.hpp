@@ -49,6 +49,7 @@ void set_frame_generation_fill_before(bool on);
 bool frame_generation_fill_before();
 bool frame_generation_hud_mask();
 void interp_mark(const float *data, int n);
+bool frame_generation_rests();   // v0.10.69: the game makes every picture itself: nothing is copied or noted for made ones
 void interp_objects(const float *data, int n, const std::uint64_t *stats);
 void set_frame_generation_objects(bool on);
 bool frame_generation_objects();

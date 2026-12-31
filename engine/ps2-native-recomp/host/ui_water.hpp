@@ -1,0 +1,23 @@
+#pragma once
+// rawdanger-recomp v0.10.69: the water, snow melt and ice that live on the player's things: the live map's sheet and the game's HUD
+// (see ui_water.cpp). Stepped on the game's thread (lens_rain::feel), read by the window's.
+#include <array>
+#include <cstdint>
+#include <vector>
+namespace ui_water {
+constexpr int kGrid = 96;   // the sheet's cells across and down
+struct Bead { float x, y, r, ice, seed, vel; };   // on the sheet: 0 ... 1 across and down, the radius a share of its height
+struct Sheet {
+    std::uint32_t serial = 0;          // goes up when something on it has changed enough to be painted again
+    bool any = false;                  // there is something to paint
+    std::array<float, kGrid * kGrid> soak{}, stain{}, frost{};
+    std::vector<Bead> beads;
+};
+struct Weather {
+    float wet = 0, was = 0, heat = 0, cold = 0, falling = 0;   // 0 ... 1: how wet his things are, have been; a fire; frost in the air; how hard water comes down
+};
+void step(const Weather &w, float seconds);
+void clear();
+std::uint32_t serial();
+bool sheet(Sheet &out);   // a copy for the painter; false: dry, nothing to paint
+}

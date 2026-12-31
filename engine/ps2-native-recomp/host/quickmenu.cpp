@@ -121,15 +121,15 @@ constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F3", "F4", "", ""};
 // Settings: one page, six tabs (the Game and Debug tabs list rows the window fills: the game's own options, the test switches)
 constexpr const char *kTabNames[Menu::kTabs] = {"DISPLAY", "PICTURE", "SOUND", "CAMERA", "CONTROLS", "GAME", "DEBUG"};
 constexpr int kAchievementRows = 7;   // rawdanger-recomp: achievements lines shown at a time (bigger panel)
-constexpr Command kDisplay[] = {Command::scale, Command::steady_speed, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::popup_size, Command::back};
-constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "", "F11", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
+constexpr Command kDisplay[] = {Command::scale, Command::steady_speed, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::menu_size, Command::popup_size, Command::back};
+constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "", "F11", "", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
 // v0.10.33: grouped by use: the picture's look, the sound, the camera (both views and the mouse), then the controls (keys, driving)
-constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::hand_light, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::lens_splash, Command::lens_size, Command::ui_weather, Command::back};
-constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::water_drips, Command::hand_light, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::lens_splash, Command::lens_size, Command::ui_weather, Command::back};
+constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::sound_space, Command::subtitles, Command::ai_voices, Command::back};
 constexpr const char *kSoundKeys[] = {"", "", "", "", "", "", "Esc"};
-constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::mouse_wheel, Command::back};
-constexpr const char *kCameraKeys[] = {"", "", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::mouse_wheel, Command::wheel_click, Command::back};
+constexpr const char *kCameraKeys[] = {"", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kControls[] = {Command::change_keys, Command::keys_on_screen, Command::drive_steer, Command::drive_back, Command::boat_steer, Command::key_prompts, Command::back};
 constexpr const char *kControlsKeys[] = {"", "F10", "", "", "", "", "Esc"};
 // rawdanger-recomp (v0.10.29): each page's labels line up with its rows (the upstream merge shifted the Display page's by one)
@@ -403,13 +403,31 @@ void set_skin(int skin) {
 int skin() { return g_skin; }
 
 namespace {
-int g_popup = 1;
+int g_popup = 1, g_menu_size = 1;
 // a pop-up's size: its own size for the window (s, font pixels), times 3/4, 1, 3/2 or 2
 int popup_scale(int s) {
     static const int kTimes4[] = {3, 4, 6, 8};
     return std::max(1, (s * kTimes4[std::clamp(g_popup, 0, 3)] + 2) / 4);
 }
+// v0.10.69 (a recording: "make the F1 gui larger on screen, add a option for it, right now it's tiny"): how many window pixels a font pixel
+// of the menu's panels is. Normal: what fits in 80 % of the window's height; large: in nearly all of it; huge: one more, and the lists show
+// fewer lines at a time. `shown`: lines shown of `rows` (at least 6), each row_h font pixels, over rest_h of everything else
+int panel_scale(int window_width, int window_height, int units_w, int rest_h, int row_h, int rows, int &shown) {
+    const int tall = g_menu_size == 0 ? window_height * 4 / 5 : window_height * 97 / 100, wide = g_menu_size == 0 ? window_width * 23 / 25 : window_width * 97 / 100;
+    // (a list longer than 20 lines scrolls: v0.10.68's Picture tab, 26 lines, had pushed every tab down to the smallest letters)
+    int s = std::clamp(std::min(tall / (rest_h + std::min(rows, 20) * row_h), wide / units_w), 1, 8);
+    shown = std::clamp((tall / s - rest_h) / row_h, 1, rows);
+    if (g_menu_size == 0) return s;
+    // large takes a step up when at least two thirds of the lines still show at once; huge up to two steps, down to six lines
+    const int least = std::min(rows, g_menu_size == 2 ? 6 : rows - rows / 3);
+    for (int up = g_menu_size == 2 ? 2 : 1; up > 0; --up) {
+        const int more = std::min(s + up, 8), fits = (tall / more - rest_h) / row_h;
+        if (more > s && more * units_w <= wide && fits >= least) { shown = std::min(rows, fits); return more; }
+    }
+    return s;
+}
 }  // namespace
+void set_menu_size(int size) { g_menu_size = std::clamp(size, 0, 2); }
 void set_popup_size(int size) { g_popup = std::clamp(size, 0, 3); }
 int popup_size() { return g_popup; }
 
@@ -423,6 +441,9 @@ const char *entry_hint(Command c) {
     case Command::fps_limit: return "The most pictures a second with frame generation on";
     case Command::menu_game_runs: return "The game goes on while this menu is open";
     case Command::pause_unfocused: return "The game waits while another window is in front";
+    case Command::menu_size: return "How big this menu is on the screen";
+    case Command::water_drips: return "The drops that fall off wet people: small clear drops, or the game's";
+    case Command::wheel_click: return "A click of the wheel puts the camera's zoom back";
     case Command::popup_size: return "The size of achievements, notes and key hints";
     case Command::look: return "How the picture is enlarged to the window (F2)";
     case Command::sharp_2d: return "How the game's texts and 2D art are smoothed";
@@ -534,6 +555,11 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::contact_shadows: return std::string("Contact shadows:  < ") + keymap::post_effect_value(4, v.post[4]) + " >";
     case Command::hero_shadow: return std::string("Characters' shadows:  < ") + (v.post[5] == 0 ? "the game's" : keymap::post_effect_value(5, v.post[5])) + " >";
     case Command::filter_pass: return std::string("  drawn:  < ") + (v.filter_pass ? "one GPU pass" : "the game's draws (slow)") + " >";
+    case Command::menu_size: return std::string("Size of this menu:  < ") + (v.menu_size == 0 ? "normal" : v.menu_size == 2 ? "huge" : "large") + " >";
+    case Command::wheel_click: return std::string("Click of the wheel:  < ") + (v.wheel_click ? "resets the zoom" : "nothing") + " >";
+    case Command::water_drips:
+        if (v.water_drips < 0) return "Water dripping off people: not in this game";
+        return std::string("Water dripping off people:  < ") + (v.water_drips ? "improved" : "the game's") + " >";
     case Command::popup_size: {
         static const char *const kSizes[] = {"small", "normal", "large", "huge"};
         return std::string("Pop-up size:  < ") + kSizes[std::clamp(v.popup_size, 0, 3)] + " >";
@@ -907,7 +933,7 @@ Command Menu::side() const {
     return c == Command::look || c == Command::scale || c == Command::graphics_api || c == Command::frame_generation || c == Command::fps_limit || c == Command::sharp_2d || c == Command::fullscreen || c == Command::widescreen || c == Command::pause_unfocused || c == Command::menu_game_runs ||
                    c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::lens_size || c == Command::lens_splash || c == Command::ui_weather || c == Command::antialias || c == Command::menu_skin ||
                    c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
-                   c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::mouse_wheel || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
+                   c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::mouse_wheel || c == Command::menu_size || c == Command::wheel_click || c == Command::water_drips || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
                    c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::boat_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::rain_look || c == Command::steady_speed || c == Command::crowd_cards || c == Command::hand_light || c == Command::sound_quality || c == Command::sound_space ||
                    c == Command::bloom || c == Command::depth_of_field || c == Command::motion_blur || c == Command::colour_grade || c == Command::contact_shadows ||
                    c == Command::hero_shadow
@@ -927,7 +953,7 @@ bool Menu::select_at(int x, int y) {
         return false;
     }
     if (page_ == Page::recomp || page_ == Page::achievements || (page_ == Page::graphics && tab_ >= kGameTab)) {
-        const int shown = std::min(recomp_rows_, page_ == Page::achievements ? kAchievementRows : 14);
+        const int shown = std::min(recomp_rows_, recomp_shown_);
         if (entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_ || y < rows_y_ || y >= rows_y_ + (shown + 1) * entry_h_) return false;
         const int slot = (y - rows_y_) / entry_h_;
         selected_ = slot < shown ? top_ + slot : recomp_rows_;
@@ -943,8 +969,8 @@ bool Menu::select_at(int x, int y) {
         selected_ = now;
         return true;
     }
-    if (entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_ || y < entry_y_ || y >= entry_y_ + count() * entry_h_) return false;
-    const int now = (y - entry_y_) / entry_h_;
+    if (entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_ || y < entry_y_ || y >= entry_y_ + std::min(count(), list_shown_) * entry_h_) return false;
+    const int now = (y - entry_y_) / entry_h_ + (page_ == Page::graphics ? top_ : 0);
     if (now != selected_) quit_armed_ = false;
     selected_ = now;
     return true;
@@ -961,7 +987,8 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
     const int pad = 8, bar_h = 12, bar_pad = 5, label_chars = 18, keys_chars = 30;
     const int units_w = 2 * pad + 2 * bar_pad + kKeysPageChars * 6;
     const int units_h = pad + 8 + 12 + shown * bar_h + 3 + 2 * bar_h + 11 + 12 + 12 + 8 + pad;
-    const int s = std::clamp(std::min(window_height * 4 / 5 / units_h, window_width * 23 / 25 / units_w), 1, 6);
+    int fits = shown;
+    const int s = panel_scale(window_width, window_height, units_w, units_h - shown * bar_h, bar_h, shown, fits) - (fits < shown ? 1 : 0);   // (this list scrolls already)
     out.width = units_w * s;
     out.height = units_h * s;
     out.x = std::max(0, (window_width - out.width) / 2);
@@ -1051,17 +1078,25 @@ void Menu::draw_recomp(int window_width, int window_height, const Values &values
     const int all = recomp_rows_;
     // long lists scroll: the highlighted line stays in view
     // the achievements show fewer lines at a time, so the panel (and its pictures) can be drawn bigger
-    const int shown_max = ach ? kAchievementRows : 14;
+    const int pad = 8, bar_h = ach ? 18 : 12, bar_pad = 5, chars = 62;
+    const int units_w = 2 * pad + 2 * bar_pad + chars * 6;
+    const int rest_h = pad + 8 + 12 + (ach ? 8 : 0) + (tabs ? 16 : 0) + bar_h + 3 + 11 + (details ? 24 : 0) + 12 + 12 + 12 + 8 + pad;
+    int shown_max = ach ? kAchievementRows : 14;
+    int s = 1;
+    if (tabs && settings_s_ > 0) {   // (in the very panel of the other tabs: as many lines as it has room for)
+        s = settings_s_;
+        shown_max = std::max(4, (settings_h_ / s - rest_h - 6) / bar_h);
+    } else {
+        s = panel_scale(window_width, window_height, units_w, rest_h + (tabs ? 6 : 0), bar_h, std::max(1, std::min(shown_max, all)), shown_max);
+    }
+    recomp_shown_ = shown_max;
     if (selected_ < all) {
         if (selected_ < top_) top_ = selected_;
         if (selected_ >= top_ + shown_max) top_ = selected_ - shown_max + 1;
     }
     top_ = std::clamp(top_, 0, std::max(0, all - shown_max));
     const int n = std::min(all, shown_max);
-    const int pad = 8, bar_h = ach ? 18 : 12, bar_pad = 5, chars = 62;
-    const int units_w = 2 * pad + 2 * bar_pad + chars * 6;
-    const int units_h = pad + 8 + 12 + (ach ? 8 : 0) + (tabs ? 16 : 0) + (n + 1) * bar_h + 3 + 11 + (details ? 24 : 0) + 12 + 12 + 12 + 8 + pad;
-    int s = std::clamp(std::min(window_height * 4 / 5 / units_h, window_width * 23 / 25 / units_w), 1, 6);
+    const int units_h = rest_h + std::max(n, 1) * bar_h;
     out.width = units_w * s;
     out.height = units_h * s;
     // Settings > Game: the very panel of the other tabs (size, hazard tape, title), so switching tabs does not make it jump
@@ -1140,9 +1175,16 @@ void Menu::draw_recomp(int window_width, int window_height, const Values &values
             }
             tx = ix + size + 4 * s;
         }
-        const std::size_t room = static_cast<std::size_t>(ach ? 36 : 40);
+        const std::size_t room = static_cast<std::size_t>(ach ? 36 : right.size() <= 14 ? 48 : 40);
         c.text(tx, y + (bar_h - 8) / 2 * s, s, left.size() > room ? left.substr(0, room - 3) + "..." : left, color);
-        if (!right.empty()) c.text(out.width - text_x - shown_text_width(s, right), y + (bar_h - 8) / 2 * s, s, right, lit ? kBarDim : color);
+        // v0.10.69: a value too long for what the name leaves is cut, not drawn over it (it is whole in the text below the list)
+        std::string value = right;
+        const int free_w = out.width - text_x - tx - shown_text_width(s, left.size() > room ? left.substr(0, room) : left) - 8 * s;
+        if (shown_text_width(s, value) > free_w && value.size() > 4) {
+            while (value.size() > 4 && shown_text_width(s, value + "...") > free_w) value.pop_back();
+            value += "...";
+        }
+        if (!right.empty()) c.text(out.width - text_x - shown_text_width(s, value), y + (bar_h - 8) / 2 * s, s, value, lit ? kBarDim : color);
         y += bar_h * s;
     };
     if (n == 0)
@@ -1230,8 +1272,20 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
     }
     // v0.10.33: the width after every tab's widest row (it was taken before, so long rows and their values ran off the panel)
     const int units_w = 2 * pad + 2 * bar_pad + static_cast<int>(chars) * 6;
-    const int units_h = tape_h + pad + 8 + 12 + (gfx ? 16 : 0) + rows * bar_h + 11 + 8 + 4 + 8 + pad;
-    const int s = std::clamp(std::min(window_height * 4 / 5 / units_h, window_width * 23 / 25 / units_w), 1, 6);
+    const int rest_h = tape_h + pad + 8 + 12 + (gfx ? 16 : 0) + 11 + 8 + 4 + 8 + pad;
+    int shown = rows;
+    const int s = gfx ? panel_scale(window_width, window_height, units_w, rest_h, bar_h, rows, shown)
+                      : std::clamp(std::min(window_height * (g_menu_size == 0 ? 80 : g_menu_size == 1 ? 90 : 97) / 100 / (rest_h + rows * bar_h), window_width * 23 / 25 / units_w), 1, g_menu_size == 0 ? 6 : 8);
+    rows = shown;   // (the panel's room; a longer tab scrolls)
+    list_shown_ = shown;
+    const int units_h = rest_h + rows * bar_h;
+    int first = 0;
+    if (gfx) {
+        if (selected_ < top_) top_ = selected_;
+        if (selected_ >= top_ + shown) top_ = selected_ - shown + 1;
+        first = top_ = std::clamp(top_, 0, std::max(0, n - shown));
+    }
+    const int last = std::min(n, first + shown);
     out.width = units_w * s;
     out.height = units_h * s;
     out.x = std::max(0, (window_width - out.width) / 2);
@@ -1265,7 +1319,11 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
     entry_w_ = out.width - 2 * pad * s;
     entry_h_ = bar_h * s;
     arrow_lo_.assign(static_cast<std::size_t>(n), -1), arrow_mid_.assign(static_cast<std::size_t>(n), -1), arrow_top_ = 0;
-    for (int i = 0; i < n; ++i) {
+    if (last - first < n) {   // where in the list this is
+        const std::string where = std::to_string(first + 1) + "-" + std::to_string(last) + " of " + std::to_string(n);
+        c.text(out.width - (pad + bar_pad) * s - shown_text_width(s, where), (tape_h + pad) * s, s, where, kDim);
+    }
+    for (int i = first; i < last; ++i) {
         if (const std::size_t lo = lines[i].find("< "), hi = lines[i].rfind(" >"); lo != std::string::npos && hi != std::string::npos && hi > lo) {
             const int x0 = out.x + (pad + bar_pad) * s;
             arrow_lo_[static_cast<std::size_t>(i)] = x0 + shown_text_width(s, lines[i].substr(0, lo));
@@ -1286,7 +1344,7 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
         c.text(out.width - (pad + bar_pad) * s - static_cast<int>(key.size()) * 6 * s + s, y + 3 * s, s, key, lit ? (quit ? kText : kBarDim) : kDim);
         y += bar_h * s;
     }
-    y += (rows - n) * bar_h * s;   // Settings: the room of a longer tab
+    y += (rows - (last - first)) * bar_h * s;   // Settings: the room of a longer tab
     y += 5 * s;
     c.fill(pad * s, y, out.width - 2 * pad * s, std::max(1, s / 2), kFrame);
     y += 6 * s;
@@ -1548,7 +1606,7 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
     // v0.10.68 (asked: "the minimap paper becomes wet with increments when the player is on the rain or in a wet context"): the sheet is out in
     // the weather. Water comes in from its edges and in spots, darkens it, makes it wavy and lets the pencil run a little; the edge of each stain
     // stays as a pale brown line when it dries; beads stand on it, and snow lies along its top. The hero, the names and the title are drawn after.
-    const float wet = m.hide_paper ? 0.0f : std::clamp(m.wet, 0.0f, 1.0f), was = m.hide_paper ? 0.0f : std::clamp(std::max(m.was, m.wet), 0.0f, 1.0f), snow = std::clamp(m.snow, 0.0f, 1.0f);
+    const float snow = std::clamp(m.snow, 0.0f, 1.0f);
     const auto hash = [](int x, int y, int k) {
         std::uint32_t h = static_cast<std::uint32_t>(x) * 374761393u + static_cast<std::uint32_t>(y) * 668265263u + static_cast<std::uint32_t>(k) * 2147483647u;
         h = (h ^ (h >> 13)) * 1274126177u;
@@ -1562,19 +1620,30 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
         return (hash(xi, yi, k) * (1 - u) + hash(xi + 1, yi, k) * u) * (1 - v) + (hash(xi, yi + 1, k) * (1 - u) + hash(xi + 1, yi + 1, k) * u) * v;
     };
     const auto step01 = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3 - 2 * t); };
-    struct Soak { float wet, rim, old, wave; };
+    // v0.10.69 (a recording: "make the wet spot dynamic on the minimap"): where it is soaked, stained and frozen comes from the water that lives
+    // on the sheet (ui_water.cpp), a grid laid smoothly over it
+    const ui_water::Sheet *water = !m.hide_paper && m.water && m.water->any ? m.water : nullptr;
+    struct Soak { float wet, rim, old, wave, ice, raw; };
     const auto soak_at = [&](float u, float v) {   // (u, v: 0 ... 1 over the sheet)
-        const float edge = std::min(std::min(u, 1 - u), std::min(v, 1 - v));
-        const float f = 0.04f + 0.50f * noise(u * 4.2f, v * 4.2f, 1) + 0.28f * noise(u * 10.0f, v * 10.0f, 2) + 0.16f * noise(u * 27.0f, v * 27.0f, 3) - 0.30f * std::exp(-edge * 11.0f);
-        const float in = wet * 1.08f - f, then = was * 1.08f - f;
-        const float wave = noise(u * 5.0f + 0.35f, v * 3.0f + 0.2f, 4) - noise(u * 5.0f, v * 3.0f, 4) + 0.5f * (noise(u * 11.0f + 0.3f, v * 9.0f + 0.3f, 5) - noise(u * 11.0f, v * 9.0f, 5));
-        return Soak{step01(-0.015f, 0.05f, in), std::exp(-in * in / 0.0007f) * (wet > 0.01f ? 1.0f : 0.0f), was > wet + 0.01f ? std::exp(-then * then / 0.0006f) : 0.0f, wave};
+        constexpr int kG = ui_water::kGrid;
+        const float gx = std::clamp(u * kG - 0.5f, 0.0f, kG - 1.001f), gy = std::clamp(v * kG - 0.5f, 0.0f, kG - 1.001f);
+        const int x = static_cast<int>(gx), y = static_cast<int>(gy), o = y * kG + x;
+        const float fu = gx - x, fv = gy - y;
+        const auto lay = [&](const std::array<float, kG * kG> &f, float &dx, float &dy) {
+            const float a = f[o], b = f[o + 1], c = f[o + kG], d = f[o + kG + 1];
+            dx = (b - a) * (1 - fv) + (d - c) * fv, dy = (c - a) * (1 - fu) + (d - b) * fu;
+            return a + (b - a) * fu + (c - a) * fv + (a - b - c + d) * fu * fv;
+        };
+        float dx, dy, sx, sy, no;
+        const float s = lay(water->soak, dx, dy), old = lay(water->stain, sx, sy), ice = lay(water->frost, no, no);
+        const float in = step01(0.10f, 0.38f, s), front = std::exp(-(s - 0.20f) * (s - 0.20f) / 0.006f) * std::min(1.0f, std::sqrt(dx * dx + dy * dy) * 7.0f);
+        return Soak{in, front, old, std::clamp((dx + dy) * 2.2f, -0.5f, 0.5f), ice, s};
     };
     for (int j = 0; j < ph; ++j)
         for (int i = 0; i < pw; ++i) {
             float base[4];
             Soak soak{};
-            if (was > 0.01f) soak = soak_at((i + 0.5f) / pw, (j + 0.5f) / ph);
+            if (water) soak = soak_at((i + 0.5f) / pw, (j + 0.5f) / ph);
             if (have_paper) {
                 sample(*m.paper, m.paper_w, m.paper_h, (i + 0.5f) / sc, (j + 0.5f) / sc, base);
             } else {
@@ -1602,8 +1671,14 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
             }
             if (base[3] < 1.0f) continue;
             float col[3] = {base[0], base[1], base[2]};   // premultiplied by the sheet's alpha
-            if (was > 0.01f) {
-                const float dark = 1.0f - 0.34f * soak.wet - 0.16f * soak.rim, wavy = 1.0f + soak.wave * (0.85f * soak.wet + 0.35f * was);
+            if (m.grime > 0.02f) {   // v0.10.69: dust and soot settle on it, thicker towards the folds and the rim
+                const float su = (i + 0.5f) / pw, sv = (j + 0.5f) / ph, fold = std::min(std::min(std::fabs(su - 0.5f), std::min(su, 1 - su)), std::min(sv, 1 - sv));
+                const float g = std::clamp(m.grime * (0.25f + 0.75f * noise(su * 6.0f, sv * 6.0f, 31)) * (0.45f + 0.55f * std::exp(-fold * 9.0f)) + (noise(su * 70.0f, sv * 70.0f, 32) > 1.0f - 0.22f * m.grime ? 0.35f * m.grime : 0.0f), 0.0f, 0.75f);
+                const float tone[3] = {70.0f, 63.0f, 56.0f};
+                for (int c = 0; c < 3; ++c) col[c] += (tone[c] * base[3] / 255.0f - col[c]) * g * 0.8f;
+            }
+            if (water) {
+                const float dark = 1.0f - (0.24f * soak.wet + 0.16f * std::min(soak.raw, 1.0f)) * (1.0f - 0.7f * soak.ice) - 0.13f * soak.rim, wavy = 1.0f + soak.wave * (0.85f * soak.wet + 0.25f);
                 const float tint[3] = {1.0f - 0.05f * soak.wet - 0.02f * soak.old, 1.0f - 0.01f * soak.wet - 0.09f * soak.old, 1.0f + 0.03f * soak.wet - 0.22f * soak.old};
                 for (int c = 0; c < 3; ++c) col[c] = std::clamp(col[c] * dark * wavy * tint[c] * (1.0f - 0.10f * soak.old), 0.0f, base[3]);
             }
@@ -1622,15 +1697,23 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
                 const float ia = ink[3] / 255.0f;
                 for (int c = 0; c < 3; ++c) col[c] = ink[c] + col[c] * (1.0f - ia);
             }
-            if (base[3] > 250.0f && wet > 0.02f) {   // beads standing on it
-                const float cell = ph / 15.0f, gx = (i + 0.5f) / cell, gy = (j + 0.5f) / cell;
-                const int cx = static_cast<int>(gx), cy = static_cast<int>(gy);
-                if (hash(cx, cy, 11) < wet * 0.60f) {
-                    const float r = (0.09f + 0.20f * hash(cx, cy, 12) * hash(cx, cy, 13)) * std::min(1.0f, wet * 2.5f);
-                    const float qx = (gx - cx - 0.32f - 0.36f * hash(cx, cy, 14)) / r, qy = (gy - cy - 0.32f - 0.36f * hash(cx, cy, 15)) / r, d = std::sqrt(qx * qx + qy * qy);
-                    const float body = 1.0f - step01(0.78f, 1.08f, d), glint = 1.0f - step01(0.05f, 0.42f, std::hypot(qx + 0.36f, qy + 0.42f)), under = step01(0.95f, 1.12f, d) * (1.0f - step01(1.12f, 1.5f, d)) * step01(-0.2f, 0.8f, qy);
-                    for (int c = 0; c < 3; ++c) col[c] = std::clamp(col[c] * (1.0f + body * (0.34f * qy * d - 0.06f) - 0.22f * under) + glint * body * (c == 2 ? 120.0f : 108.0f), 0.0f, base[3]);
-                }
+            if (soak.ice > 0.03f) {   // v0.10.69: frost: plates of short crystals, each plate lying its own way; thick at the rim, thin over the drawing
+                const float su = (i + 0.5f) / ph, sv = (j + 0.5f) / ph, gx = su * 7.0f + 1.1f * (noise(su * 9.0f, sv * 9.0f, 44) - 0.5f), gy = sv * 7.0f + 1.1f * (noise(su * 9.0f, sv * 9.0f, 45) - 0.5f);
+                const int cx = static_cast<int>(std::floor(gx)), cy = static_cast<int>(std::floor(gy));
+                float f1 = 9.0f, f2 = 9.0f, lie[2] = {0.0f, 0.0f};
+                for (int q = -1; q <= 1; ++q)
+                    for (int p = -1; p <= 1; ++p) {
+                        const float d = std::hypot(cx + p + hash(cx + p, cy + q, 46) - gx, cy + q + hash(cx + p, cy + q, 47) - gy), a = 3.14159f * hash(cx + p, cy + q, 48);
+                        if (d < f1) f2 = f1, lie[1] = lie[0], f1 = d, lie[0] = a; else if (d < f2) f2 = d, lie[1] = a;
+                    }
+                const auto fibre_at = [&](float a) {
+                    const float c = std::cos(a), s2 = std::sin(a), a1 = su * c + sv * s2, a2 = sv * c - su * s2;
+                    return 0.6f * noise(a1 * 14.0f, a2 * 58.0f, 42) + 0.4f * noise(a1 * 34.0f, a2 * 120.0f, 43);
+                };
+                const float over = 0.5f * (1.0f - step01(0.0f, 0.35f, f2 - f1)), one = fibre_at(lie[0]), fibre = over > 0.02f ? one + (fibre_at(lie[1]) - one) * over : one;
+                const float edge = std::min(std::min(su * ph / pw, 1.0f - su * ph / pw), std::min(sv, 1.0f - sv)), thick = 0.38f + 0.62f * std::exp(-edge * 13.0f);
+                const float body = step01(0.30f, 0.95f, soak.ice * 1.05f + (fibre - 0.5f) * 0.9f) * thick, tone[3] = {186.0f, 204.0f, 226.0f};
+                for (int c = 0; c < 3; ++c) col[c] += (std::min(255.0f, tone[c] * (0.70f + 0.45f * fibre)) * base[3] / 255.0f - col[c]) * body * 0.85f;
             }
             if (base[3] > 250.0f && snow > 0.02f) {   // snow along its top edge and in the corners, a few flakes elsewhere
                 const float su = (i + 0.5f) / pw, sv = (j + 0.5f) / ph, lump = noise(su * 6.0f, 0.5f, 16) * 0.55f + noise(su * 15.0f, 0.5f, 17) * 0.30f + noise(su * 41.0f, sv * 41.0f, 21) * 0.15f;
@@ -1656,6 +1739,38 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
                 rgba(static_cast<int>(col[0] / std::max(a, 1e-3f)), static_cast<int>(col[1] / std::max(a, 1e-3f)),
                      static_cast<int>(col[2] / std::max(a, 1e-3f)), oa);
         }
+    // the beads standing on it: each a little lens over what is drawn below it, dark at its upper rim, lit at its lower one, with its shadow
+    if (water && !water->beads.empty()) {
+        const std::vector<std::uint32_t> under = out.rgba;
+        for (const ui_water::Bead &b : water->beads) {
+            const float r = b.r * ph, bx = b.x * pw, by = b.y * ph, tall = 1.0f + std::min(0.9f, b.vel * 7.0f);
+            if (r < 0.7f) continue;
+            for (int j = std::max(0, static_cast<int>(by - r * tall - 2)); j < std::min(ph, static_cast<int>(by + r * 1.7f + 2)); ++j)
+                for (int i = std::max(0, static_cast<int>(bx - r - 2)); i < std::min(pw, static_cast<int>(bx + r * 1.5f + 2)); ++i) {
+                    std::uint32_t &px = out.rgba[static_cast<std::size_t>(j) * pw + i];
+                    if ((px >> 24) < 200) continue;
+                    float qx = (i + 0.5f - bx) / r, qy = (j + 0.5f - by) / r;
+                    const float sd = std::hypot(qx - 0.18f, qy - 0.30f);
+                    if (qy < 0) qy /= tall, qx *= 1.0f + (tall - 1.0f) * 0.8f * std::min(-qy, 1.0f);
+                    const float lean = std::atan2(qy, qx), shape = 1.0f + 0.07f * std::cos(2 * lean + b.seed * 43.0f) + 0.04f * std::cos(3 * lean + b.seed * 71.0f), d = std::hypot(qx, qy) / shape;
+                    const float body = 1.0f - step01(1.0f - 1.2f / std::max(r, 1.3f), 1.0f + 0.5f / std::max(r, 1.0f), d), shadow = (1.0f - body) * (1.0f - step01(0.75f, 1.25f, sd)) * 0.30f;
+                    if (body <= 0.0f && shadow <= 0.0f) continue;
+                    const float bend = 0.55f * d * d;
+                    const int ui = std::clamp(static_cast<int>(bx + qx * r * (1.0f - bend)), 0, pw - 1), uj = std::clamp(static_cast<int>(by + qy * r * (1.0f - bend)), 0, ph - 1);
+                    const std::uint32_t seen = under[static_cast<std::size_t>(uj) * pw + ui];
+                    const float glint = 1.0f - step01(0.06f, 0.34f, std::hypot(qx + 0.34f, qy + 0.40f)), rim = step01(0.45f, 1.0f, d);
+                    const float frosty = b.ice * (0.55f + 0.45f * noise(i * 0.55f, j * 0.55f, 51));
+                    int o[3];
+                    for (int c = 0; c < 3; ++c) {
+                        const float was_ = static_cast<float>((px >> (8 * c)) & 0xFF);
+                        float in = static_cast<float>((seen >> (8 * c)) & 0xFF) * (0.95f + rim * 0.38f * qy) + glint * (c == 2 ? 118.0f : 106.0f) * (1.0f - 0.6f * b.ice) + rim * std::max(0.0f, qy) * 14.0f;
+                        in += ((c == 2 ? 228.0f : c == 1 ? 212.0f : 200.0f) * (0.80f + 0.16f * rim) - in) * frosty * 0.72f;
+                        o[c] = std::clamp(static_cast<int>(was_ * (1.0f - shadow) * (1.0f - body) + in * body), 0, 255);
+                    }
+                    px = rgba(o[0], o[1], o[2], static_cast<int>(px >> 24));
+                }
+        }
+    }
     // the hero as the map screen draws him: its ring (13100) where he stands, its arrow (13101) beside it where he faces, at the
     // map's scale (the procedural ones when the disc's are missing)
     const float unit = std::max(0.9f, k * 1.0f);

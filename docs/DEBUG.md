@@ -1188,6 +1188,24 @@ part: the same place recorded at 20 and at 60 steps, with the same presses, show
 - The frame-rate tables have 351 more words (docs/FRAMERATE.md). A recording made before them parts ways when played back: use
   `--replay-continue`.
 
+## v0.10.69: the December 30 night recordings
+
+| Recording | What it was |
+| --- | --- |
+| "water with black shading" (f011736) | the contact shadows: sheets of water running down a pillar shaded each other. They fall on ground only now, not on upright faces |
+| "what is rage a roll in the controls setup?" (f020625) | two combined keys named after another game. *Walk keys turn too* (while held, the walk keys push the right stick as well) and *L3 + R3 together*; none by default |
+| "make the F1 gui larger on screen" (f026946) | *Size of this menu* (normal / large / huge, large by default). It was tiny because the panel was sized for its longest tab, and Picture had grown to 26 lines; long tabs scroll now. Debug's long readings stand in the text below the list |
+| "make the wet spot dynamic on the minimap" (f064829), "dew are way too static" (f071671), "minimap/ui should react to other environments like ice" (f017193) | water that lives on them: docs/GRAPHICS.md "v0.10.69" |
+| "check if these water sims are running at normal speed" (f068771) | they are. The moving textures are clips made at 60 frames a second, moved one frame a step at 60 steps (0x3221C0, speed 1.0; 3.0 at 20). The water plane's own scroll (+0x264) is divided by three with its waves since v0.10.65 |
+| "improve water dripping of hero or npcs" (f073892) | *Water dripping off people*: the engine's own drop for the game's 16 x 16 white blob (sizuku_01.imd, picture 1720, key a7ed1d9e22381a10) |
+| "make the mouse wheel default to camera zoom ... middle mouse resets" (f078752) | the default for a new keys.ini, and *Click of the wheel* (keys.ini `wheel_click = reset / off`). The middle button stays L2 as well |
+| "weird light effect on player using the improved light source, first person should have the light also" (f085708) | the back of the one who holds the lamp was lit as if it faced it, in flat facets; the side that is seen counts now. In first person the game makes a lantern's volume 1.0 instead of 1.75, so its light was half as wide |
+| "improve the water and ice mix shader" (f020276) | drops freeze and thaw one by one: docs/GRAPHICS.md "v0.10.69" |
+| slow moments in M1_01_00, M1_03_00, M1_05_00 | the graphics card at its limit (85 to 123 %). Frame generation copied each picture's depth and colours, and noted every moving vertex, although the game drew all 60 pictures itself: it rests then (the same scene: 3,257 submissions instead of 3,856, depth copies down to a third). `PS2_FRAME_GEN_ALWAYS=1` keeps the old way |
+| (found here) recordings at 3x were lines and depths | the picture was copied before the submit thread had handed its drawing over |
+
+Tests: `PS2_UI_WET=WET,SNOW,WARM` lets a minute and a half of it happen on the map at once; `PS2_UI_ICE=0...1` the cold on the map and HUD.
+
 ## v0.10.68: the December 30 evening recordings
 
 | Recording | What it was |

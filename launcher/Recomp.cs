@@ -220,7 +220,7 @@ namespace RawDangerLauncher
                     o.On = false;
                     o.RemapOn = v[0] + " " + v[1] + " " + v[2];
                     if (k == "textures_faces") { o.Name = FacesSection; o.Label = "Japanese faces and hair (original look)"; }
-                    else if (k == "textures_signs") { o.Name = SignsSection; o.Label = "Japanese signs and packets"; }
+                    else if (k == "textures_signs") { o.Name = SignsSection; o.Label = "Japanese world textures (signs, posters, goods)"; }
                     else if (k == "textures_logos") { o.Name = "Media: Japanese logo"; o.Label = "Japanese logo (title and start)"; }
                     else if (k == "textures_movies") { o.Name = "Media: Japanese opening film"; o.Label = "Japanese opening film"; }
                     // v0.10.29: films neither release plays, from the Japanese disc (tools\rd_hybrid.py CUT_FILMS), in place of the opening;

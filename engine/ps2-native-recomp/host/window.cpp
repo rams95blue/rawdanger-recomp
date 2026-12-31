@@ -1704,7 +1704,9 @@ bool frame() {
     g_showing = visible;
     const lens_rain::UiFeel feel = lens_rain::ui_feel();   // v0.10.68: the weather on the sheet, in steps of a fortieth
     const auto step40 = [](float v) { return std::round(v * 40.0f) / 40.0f; };
-    const bool weather = step40(feel.wet) != g_view.wet || step40(feel.snow) != g_view.snow || step40(feel.was) != g_view.was;
+    static ui_water::Sheet water;   // v0.10.69: the water that lives on the sheet
+    const bool weather = step40(feel.wet) != g_view.wet || step40(feel.snow) != g_view.snow || step40(feel.was) != g_view.was || step40(feel.grime) != g_view.grime ||
+                         (g_keys.live_map_paper && ui_water::serial() != water.serial);
     if (!changed && !(visible && weather)) return false;
     // (every second 60th of a second: v0.10.59, by the clock, not every second pass of the loop)
     static Uint32 painted_at = 0;
@@ -1713,7 +1715,9 @@ bool frame() {
     g_paint_wait = 0;
     g_label_metres = g_keys.live_map_label_range;
     g_key = file, g_last_x = x, g_last_y = y, g_fade_shown = g_fade;
-    g_view.wet = step40(feel.wet), g_view.snow = step40(feel.snow), g_view.was = step40(feel.was);
+    g_view.wet = step40(feel.wet), g_view.snow = step40(feel.snow), g_view.was = step40(feel.was), g_view.grime = step40(feel.grime);
+    if (ui_water::serial() != water.serial) ui_water::sheet(water);
+    g_view.water = &water;
     g_view.art = &p.px;
     g_view.labels = g_keys.live_map_labels ? &p.labels : nullptr;
     g_view.hide_paper = !g_keys.live_map_paper, g_view.dots = !g_keys.live_map_notes;
@@ -2476,6 +2480,8 @@ void load_keys() {
     }
     ps2::set_bar_opacity(static_cast<unsigned>(std::clamp(g_keys.black_bars, 0, 100)));
     quickmenu::set_popup_size(g_keys.popup_size);
+    quickmenu::set_menu_size(g_keys.menu_size);   // v0.10.69
+    ps2::set_water_drips(g_keys.water_drips != 0);
     if (g_keys.filter_pass >= 0) ps2::set_game_filter_pass(g_keys.filter_pass);
     ps2::set_ambient_occlusion(g_keys.ambient_occlusion);
     if (!std::getenv("PS2_POST"))
@@ -3492,6 +3498,8 @@ void menu_paint(bool show_again) {
         v.pause_unfocused = g_keys.pause_unfocused != 0;
         v.menu_game_runs = g_keys.menu_game_runs != 0;
         v.popup_size = g_keys.popup_size;
+        v.menu_size = g_keys.menu_size, v.wheel_click = g_keys.wheel_click;
+        v.water_drips = ps2::water_drips_available() ? (g_keys.water_drips ? 1 : 0) : -1;
         v.filter_pass = ps2::game_filter_pass();
         v.ambient_occlusion = ps2::ambient_occlusion();
         for (int k = 0; k < 6; ++k) v.post[k] = ps2::post_effect(k);
@@ -3670,8 +3678,8 @@ void menu_paint(bool show_again) {
                 if (ps2::head_follow_available()) {
                     const float f = ps2::wet_force();
                     debug_row(kWetForceRow, "Wet clothes: wetness", f < 0.0f ? "<  the game's  >" : "<  " + std::to_string(static_cast<int>(f * 100.0f + 0.5f)) + " %  >",
-                              "Wet look: the wetness shown (the game's, or fixed to test)");
-                    debug_row(kWetShowRow, "Wet clothes: capsules", on_off(ps2::wet_show()), "Wet look: show the hero's capsules (in blue)");
+                              "Wet clothes: the wetness shown (the game's, or fixed to test)");
+                    debug_row(kWetShowRow, "Wet clothes: capsules", on_off(ps2::wet_show()), "Wet clothes: show the hero's capsules (in blue)");
                 }
                 if (debug_steps().set)
                     debug_row(kStepsRow, "Game steps a second", g_force_vblanks == 0 ? "<  the build's  >" : "<  " + std::to_string(60 / g_force_vblanks) + "  >",
@@ -3733,11 +3741,12 @@ void menu_paint(bool show_again) {
                     debug_row(kRimLightRow, "Rim light", std::string("<  ") + (g_keys.rim_light == 2 ? "strong" : g_keys.rim_light == 1 ? "soft" : "off") + "  >",
                               "Rim light: the characters' edges lit by the room from behind and the side (" + std::to_string(ps2::rim_light_count()) + " batches)");
                     debug_row(kWetSheenRow, "Wet shine", on_off(g_keys.wet_sheen != 0),
-                              "Wet sheen: the player's clothes glisten as they get wet (with the wet look; " + std::to_string(ps2::wet_sheen_count()) + " of his batches given it)");
+                              "Wet shine: the player's clothes glisten as they get wet (with Wet clothes; " + std::to_string(ps2::wet_sheen_count()) + " of his batches given it)");
                 }
-                debug_row(kLensWaterRow, "Water at the camera", lens_rain::water_text(), "Water on the lens: what water is near, how deep he stands in it and what it throws up (the same as the log)");
-                debug_row(kUiWeatherRow, "Weather on map and HUD", lens_rain::ui_text(), "How wet the map's paper and the HUD are now, the snow lying on them, the old stains, and how long ago he warmed himself");
-                debug_row(kLensNearRow, "Effects at the camera", lens_rain::near_text(), "What reaches the lens: the game's spray, steam, smoke, dust, blown snow and fires near the camera, and the fog, dust and heat they put on it");
+                // v0.10.69: (these three read out whole sentences: they stand in the text under the list, not on the line, where they ran over its name)
+                debug_row(kLensWaterRow, "Water at the camera", "read below", "Water: " + lens_rain::water_text());
+                debug_row(kUiWeatherRow, "Weather on map and HUD", "read below", "On the map and the HUD: " + lens_rain::ui_text());
+                debug_row(kLensNearRow, "Effects at the camera", "read below", "Effects " + lens_rain::near_text());
                 if (ps2::hud_fade_known()) {
                     debug_row(kHudRow, "Show the HUD", std::string("< ") + keymap::hud_word(g_keys.hud_show) + " >",
                               "Dynamic HUD: the game's HUD fades while the hero stands still, dry and warm (now " + std::to_string(static_cast<int>(dynhud::g_fade * 100.0f + 0.5f)) +
@@ -5023,6 +5032,10 @@ void native_option_rows() {
             const int n = quickmenu::game_font_loaded() ? 3 : 2;
             for (int k = 0; k < (d > 0 ? 1 : n - 1); ++k) menu_command(Command::menu_skin, 1);
         });
+    spin("F1 menu size", "How big the window's own menu (F1) is", [] {
+            static const char *const kSizes[] = {"NORMAL", "LARGE", "HUGE"};
+            return std::string(kSizes[std::clamp(g_keys.menu_size, 0, 2)]);
+        }, command(Command::menu_size));
     spin("Pop-up size", "The size of achievements, notes and key hints", [] {
             static const char *const kSizes[] = {"SMALL", "NORMAL", "LARGE", "HUGE"};
             return std::string(kSizes[std::clamp(g_keys.popup_size, 0, 3)]);
@@ -5064,6 +5077,9 @@ void native_option_rows() {
         if (lens_rain::knows_when())
             spin("Rain", "Improved: finer, denser rain with rings on the ground. Game: the original streaks", [] { return std::string(g_keys.rain_look ? "IMPROVED" : "GAME"); },
                  [](int) { set_rain_look(!g_keys.rain_look); });
+        if (ps2::water_drips_available())
+            spin("Water off people", "The drops that fall off wet people. Improved: small and clear. Game: the original white blobs", [] { return std::string(g_keys.water_drips ? "IMPROVED" : "GAME"); },
+                 command(Command::water_drips));
         if (ps2::hand_light_available())
             spin("Flashlight and lanterns", "Soft: a natural beam. Game: the original flat patch of light", [] { return std::string(g_keys.hand_light ? "SOFT" : "GAME"); },
                  [](int) { set_hand_light_mode(!g_keys.hand_light); });
@@ -5157,6 +5173,8 @@ void native_option_rows() {
         pick("Mouse left / right", "Which way the camera turns with the mouse", {"NORMAL", "INVERTED"}, get_x, toggle_to(Command::mouse_invert_x, get_x));
         spin("Mouse wheel", "What the wheel changes: his pace, the camera's distance or the field of view", [] { return std::string(g_keys.mouse_wheel == 1 ? "ZOOM" : g_keys.mouse_wheel == 2 ? "FOV" : "WALK / RUN"); },
              [](int d) { menu_command(Command::mouse_wheel, d); });
+        spin("Click of the wheel", "Puts the camera's zoom (or the field of view the wheel changed) back", [] { return std::string(g_keys.wheel_click ? "RESET ZOOM" : "OFF"); },
+             [](int d) { menu_command(Command::wheel_click, d); });
         const auto get_y = [] { return (g_keys.mouse_invert & 2) ? 1 : 0; };
         pick("Mouse up / down", "Which way the camera tilts with the mouse", {"NORMAL", "INVERTED"}, get_y, toggle_to(Command::mouse_invert, get_y));
     }
@@ -5854,6 +5872,26 @@ void menu_command(quickmenu::Command c, int step) {
         ps2::set_game_filter_pass(g_keys.filter_pass);
         rewrite_keys_file([](const std::string &t) { return keymap::with_filter_pass(t, g_keys.filter_pass); }, "post processing");
         set_notice(g_keys.filter_pass ? "PS2 picture filter: one GPU pass" : "PS2 picture filter: the game's own draws (slow, to compare)");
+        break;
+    case Command::menu_size: {   // v0.10.69
+        static const char *const kSizes[] = {"normal", "large", "huge"};
+        g_keys.menu_size = (g_keys.menu_size + (step < 0 ? 2 : 1)) % 3;
+        quickmenu::set_menu_size(g_keys.menu_size);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_menu_size(t, g_keys.menu_size); }, "menu size");
+        set_notice(std::string("Size of the menu: ") + kSizes[g_keys.menu_size]);
+        break;
+    }
+    case Command::wheel_click:
+        g_keys.wheel_click = g_keys.wheel_click ? 0 : 1;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_wheel_click(t, g_keys.wheel_click); }, "wheel click");
+        set_notice(g_keys.wheel_click ? "A click of the wheel puts the camera's zoom back" : "A click of the wheel leaves the zoom alone");
+        break;
+    case Command::water_drips:
+        if (!ps2::water_drips_available()) break;
+        g_keys.water_drips = g_keys.water_drips ? 0 : 1;
+        ps2::set_water_drips(g_keys.water_drips != 0);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_water_drips(t, g_keys.water_drips); }, "water drips");
+        set_notice(g_keys.water_drips ? "Water dripping off people: improved" : "Water dripping off people: the game's");
         break;
     case Command::popup_size:
         g_keys.popup_size = (g_keys.popup_size + (step < 0 ? 3 : 1)) % 4;
@@ -6924,6 +6962,22 @@ void poll() {
         if (e.type == SDL_MOUSEMOTION && g_keys.mouse_stick) {
             g_mouse_sum_x += e.motion.xrel;
             g_mouse_sum_y += e.motion.yrel;
+        }
+        // v0.10.69 (asked: "if you click the middle mouse it resets to default"): what the wheel changes goes back to its own. (The middle button
+        // is L2 as well by default, the camera behind him: the two go together.)
+        if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_MIDDLE && g_keys.wheel_click && !g_menu.is_open() && g_keys.input_mode == keymap::InputMode::KeyboardMouse) {
+            static const keymap::Config kFresh{};
+            if (g_keys.mouse_wheel == 1 && !ps2::first_view_now()) {
+                if (ps2::reset_camera_zoom()) set_notice("Camera zoom: back to normal (click of the wheel)");
+            } else if (g_keys.mouse_wheel == 1 || g_keys.mouse_wheel == 2) {
+                int &fov = ps2::first_view_now() ? g_keys.first_person_fov : g_keys.field_of_view;
+                const int own = &fov == &g_keys.first_person_fov ? kFresh.first_person_fov : kFresh.field_of_view;
+                if (fov != own) {
+                    fov = own;
+                    set_notice(std::string(&fov == &g_keys.first_person_fov ? "First-person field of view" : "Field of view") + ": back to normal (click of the wheel)");
+                    g_fov_wheel_save = SDL_GetTicks() + 200;
+                }
+            }
         }
         if (e.type == SDL_MOUSEWHEEL && g_keys.input_mode == keymap::InputMode::KeyboardMouse) {
             // a turn of the wheel is a press of about a tenth of a second, which the game sees for a few frames

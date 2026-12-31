@@ -2235,9 +2235,18 @@ fn hand_light(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ey = (lamp_place(px, py + sy, select(zu, zd, low)) - p) * sy;
     let cr = cross(ex, ey);
     let cl = length(cr);
+    // v0.10.69 (a recording: "weird light effect on player"): the side of the surface that is seen counts, not both: the back of the one
+    // who holds the lamp in front of them was lit as brightly as their front. And near the lamp (its holder) the light goes softly round,
+    // so a skirt or a sleeve does not break into flat facets
     var facing = 0.6;
+    let close = 1.0 - smoothstep(0.6, 1.8, d);
     if (cl > 1e-12) {
-        facing = abs(dot(cr / cl, to));
+        let nrm = cr / cl;
+        let eye = lamp_place(px, py, z * 1.02 + 16.0) - p;   // (depth grows towards the eye)
+        let seen = dot(nrm, to) * select(1.0, -1.0, dot(nrm, eye) > 0.0);
+        let round = select(0.35, 0.15, torch) + 0.45 * close;
+        facing = clamp((seen + round) / (1.0 + round), 0.0, 1.0);
+        facing = mix(facing, facing * facing * (3.0 - 2.0 * facing), 0.5);
     }
     let edge = 1.0 - smoothstep(0.55, 1.0, d / reach);
     var light = 0.0;
@@ -2247,11 +2256,11 @@ fn hand_light(@builtin(global_invocation_id) gid: vec3<u32>) {
         let angle = acos(clamp(along, -1.0, 1.0)) * 57.29578 / wide;
         let beam = 0.62 * (1.0 - smoothstep(9.0, 21.0, angle)) + 0.38 * exp(-angle * angle / 50.0);
         let spill = 0.16 * lamp_f(35u) * (1.0 - smoothstep(35.0, 95.0, angle)) / (1.0 + d * d * 0.12);
-        light = (beam / (1.0 + d * d / 130.0) + spill) * (0.5 + 0.5 * facing) * edge;
+        light = (beam / (1.0 + d * d / 130.0) + spill) * (0.22 + 0.78 * facing) * edge * (1.0 - 0.45 * close);
     } else {
         // a lantern or a flame: all round, a little more ahead; held in the hand, what is nearest does not burn out
         let near = 1.9 * lamp_f(27u);
-        light = 1.55 / (1.0 + d * d / (near * near)) * (0.85 + 0.15 * along) * (0.3 + 0.7 * facing) * edge;
+        light = 1.55 / (1.0 + d * d / (near * near)) * (0.85 + 0.15 * along) * (0.22 + 0.78 * facing) * edge * (1.0 - 0.4 * close);
     }
     light = light * lamp_f(32u);
     if (light < 0.002) {
@@ -2786,7 +2795,17 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ((flags & 16u) != 0u) {
         let z0 = post_z(xi, yi, w, h);
         let d0 = post_metres(z0);
+        // v0.10.69 (a recording: "water with black shading"): only on ground, which goes away from the eye up the picture. On an upright
+        // face the light from above has nothing to throw, and sheets of water running down a pillar, one over the other, drew
+        // dark slanted steps on it. Ground seen from 1.5 m, d metres away, goes back d * d / (1.5 * 400) a line.
+        var ground = 0.0;
         if (d0 < 14.0) {
+            let up = post_metres(post_z(xi, yi - 2, w, h)) - d0;
+            let dn = d0 - post_metres(post_z(xi, yi + 2, w, h));
+            let slope = select(dn, up, abs(up) < abs(dn));   // (the side on the same surface)
+            ground = smoothstep(0.2, 0.5, slope / max(d0 * d0 / 300.0, 1e-4));
+        }
+        if (ground > 0.0) {
             let reach = clamp(160.0 / d0, 3.0, 16.0);
             // v0.10.56 (a recording: "contact shadow is noisy"): soft, not on or off: the nearness eased in (2 to 6 cm, it was a
             // hard 3 cm) and three neighbouring columns averaged, so a pixel and the next no longer flip between shaded and not
@@ -2804,7 +2823,7 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 hit = hit + col_hit * select(0.25, 0.5, c == 0);
             }
-            shade = 1.0 - hit * f32(prm(10u)) / 256.0 * 0.5 * (1.0 - smoothstep(8.0, 14.0, d0));
+            shade = 1.0 - ground * hit * f32(prm(10u)) / 256.0 * 0.5 * (1.0 - smoothstep(8.0, 14.0, d0));
         }
     }
     // the rain's ground here: its place, and how it runs across the pixel (for the samples between)

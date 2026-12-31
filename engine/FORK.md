@@ -86,7 +86,7 @@
     *Upscale filter*, F2.
   - `0011-disc-remap-slots.patch`: up to 8 disc remaps at once (one per recomp.ini section), and `remap_on = FROM TO COUNT`
     (remap while the option is on; `remap_off` stays for the voices). The Enhanced Edition's Japanese textures use it:
-    F1 -> Game options -> *Japanese faces and hair*, *Japanese signs and packets*.
+    F1 -> Game options -> *Japanese faces and hair*, *Japanese world textures* (before v0.10.69: "Japanese signs and packets").
   - `0012-build-jobs-everywhere.patch`: the translator and unpacker builds in port.sh also take `PS2_JOBS` (the launcher sets
     it: fewer compilers at below-normal priority so the PC stays usable while building).
   - `0013-language-switch-entry.patch`: F1 -> *Language* (PS2_LANGUAGE, PS2_LANGUAGE_OTHER, PS2_LANGUAGE_SWITCH_FILE from the

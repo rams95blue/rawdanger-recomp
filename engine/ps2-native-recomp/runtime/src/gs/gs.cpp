@@ -2986,7 +2986,11 @@ bool reshape(State &s, int strength_setting) {
     std::memcpy(&v.t, &tbits, 4);
     v.u = static_cast<std::uint32_t>(s.uv) & 0x3FFFu;
     v.v = static_cast<std::uint32_t>(s.uv >> 16) & 0x3FFFu;
-    if (ui::g_for_frames.load(std::memory_order_relaxed)) [[unlikely]] motion::note(s, v);   // v0.10.8: frame generation's moving things
+    if (ui::g_for_frames.load(std::memory_order_relaxed)
+#ifdef PS2_GPU
+        && !gpu::frame_generation_rests()
+#endif
+    ) [[unlikely]] motion::note(s, v);   // v0.10.8: frame generation's moving things
     kick(draw);
 }
 
