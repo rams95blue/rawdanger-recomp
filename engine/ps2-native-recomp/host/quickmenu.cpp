@@ -124,8 +124,8 @@ constexpr int kAchievementRows = 7;   // rawdanger-recomp: achievements lines sh
 constexpr Command kDisplay[] = {Command::scale, Command::steady_speed, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::menu_size, Command::popup_size, Command::back};
 constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "", "F11", "", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
 // v0.10.33: grouped by use: the picture's look, the sound, the camera (both views and the mouse), then the controls (keys, driving)
-constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::water_drips, Command::drip_size, Command::drip_length, Command::drip_light, Command::drip_amount, Command::hand_light, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::lens_splash, Command::lens_size, Command::ui_weather, Command::back};
-constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::deband, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::water_drips, Command::drip_size, Command::drip_length, Command::drip_light, Command::drip_amount, Command::hand_light, Command::lamp_shadows, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::lens_splash, Command::lens_size, Command::ui_weather, Command::map_dirt, Command::back};
+constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::sound_space, Command::subtitles, Command::ai_voices, Command::back};
 constexpr const char *kSoundKeys[] = {"", "", "", "", "", "", "Esc"};
 constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::mouse_wheel, Command::wheel_click, Command::back};
@@ -443,6 +443,9 @@ const char *entry_hint(Command c) {
     case Command::pause_unfocused: return "The game waits while another window is in front";
     case Command::menu_size: return "How big this menu is on the screen";
     case Command::water_drips: return "The drops that fall off wet people: clear drops, the game's, or none";
+    case Command::deband: return "Smooths the bands of slow fades of light, on dark walls and skies";
+    case Command::lamp_shadows: return "People and things throw shadows in the light of flashlights, lanterns and headlights";
+    case Command::map_dirt: return "How soon stains, dust and soot go off the map. Rain, a run and a fire help. Never: they stay";
     case Command::drip_size: return "How wide the drops off wet people are";
     case Command::drip_length: return "How long the drops off wet people are";
     case Command::drip_light: return "How bright the drops off wet people are";
@@ -564,6 +567,14 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::water_drips:
         if (v.water_drips < 0) return "Water dripping off people: not in this game";
         return std::string("Water dripping off people:  < ") + (v.water_drips == 2 ? "off" : v.water_drips ? "improved" : "the game's") + " >";
+    case Command::deband: return std::string("Smooth light bands:  < ") + (v.deband == 2 ? "strong" : v.deband ? "on" : "off") + " >";   // v0.10.72
+    case Command::lamp_shadows:
+        if (v.lamp_shadows < 0) return "Shadows from lamps: not in this game";
+        return std::string("Shadows from lamps:  < ") + (v.lamp_shadows ? "on" : "off") + " >";
+    case Command::map_dirt: {
+        static const char *const kPace[] = {"never", "slowly", "sooner", "quickly"};
+        return std::string("The map cleans itself:  < ") + kPace[std::clamp(v.map_dirt, 0, 3)] + " >";
+    }
     case Command::drip_size: case Command::drip_length: case Command::drip_light: case Command::drip_amount: {   // v0.10.71
         static const char *const kNames[] = {"Drop size", "Drop length", "Drop brightness", "Number of drops"};
         const int i = static_cast<int>(c) - static_cast<int>(Command::drip_size);
@@ -943,7 +954,7 @@ Command Menu::side() const {
     return c == Command::look || c == Command::scale || c == Command::graphics_api || c == Command::frame_generation || c == Command::fps_limit || c == Command::sharp_2d || c == Command::fullscreen || c == Command::widescreen || c == Command::pause_unfocused || c == Command::menu_game_runs ||
                    c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::lens_size || c == Command::lens_splash || c == Command::ui_weather || c == Command::antialias || c == Command::menu_skin ||
                    c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
-                   c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::mouse_wheel || c == Command::menu_size || c == Command::wheel_click || c == Command::water_drips || (c >= Command::drip_size && c <= Command::drip_amount) || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
+                   c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::mouse_wheel || c == Command::menu_size || c == Command::wheel_click || c == Command::water_drips || (c >= Command::deband && c <= Command::drip_amount) || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
                    c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::boat_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::rain_look || c == Command::steady_speed || c == Command::crowd_cards || c == Command::hand_light || c == Command::sound_quality || c == Command::sound_space ||
                    c == Command::bloom || c == Command::depth_of_field || c == Command::motion_blur || c == Command::colour_grade || c == Command::contact_shadows ||
                    c == Command::hero_shadow
@@ -1891,10 +1902,41 @@ void Menu::draw_debug_menu(int window_width, int window_height, int cursor, Pict
 
 void Menu::draw_note(int window_width, int window_height, const std::string &text, Picture &out) {
     const int pad = 5;
-    const int units_w = 2 * pad + static_cast<int>(text.size()) * 6, units_h = 2 * pad + 8;
-    const int s = std::clamp(std::min(popup_scale(std::max(1, window_height / 240)), window_width * 9 / 10 / units_w), 1, 12);
-    out.width = units_w * s;
-    out.height = units_h * s;
+    // v0.10.72: a text with lines of its own, or one too long for the window, is broken at its words and the box grows downwards. It fits the
+    // window by smaller letters, down to a size that can still be read; past that the last lines are the ones shown (what is being written)
+    std::vector<std::string> lines;
+    int s = std::clamp(popup_scale(std::max(1, window_height / 240)), 1, 12);
+    const bool block = text.find('\n') != std::string::npos;
+    const auto split = [&](int cols) {
+        lines.clear();
+        for (std::size_t at = 0; at <= text.size();) {
+            std::size_t end = text.find('\n', at);
+            if (end == std::string::npos) end = text.size();
+            std::string rest = text.substr(at, end - at);
+            while (static_cast<int>(rest.size()) > cols) {
+                std::size_t cut = rest.rfind(' ', static_cast<std::size_t>(cols));
+                if (cut == std::string::npos || cut < static_cast<std::size_t>(cols) / 3) cut = static_cast<std::size_t>(cols);
+                lines.push_back(rest.substr(0, cut));
+                rest.erase(0, cut + (cut < rest.size() && rest[cut] == ' ' ? 1 : 0));
+            }
+            lines.push_back(rest);
+            at = end + 1;
+        }
+    };
+    const int least = std::max(1, window_height / 480), room = window_height * 85 / 100;
+    int cols = 0, longest = 0;
+    for (;; --s) {
+        cols = std::max(24, (window_width * 9 / 10 / s - 2 * pad) / 6);
+        if (block) cols = std::min(cols, 96);
+        split(cols);
+        if (s <= least || (lines.size() == 1 || block ? (2 * pad + static_cast<int>(lines.size()) * 10 - 2) * s <= room : false)) break;
+    }
+    const std::size_t fits = static_cast<std::size_t>(std::max(3, (room / s - 2 * pad + 2) / 10));
+    if (lines.size() > fits) lines.erase(lines.begin() + 1, lines.begin() + 1 + static_cast<std::ptrdiff_t>(lines.size() - fits));
+    for (const std::string &l : lines) longest = std::max(longest, static_cast<int>(l.size()));
+    if (block) longest = std::max(longest, std::min(cols, 84));   // (the box keeps its width while one writes)
+    out.width = (2 * pad + longest * 6) * s;
+    out.height = (2 * pad + static_cast<int>(lines.size()) * 10 - 2) * s;
     out.x = std::max(0, (window_width - out.width) / 2);
     out.y = std::max(0, window_height / 20);
     out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
@@ -1904,7 +1946,7 @@ void Menu::draw_note(int window_width, int window_height, const std::string &tex
     c.fill(0, out.height - frame, out.width, frame, kFrame);
     c.fill(0, 0, frame, out.height, kFrame);
     c.fill(out.width - frame, 0, frame, out.height, kFrame);
-    c.text(pad * s, pad * s, s, text, kTitle);
+    for (std::size_t i = 0; i < lines.size(); ++i) c.text(pad * s, (pad + static_cast<int>(i) * 10) * s, s, lines[i], block && (i == 0 || i + 1 == lines.size()) ? rgba(186, 186, 182, 255) : kTitle);
 }
 
 void Menu::draw_native_label(int x, int y, int w, int h, bool selected, const std::string &text, Picture &out) {

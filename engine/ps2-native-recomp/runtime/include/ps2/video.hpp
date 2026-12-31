@@ -149,6 +149,14 @@ int post_effect(int which);
 void set_crowd_cards(int mode);
 // v0.10.63: the hand lamps' light: 0 the game's (flat inside a volume), 1 soft (per pixel: by distance, angle and surface)
 void gpu_profile(const std::string &path);   // v0.10.70: the next pictures timed pass by pass on the graphics card, into this file (the slow watchdog)
+// v0.10.72: the wait for the screen's next picture on the submit thread, beside the next picture's drawing; how many pictures may wait for the screen
+void set_lamp_shadows(bool on);   // v0.10.72: shadows from the hand lamps and the headlights
+bool lamp_shadows();
+void set_late_present(bool on);
+bool late_present();
+void late_present_time(std::uint64_t &ns, std::uint64_t &n);
+void set_picture_queue(int pictures);
+int picture_queue();
 void set_exact_copy(bool on);   // v0.10.71: the finished picture goes to the screen line for line, not stretched by one line and blended
 bool exact_copy();
 void set_pixel_ops(bool on);   // v0.10.70: the game's full-screen steps done together in one pass (Settings > Debug)

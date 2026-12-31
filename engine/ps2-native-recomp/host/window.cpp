@@ -369,7 +369,7 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.20: noclip
                       kNoclipRow = static_cast<std::size_t>(-26),
                       // v0.10.26: soft regions (a bust's sides, long hair)
-                      kLensNearRow = static_cast<std::size_t>(-213), kUiWeatherRow = static_cast<std::size_t>(-214), kPixelOpsRow = static_cast<std::size_t>(-215), kExactCopyRow = static_cast<std::size_t>(-216), kLampSmoothRow = static_cast<std::size_t>(-217), kFaceRow = static_cast<std::size_t>(-211), kLensWaterRow = static_cast<std::size_t>(-212), kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
+                      kLensNearRow = static_cast<std::size_t>(-213), kUiWeatherRow = static_cast<std::size_t>(-214), kPixelOpsRow = static_cast<std::size_t>(-215), kExactCopyRow = static_cast<std::size_t>(-216), kLampSmoothRow = static_cast<std::size_t>(-217), kLatePresentRow = static_cast<std::size_t>(-218), kPictureQueueRow = static_cast<std::size_t>(-219), kWipeMapRow = static_cast<std::size_t>(-220), kFaceRow = static_cast<std::size_t>(-211), kLensWaterRow = static_cast<std::size_t>(-212), kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
                       // v0.10.27: the dub of unvoiced lines
                       kTextVoiceRow = static_cast<std::size_t>(-30), kTextVoiceLogRow = static_cast<std::size_t>(-31),
                       // v0.10.28: upstream's skip of unchanged pictures
@@ -848,7 +848,8 @@ int g_last_dx = 0, g_last_dy = 0;  // the last direction the walk keys gave, for
 int g_look = keymap::kDefaultLook;
 bool g_blank_picture = false;   // rawdanger-recomp: a skipped scene (PS2_SKIP_SCENE): the picture is black
 std::uint32_t video_bits() {
-    return (g_blank_picture ? 128u : 0u) | static_cast<std::uint32_t>(g_look) | (g_keys.integer_scale ? 8u : 0u) | (g_keys.smaa >= 1 && g_keys.smaa <= 5 ? 16u : 0u) | (static_cast<std::uint32_t>(std::clamp(g_keys.sharpen, 0, 3)) << 5);
+    return (g_blank_picture ? 128u : 0u) | static_cast<std::uint32_t>(g_look) | (g_keys.integer_scale ? 8u : 0u) | (g_keys.smaa >= 1 && g_keys.smaa <= 5 ? 16u : 0u) | (static_cast<std::uint32_t>(std::clamp(g_keys.sharpen, 0, 3)) << 5) |
+           (static_cast<std::uint32_t>(std::clamp(g_keys.deband, 0, 2)) << 14);   // (v0.10.72)
 }
 bool g_look_forced = false;
 constexpr int kOverscanCount = 5;  // 0=off, 1=3%, 2=5%, 3=7%, 4=10%
@@ -2483,6 +2484,7 @@ void load_keys() {
     quickmenu::set_popup_size(g_keys.popup_size);
     quickmenu::set_menu_size(g_keys.menu_size);   // v0.10.69
     apply_drips();
+    ps2::set_lamp_shadows(g_keys.lamp_shadows != 0), lens_rain::set_dirt(g_keys.map_dirt);   // v0.10.72
     if (g_keys.filter_pass >= 0) ps2::set_game_filter_pass(g_keys.filter_pass);
     ps2::set_ambient_occlusion(g_keys.ambient_occlusion);
     if (!std::getenv("PS2_POST"))
@@ -2881,9 +2883,17 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
         if (any(b.action)) pressed |= b.mask;
     if (any(keymap::Rage)) pressed |= kL3 | kR3;
     if (any(keymap::Map)) pressed |= kR3;   // v0.10.28: R3 opens the map while playing
-    // two opposite keys together cancel each other
-    const int ldx = (any(keymap::LeftRight) ? 1 : 0) - (any(keymap::LeftLeft) ? 1 : 0);
-    const int ldy = (any(keymap::LeftDown) ? 1 : 0) - (any(keymap::LeftUp) ? 1 : 0);
+    // v0.10.72 (a recording: "WASD wihtout delay and sobreposing another key"): of two opposite walk keys the one pressed last counts (they
+    // cancelled each other: going from A to D stood still until A was let go)
+    const auto newest = [](bool plus, bool minus, int &had, int &won) {
+        const int now = (plus ? 1 : 0) | (minus ? 2 : 0);
+        if (now == 3 && had != 3) won = had == 1 ? -1 : 1;   // (both at once from none: the first of them)
+        had = now;
+        return now == 3 ? won : now == 1 ? 1 : now == 2 ? -1 : 0;
+    };
+    static int had[2] = {}, won[2] = {1, 1};
+    const int ldx = newest(any(keymap::LeftRight), any(keymap::LeftLeft), had[0], won[0]);
+    const int ldy = newest(any(keymap::LeftDown), any(keymap::LeftUp), had[1], won[1]);
     const int rdx = (any(keymap::RightRight) ? 1 : 0) - (any(keymap::RightLeft) ? 1 : 0);
     const int rdy = (any(keymap::RightDown) ? 1 : 0) - (any(keymap::RightUp) ? 1 : 0);
     push_stick(ldx, ldy, lx, ly);
@@ -3501,6 +3511,7 @@ void menu_paint(bool show_again) {
         v.popup_size = g_keys.popup_size;
         v.menu_size = g_keys.menu_size, v.wheel_click = g_keys.wheel_click;
         v.water_drips = ps2::water_drips_available() ? g_keys.water_drips : -1;
+        v.deband = g_keys.deband, v.lamp_shadows = ps2::hand_light_available() ? g_keys.lamp_shadows : -1, v.map_dirt = g_keys.map_dirt;   // v0.10.72
         for (int i = 0; i < 4; ++i) v.drip_tune[i] = g_keys.drip_tune[i];   // v0.10.71
         v.filter_pass = ps2::game_filter_pass();
         v.ambient_occlusion = ps2::ambient_occlusion();
@@ -3762,6 +3773,19 @@ void menu_paint(bool show_again) {
                     ps2::pixel_op_counts(steps, passes);
                     debug_row(kPixelOpsRow, "Full-screen steps together", on_off(ps2::pixel_ops()),
                               "The PlayStation 2's full-screen tricks done together: " + std::to_string(steps) + " steps in " + std::to_string(passes) + " passes so far (the same picture, less work for the graphics card)");
+                    {   // v0.10.72
+                        static std::uint64_t ns0 = 0, n0 = 0;
+                        static double ms = 0.0;
+                        std::uint64_t ns = 0, n = 0;
+                        ps2::late_present_time(ns, n);
+                        if (n >= n0 + 60) ms = static_cast<double>(ns - ns0) / 1e6 / static_cast<double>(n - n0), ns0 = ns, n0 = n;
+                        char wait[32];
+                        std::snprintf(wait, sizeof wait, "%.1f ms", ms);
+                        debug_row(kLatePresentRow, "Wait for the screen beside the drawing", on_off(ps2::late_present()),
+                                  std::string("On: the next picture is drawn while this one waits for the screen (") + wait + " a picture now). Off: one after the other, as before");
+                        debug_row(kPictureQueueRow, "Pictures waiting for the screen", "<  " + std::to_string(ps2::picture_queue()) + "  >", "2: the least delay. 3 or 4: steadier when the graphics card is at its limit, a little later");
+                        debug_row(kWipeMapRow, "Clean the map now", "now", "Wipes the stains, dust and soot off the live map");
+                    }
                     debug_row(kExactCopyRow, "Finished picture line for line", on_off(ps2::exact_copy()),
                               "On: every finished line goes to the screen as it is. Off: the game's own copy, 448 lines stretched over 449 and blended (blurry)");
                     if (ps2::hand_light_available()) {
@@ -5076,6 +5100,7 @@ void native_option_rows() {
             static const char *const kSharp[] = {"SOFT", "SHARP", "SHARPEST"};
             return std::string(kSharp[std::clamp(g_sharp_next, 0, 2)]);
         }, command(Command::sharp_2d));
+    spin("Smooth light bands", "Smooths the bands of slow fades of light, on dark walls and skies", [] { return std::string(g_keys.deband == 2 ? "STRONG" : g_keys.deband ? "ON" : "OFF"); }, command(Command::deband));
     spin("Cutscene black bars", "How dark the black bars in cutscenes are", [] {
             const int b = std::clamp(g_keys.black_bars, 0, 100) / 10 * 10;
             return b == 0 ? std::string("OFF") : std::to_string(b) + " %";
@@ -5105,6 +5130,10 @@ void native_option_rows() {
         if (ps2::hand_light_available())
             spin("Flashlight and lanterns", "Soft: a natural beam. Game: the original flat patch of light", [] { return std::string(g_keys.hand_light ? "SOFT" : "GAME"); },
                  [](int) { set_hand_light_mode(!g_keys.hand_light); });
+        if (ps2::hand_light_available())   // v0.10.72
+            spin("Shadows from lamps", "People and things throw shadows in the light of flashlights, lanterns and headlights", [] { return std::string(g_keys.lamp_shadows ? "ON" : "OFF"); }, command(Command::lamp_shadows));
+        spin("The map cleans itself", "How soon stains, dust and soot go off the map. Rain, a run and a fire help",
+             [] { static const char *const k[] = {"NEVER", "SLOWLY", "SOONER", "QUICKLY"}; return std::string(k[std::clamp(g_keys.map_dirt, 0, 3)]); }, command(Command::map_dirt));
         // v0.10.62: the crowd's cut-out people
         if (crowd_cards_available())
             spin("Distant crowd", "The flat people far away: standing upright, or always facing the camera", [] { return std::string(g_keys.crowd_cards ? "UPRIGHT" : "FACE CAMERA"); },
@@ -5919,6 +5948,27 @@ void menu_command(quickmenu::Command c, int step) {
         rewrite_keys_file([](const std::string &t) { return keymap::with_water_drips(t, g_keys.water_drips); }, "water drips");
         set_notice(g_keys.water_drips == 2 ? "Water dripping off people: off" : g_keys.water_drips ? "Water dripping off people: improved" : "Water dripping off people: the game's");
         break;
+    case Command::deband: {   // v0.10.72
+        g_keys.deband = (g_keys.deband + step + 3) % 3;
+        apply_video_options();
+        rewrite_keys_file([](const std::string &t) { return keymap::with_deband(t, g_keys.deband); }, "light bands");
+        set_notice(g_keys.deband == 2 ? "Light bands: smoothed strongly" : g_keys.deband ? "Light bands: smoothed" : "Light bands: as the console draws them");
+        break;
+    }
+    case Command::lamp_shadows:
+        g_keys.lamp_shadows = !g_keys.lamp_shadows;
+        ps2::set_lamp_shadows(g_keys.lamp_shadows != 0);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_lamp_shadows(t, g_keys.lamp_shadows); }, "lamp shadows");
+        set_notice(g_keys.lamp_shadows ? "Shadows from lamps and headlights: on" : "Shadows from lamps and headlights: off");
+        break;
+    case Command::map_dirt: {
+        static const char *const kPace[] = {"The map stays as dirty as it gets", "The map cleans itself slowly", "The map cleans itself sooner", "The map cleans itself quickly"};
+        g_keys.map_dirt = (g_keys.map_dirt + step + 4) % 4;
+        lens_rain::set_dirt(g_keys.map_dirt);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_map_dirt(t, g_keys.map_dirt); }, "map dirt");
+        set_notice(kPace[g_keys.map_dirt]);
+        break;
+    }
     case Command::drip_size: case Command::drip_length: case Command::drip_light: case Command::drip_amount: {   // v0.10.71
         if (!ps2::water_drips_available() || g_keys.water_drips == 2) break;
         const int which = static_cast<int>(c) - static_cast<int>(Command::drip_size);
@@ -6290,6 +6340,21 @@ void menu_command(quickmenu::Command c, int step) {
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kPixelOpsRow) {   // v0.10.70
             ps2::set_pixel_ops(!ps2::pixel_ops());
             set_notice(ps2::pixel_ops() ? "Full-screen steps: together in one pass" : "Full-screen steps: one by one, as the game sends them (slower, to compare)");
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kLatePresentRow) {   // v0.10.72
+            ps2::set_late_present(!ps2::late_present());
+            set_notice(ps2::late_present() ? "The wait for the screen: beside the drawing" : "The wait for the screen: before the next drawing (slower, to compare)");
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kPictureQueueRow) {
+            ps2::set_picture_queue((ps2::picture_queue() - 2 + (step < 0 ? 2 : 1)) % 3 + 2);
+            set_notice("Pictures waiting for the screen: " + std::to_string(ps2::picture_queue()));
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kWipeMapRow) {
+            lens_rain::wipe();
+            set_notice("The map is clean");
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kExactCopyRow) {   // v0.10.71
@@ -6816,7 +6881,15 @@ bool timed_poll_event(SDL_Event &e) {
 bool g_rec_prompt = false;
 std::string g_rec_text;
 #define g_rec_ask (g_keys.record_ask != 0)
-std::string rec_prompt_line() { return "WHAT ARE YOU TESTING?  " + g_rec_text + "_      Enter: record   Esc: record without a note"; }
+// (v0.10.72, asked: "make the recording box accept huge texts, and keep expanding the box downwards": lines of their own, draw_note breaks the long)
+constexpr std::size_t kRecMost = 8000;
+std::string rec_prompt_line() { return "WHAT ARE YOU TESTING?\n" + g_rec_text + "_\n\nEnter: record   Shift+Enter: new line   Ctrl+V: paste   Esc: record without a note"; }
+void rec_prompt_add(const char *p) {
+    for (; *p && g_rec_text.size() < kRecMost; ++p)
+        if (static_cast<unsigned char>(*p) >= 32 && static_cast<unsigned char>(*p) < 127) g_rec_text += *p;   // (ASCII: the log and the overlay font)
+        else if (*p == '\n') g_rec_text += '\n';
+        else if (*p == '\t') g_rec_text += ' ';
+}
 void rec_prompt_paint() {
     g_note_text = rec_prompt_line();
     g_toast = false;
@@ -6838,7 +6911,11 @@ void rec_prompt_close(bool with_note) {
     g_rec_prompt = false;
     SDL_StopTextInput();
     ps2::set_recording_note(with_note ? g_rec_text : std::string());
-    if (with_note && !g_rec_text.empty()) std::fprintf(stderr, "[record] note: %s\n", g_rec_text.c_str());
+    if (with_note && !g_rec_text.empty()) {
+        std::string line = g_rec_text;
+        std::replace(line.begin(), line.end(), '\n', ' ');
+        std::fprintf(stderr, "[record] note: %s\n", line.c_str());
+    }
     g_note_text.clear();
     menu_paint(false);
     ps2::quick_request(ps2::QuickKey::record);
@@ -6847,14 +6924,20 @@ void rec_prompt_close(bool with_note) {
 bool rec_prompt_event(const SDL_Event &e) {
     switch (e.type) {
     case SDL_TEXTINPUT:
-        for (const char *p = e.text.text; *p && g_rec_text.size() < 200; ++p)
-            if (static_cast<unsigned char>(*p) >= 32 && static_cast<unsigned char>(*p) < 127) g_rec_text += *p;   // (ASCII: the log and the overlay font)
+        rec_prompt_add(e.text.text);
         rec_prompt_paint();
         return true;
     case SDL_KEYDOWN:
         switch (e.key.keysym.scancode) {
-        case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: rec_prompt_close(true); break;
+        case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER:
+            if (e.key.keysym.mod & KMOD_SHIFT) rec_prompt_add("\n"), rec_prompt_paint();
+            else rec_prompt_close(true);
+            break;
         case SDL_SCANCODE_ESCAPE: rec_prompt_close(false); break;
+        case SDL_SCANCODE_V:
+            if (e.key.keysym.mod & KMOD_CTRL)
+                if (char *clip = SDL_GetClipboardText()) rec_prompt_add(clip), SDL_free(clip), rec_prompt_paint();
+            break;
         case SDL_SCANCODE_BACKSPACE:
             if (!g_rec_text.empty()) g_rec_text.pop_back();
             rec_prompt_paint();

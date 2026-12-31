@@ -13,6 +13,8 @@ std::string near_text();     // v0.10.66: the game's effects near the camera, an
 struct UiFeel { float wet, snow, warm, was, ice, grime; };   // (v0.10.69: ice on them, dust and soot)
 UiFeel ui_feel();
 void set_ui_weather(bool on);
+void set_dirt(int pace);     // v0.10.72: the map's dirt and stains go: 0 never, 1 slowly, 2 sooner, 3 quickly
+void wipe();                 // now
 std::string ui_text();
 bool knows_when();           // PS2_LENS_WHEN is set: drops only while the game is playing
 void frame(float seconds);   // once per video frame, on the game's thread (reads its memory)

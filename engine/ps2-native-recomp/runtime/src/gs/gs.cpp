@@ -2122,7 +2122,8 @@ namespace handlamp {
 std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_HAND_LIGHT"); return v ? std::atoi(v) : 1; }()};
 std::atomic<std::uint64_t> g_lit{0};
 constexpr int kHead = 17, kEach = 13;
-float g_data[kHead + 4 * kEach] = {};
+float g_data[kHead + 6 * kEach] = {};
+std::atomic<int> g_shadows{[] { const char *v = std::getenv("PS2_LAMP_SHADOWS"); return v ? std::atoi(v) : 1; }()};   // v0.10.72: what stands in a lamp's light throws a shadow
 int g_n = 0;
 unsigned g_used = 0;       // lamps already lit in this picture (a bit each)
 bool g_group = false;      // the strips of a sprite being left out
@@ -2192,7 +2193,19 @@ bool step(const State &s, std::uint64_t attr) {
         if (const char *e = std::getenv("PS2_HAND_LIGHT_TUNE")) std::sscanf(e, "%f,%f,%f,%f", &t[0], &t[1], &t[2], &t[3]);
         return t;
     }();
-    for (int k = 0; k < 4; ++k) put(32 + k, tune[static_cast<std::size_t>(k)]);
+    const bool car = l[12] == 9.0f;   // v0.10.72: a headlight: farther and wider, little of it scattered
+    static const float kCar[4] = {0.36f, 1.75f, 1.35f, 0.7f};
+    for (int k = 0; k < 4; ++k) put(32 + k, tune[static_cast<std::size_t>(k)] * (car ? kCar[k] : 1.0f));
+    // v0.10.72: for the shadows: the lamp's world to the screen, the eye's place, and how near the lamp nothing counts (the hand and the arm
+    // that hold it; a headlight's own bonnet)
+    if (g_shadows.load(std::memory_order_relaxed)) {
+        double a[4][4] = {{m[0][0], m[1][0], m[2][0], -m[3][0]}, {m[0][1], m[1][1], m[2][1], -m[3][1]}, {m[0][3], m[1][3], m[2][3], -m[3][3]}, {0, 0, 0, 1}}, b[4][4];
+        if (inverse(a, b)) {
+            for (int r = 0; r < 4; ++r) for (int k = 0; k < 4; ++k) put(44 + r * 4 + k, m[r][k]);
+            for (int k = 0; k < 3; ++k) put(36 + k, -b[k][3]);
+            put(39, car ? 0.6 : 0.9);
+        }
+    }
     gpu::hand_light(p);
     g_used |= 1u << at, g_group = true;
     g_lit.fetch_add(1, std::memory_order_relaxed);
@@ -4990,6 +5003,8 @@ void set_wet_look_others(float amount, const float *capsules, int count) {
 }
 void set_fog(int mode) { if (mode != ps2::gs::g_fog_mode.load(std::memory_order_relaxed)) ps2::gs::make_fog_lut(std::clamp(mode, 0, 2)); }
 int fog() { return ps2::gs::g_fog_mode.load(std::memory_order_relaxed); }
+void set_lamp_shadows(bool on) { ps2::gs::handlamp::g_shadows = on ? 1 : 0; }
+bool lamp_shadows() { return ps2::gs::handlamp::g_shadows.load() != 0; }
 void set_hand_light(int mode) { ps2::gs::handlamp::g_mode = mode ? 1 : 0; }
 int hand_light() { return ps2::gs::handlamp::g_mode.load(); }
 void gs::hand_lamps(const float *data, int n) {

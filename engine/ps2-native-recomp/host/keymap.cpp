@@ -501,6 +501,12 @@ std::string with_menu_size(const std::string &file_text, int size) {
 }
 std::string with_wheel_click(const std::string &file_text, int resets) { return with_line(file_text, "wheelclick", std::string("wheel_click = ") + (resets ? "reset" : "off")); }
 std::string with_water_drips(const std::string &file_text, int style) { return with_line(file_text, "waterdrips", std::string("water_drips = ") + (style == 2 ? "off" : style ? "improved" : "game")); }
+std::string with_deband(const std::string &file_text, int level) { return with_line(file_text, "deband", std::string("deband = ") + (level == 2 ? "strong" : level ? "on" : "off")); }   // v0.10.72
+std::string with_lamp_shadows(const std::string &file_text, int on) { return with_line(file_text, "lampshadows", std::string("lamp_shadows = ") + (on ? "on" : "off")); }
+std::string with_map_dirt(const std::string &file_text, int pace) {
+    static const char *const kNames[] = {"keep", "slow", "normal", "quick"};
+    return with_line(file_text, "mapdirt", std::string("map_dirt = ") + kNames[std::clamp(pace, 0, 3)]);
+}
 std::string with_drip_tune(const std::string &file_text, int which, int percent) {   // v0.10.71
     static const char *const kNames[] = {"size", "length", "light", "amount"};
     const std::string n = kNames[std::clamp(which, 0, 3)];
@@ -1361,6 +1367,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else if (v == "game" || v == "0") config.water_drips = 0;
             else if (v == "off" || v == "none") config.water_drips = 2;
             else bad("water_drips is improved, game or off, ignored");
+            continue;
+        }
+        if (name == "deband" || name == "lampshadows" || name == "mapdirt") {   // v0.10.72
+            const std::string v = squash(value);
+            const int n = v == "off" || v == "0" || v == "keep" ? 0 : v == "on" || v == "1" || v == "slow" ? 1 : v == "strong" || v == "2" || v == "normal" ? 2 : v == "quick" || v == "3" ? 3 : -1;
+            if (n < 0 || (name == "lampshadows" && n > 1) || (name == "deband" && n > 2)) bad("deband is off, on or strong; lamp_shadows on or off; map_dirt keep, slow, normal or quick, ignored");
+            else (name == "deband" ? config.deband : name == "mapdirt" ? config.map_dirt : config.lamp_shadows) = n;
             continue;
         }
         if (name.rfind("waterdrips", 0) == 0) {   // v0.10.71

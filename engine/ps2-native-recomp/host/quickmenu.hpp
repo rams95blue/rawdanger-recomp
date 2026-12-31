@@ -54,6 +54,7 @@ enum class Command {
     wet_sheen,           // v0.10.33: Settings > Picture: soaked clothes glisten
     steady_speed,        // v0.10.65: Settings > Display: a lower resolution step while the graphics card cannot hold full speed
     rain_look,           // v0.10.65: Settings > Picture: more rain in the air and rings on the ground, or the game's own streaks alone
+    deband, lamp_shadows, map_dirt,   // v0.10.72
     drip_size, drip_length, drip_light, drip_amount,   // v0.10.71: how those drops look
     water_drips,         // v0.10.69: Settings > Picture: the drops that fall off wet people
     hand_light,          // v0.10.63: Settings > Picture: the flashlight's and lanterns' light, soft or the game's flat one
@@ -115,6 +116,7 @@ struct Values {
     int widescreen = -1;           // the game's widescreen option: -1 the game has none, 0 off, 1 on
     bool menu_game_runs = true;    // the game goes on behind this menu
     int menu_size = 1, wheel_click = 1, water_drips = -1;   // v0.10.69
+    int deband = 0, lamp_shadows = -1, map_dirt = 1;   // v0.10.72
     int drip_tune[4] = {100, 100, 100, 100};   // v0.10.71
     int popup_size = 1;            // 0 small, 1 normal, 2 large, 3 huge
     int field_of_view = 100;       // % of the game's

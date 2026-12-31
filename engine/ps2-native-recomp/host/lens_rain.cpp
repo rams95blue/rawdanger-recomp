@@ -204,7 +204,7 @@ float snow() {
     const std::uint32_t w = word(g_weather_address);
     return w == 4 ? 0.4f : w == 5 ? 0.7f : w == 6 ? 1.0f : 0.0f;
 }
-float g_snow = 0.0f, g_frost = 0.0f;
+float g_snow = 0.0f, g_frost = 0.0f, g_chill = 0.0f, g_water_deep = 0.0f;
 // v0.10.68 (a video: it snowed inside the circus tent): soaked clothes say nothing of a roof, so the picture does: the tent has something near over
 // 40 % of its top, the river and the park 19 %; between the two it stays as it was
 bool under_sky() {
@@ -256,6 +256,9 @@ float g_yaw_prev = 0.0f, g_drift = 0.0f;
 std::uint32_t g_motion_pointer = 0, g_motion_player = 0, g_motion_view = 0;
 bool g_motion_set = false, g_motion_have = false, g_motion_absolute = false;
 float g_motion_prev[3] = {}, g_forward = 0.0f, g_view_yaw = 0.0f, g_view_turn = 0.0f, g_look_up = 0.0f;
+// v0.10.72: how far the camera looks down (0 level ... 1 straight down), the change of his pace, and whether the view is his own eyes
+float g_look_down = 0.0f, g_pace = 0.0f, g_jolt = 0.0f;
+bool g_first = false;
 bool g_view_have = false;
 
 float read_float(std::uint32_t address) {
@@ -300,6 +303,8 @@ float motion_drift(float seconds) {
             // (the follow camera tilts up about 25 degrees at most, -y 0.4: that is the full effect)
             const float up = std::clamp(2.5f * -v[1] / std::max(1e-3f, std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])), 0.0f, 1.0f);
             g_look_up += (up - g_look_up) * std::min(1.0f, seconds * 3.0f);
+            const float down = std::clamp((v[1] / std::max(1e-3f, std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])) - 0.12f) / 0.75f, 0.0f, 1.0f);
+            g_look_down += (down - g_look_down) * std::min(1.0f, seconds * 5.0f);
             const float yaw = std::atan2(v[0], v[2]);
             if (g_view_have) {
                 float turn = yaw - g_view_yaw;
@@ -313,6 +318,12 @@ float motion_drift(float seconds) {
         g_motion_have = false, g_view_have = false, g_view_turn = 0.0f;
     }
     g_forward += (std::max(0.0f, forward) - g_forward) * std::min(1.0f, seconds * 3.0f);
+    {   // v0.10.72 (a recording: "if the player is running, the shader on screen should react to the movement change"): how hard he sets off or stops
+        const float now = std::min(std::hypot(side, forward), 9.0f), was = g_pace;
+        g_pace += (now - g_pace) * std::min(1.0f, seconds * 6.0f);
+        g_jolt = std::max(g_jolt * std::exp(-seconds * 4.0f), std::min(1.0f, std::fabs(g_pace - was) / std::max(seconds, 1e-3f) / 14.0f));
+        g_first = ps2::first_view_now();
+    }
     return std::clamp(-side * 0.14f, -0.8f, 0.8f);   // running sideways (about 4.5 a second) slants them about 3 in 5
 }
 
@@ -475,7 +486,7 @@ void water_near(float seconds) {
     }
     if (!under) under_for = 0.0f;
     else for (Drop &d : g_drops) d.life = std::min(d.life, d.age + 0.2f);   // (no drops under water)
-    g_under = under, depth_was = depth, have = true;
+    g_under = under, depth_was = depth, have = true, g_water_deep = depth;
     char line[160];
     if (!count) { std::lock_guard<std::mutex> hold(g_said_lock); g_water_said = "no water here"; }
     else {
@@ -483,6 +494,13 @@ void water_near(float seconds) {
         { std::lock_guard<std::mutex> hold(g_said_lock); g_water_said = line; }
     }
     if (static const bool log = std::getenv("PS2_LENS_LOG") != nullptr; log) {
+        static float soon = 0.0f;
+        if ((soon -= seconds) <= 0.0f) {
+            float ice = 0.0f, sum = 0.0f;
+            for (const Drop &d : g_drops) ice += d.frozen, sum += d.full;
+            soon = 0.25f, std::fprintf(stderr, "[lens] %zu drops (%.2f in all, %.2f of them frozen): forward %.1f m/s, jolt %.2f, looks down %.2f up %.2f, own eyes %d, cold %.2f, rain %.2f snow %.2f\n", g_drops.size(), sum,
+                                       g_drops.empty() ? 0.0f : ice / static_cast<float>(g_drops.size()), g_forward, g_jolt, g_look_down, g_look_up, g_first, g_chill, g_strength, g_snow);
+        }
         static float next = 0.0f;
         if ((next -= seconds) <= 0.0f) next = 1.0f, std::fprintf(stderr, "[lens] %s; %zu drops, %zu hits, frost %.2f\n", g_water_said.c_str(), g_drops.size(), hits.size(), g_frost);
     }
@@ -637,6 +655,10 @@ void effects_near(float seconds) {
 // stains), and the warmth of a fire he has just warmed himself at. The live map's sheet (quickmenu.cpp) and the game's HUD (blit.wgsl) show it.
 std::atomic<float> g_feel[4] = {};
 std::atomic<float> g_ui_ice{0.0f}, g_ui_grime{0.0f};
+std::atomic<float> g_dirt_pace{1.0f};
+std::atomic<bool> g_wipe{false};
+void set_dirt(int pace) { static const float k[] = {0.0f, 1.0f, 3.0f, 10.0f}; g_dirt_pace = k[std::clamp(pace, 0, 3)]; }
+void wipe() { g_wipe = true; }
 void set_ui_weather(bool on) { g_ui_on = on; ps2::set_ui_boxes(g_level > 0 || on); }
 UiFeel ui_feel() { return {g_feel[0].load(std::memory_order_relaxed), g_feel[1].load(std::memory_order_relaxed), g_feel[2].load(std::memory_order_relaxed), g_feel[3].load(std::memory_order_relaxed), g_ui_ice.load(std::memory_order_relaxed), g_ui_grime.load(std::memory_order_relaxed)}; }
 void feel(float seconds) {
@@ -669,7 +691,7 @@ void feel(float seconds) {
         float up = wetting + falling * 0.004f + (cloth > 0.0f && g_ui_wet < 0.5f * std::min(cloth, 1.0f) ? 0.04f : 0.0f);
         if (g_under) up = 1.5f;
         g_ui_wet = std::clamp(g_ui_wet + up * seconds + gone * 0.6f - (up < 0.002f ? 0.007f : 0.0f) * seconds - 0.14f * heat * seconds, 0.0f, 1.0f);
-        g_ui_was = g_ui_wet > g_ui_was ? g_ui_wet : std::max(g_ui_wet, g_ui_was - seconds / 400.0f);   // (the stains stay for minutes)
+        g_ui_was = g_ui_wet > g_ui_was ? g_ui_wet : std::max(g_ui_wet, g_ui_was - g_dirt_pace * seconds / 400.0f);   // (the stains stay for minutes)
         g_hearth = std::max(0.0f, g_hearth - seconds / 22.0f);
         if (g_hearth < 0.40f * near_heat) g_hearth = std::min(0.40f * near_heat, g_hearth + seconds * 0.15f);
     }
@@ -693,7 +715,12 @@ void feel(float seconds) {
         const float iced = cold * (0.35f + 0.65f * std::max(v[0], v[1]));
         ice += (iced - ice) * std::min(1.0f, seconds * (iced > ice ? 0.025f : 0.10f + 0.5f * warm_));
         if (iced == 0.0f && ice < 0.02f) ice = 0.0f;
-        grime = std::clamp(grime + seconds * (g_dust * 0.03f - v[0] * 0.05f - 0.0015f), 0.0f, 0.8f);
+        // v0.10.72 (a recording: "add a way to clean it with time or other method"): rain and wading wash it, a run shakes it off, a fire's warmth and
+        // time take the rest; how soon: keys.ini map_dirt (0 never ... 3 quickly), and "Clean the map now" wipes it (wipe())
+        const float pace = g_dirt_pace;
+        grime = std::clamp(grime + seconds * (g_dust * 0.03f - v[0] * 0.05f - pace * (0.0015f + 0.0012f * std::min(g_forward, 5.0f) + 0.004f * warm_)), 0.0f, 0.8f);
+        if (g_wipe.exchange(false)) grime = 0.0f, g_ui_was = g_ui_wet, ui_water::wipe();
+        ui_water::set_fade(pace);
         if (g_ui_on) {
             const bool open_ = g_exposed == 1 || (g_exposed == -2 && surroundings::inside() < 0.35f);
             ui_water::step({v[0], v[3], warm_, cold, std::min(1.0f, (open_ || test ? rain() : 0.0f) + g_spray * 0.8f)}, seconds);
@@ -719,6 +746,13 @@ std::string ui_text() {
 }
 std::string near_text() { std::lock_guard<std::mutex> hold(g_said_lock); return g_near_said; }
 void air(float seconds);
+// v0.10.72 (a recording: "the shader should react also based on camera angle or if it's on first person ... less things appears on screen if the
+// camera is pointed towards the fllor and vice versa"): what falls lands on a glass that faces it. Level 1; at 45 degrees down a fifth, straight
+// down none. The camera behind him is out in the open; his own eyes are under his brow: a third less, but his run brings more of it
+float facing_sky() {
+    const float d = 1.0f - g_look_down;
+    return d * d * (g_first ? 0.65f + 0.10f * std::min(g_forward, 5.0f) : 1.0f);
+}
 void frame(float seconds) {
     static bool warmed = false;   // PS2_LENS_WARM=seconds: that much rain on the lens already at the start (tests)
     if (!warmed && playing()) {
@@ -745,7 +779,8 @@ void frame(float seconds) {
     const float amount = g_level == 1 ? 0.5f : g_level == 3 ? 1.7f : 1.0f;
     if (on) {
         const float rate = 22.0f * amount * strength * g_gust * (1.0f + std::min(g_forward, 5.0f) * 0.12f)   // running into the rain: more of it
-                           * (1.0f + 1.5f * g_look_up * g_look_up);                                          // looking up into it: much more
+                           * (1.0f + 1.5f * g_look_up * g_look_up)                                           // looking up into it: much more
+                           * facing_sky();                                                                   // (v0.10.72) down at the ground: hardly any
         const std::size_t most = std::min<std::size_t>(kMost - 40, static_cast<std::size_t>((50.0f + 130.0f * strength) * amount * (1.0f + 0.4f * g_look_up)));
         float expect = rate * seconds;
         while (expect > 0.0f && g_drops.size() < most) {
@@ -770,11 +805,15 @@ void frame(float seconds) {
         snowing = want > 0.0f;
         g_snow += (want - g_snow) * std::min(1.0f, seconds * (want > g_snow ? 0.4f : 1.0f));
         if (want == 0.0f && g_snow < 0.02f) g_snow = 0.0f;
-        float expect = (g_snow * g_gust + g_blown * 2.0f) * amount * 6.0f * (1.0f + std::min(g_forward, 5.0f) * 0.15f) * (1.0f + 1.5f * g_look_up) * seconds;
+        float expect = (g_snow * g_gust + g_blown * 2.0f) * amount * 6.0f * (1.0f + std::min(g_forward, 5.0f) * 0.15f) * (1.0f + 1.5f * g_look_up) * facing_sky() * seconds;
         const std::size_t hold = std::min<std::size_t>(kMost - 60, static_cast<std::size_t>((70.0f + 90.0f * std::max(g_snow, g_blown)) * amount));   // (the glass takes so many)
         while (expect > 0.0f && g_drops.size() < hold) {
             if (uniform(0.0f, 1.0f) < expect) land_flake(g_snow);
             expect -= 1.0f;
+        }
+        {   // (how much the cold has the upper hand: snow against rain, spray and wet)
+            const float cold = snowing ? 0.5f + 0.5f * want : snow() > 0.0f && !g_under ? 0.22f : 0.0f, wet = 0.7f * g_strength + 0.5f * g_spray + (g_water_deep > 0.0f ? 0.25f : 0.0f);
+            g_chill = cold <= 0.0f || g_warm > 0.2f ? 0.0f : cold * cold / (cold + wet);
         }
         const float frost = want > 0.0f ? (0.35f + 0.55f * want) * (0.6f + 0.4f * amount) : 0.0f;
         g_frost += (frost - g_frost) * std::min(1.0f, seconds * (frost > g_frost ? 0.05f : 0.15f));
@@ -817,7 +856,9 @@ void frame(float seconds) {
         // v0.10.69 (a recording: "improve the water and ice mix ... the water turning into ice then sludge should be refined"): water that lands
         // in the cold freezes where it clings: the small ones first, a running one last; it holds on while it is ice, and out of the cold (or
         // under new water, or by a fire) goes back through slush to a drop
-        if (snowing && g_frost > 0.05f && g_warm < 0.2f) d.frozen = std::min(1.0f, d.frozen + (d.age > 1.2f ? seconds * (0.05f + 0.22f * g_frost) * (0.5f + 0.9f * d.seed) * std::min(1.6f, 0.010f * g_size / std::max(d.full, 0.002f)) * (d.runs ? 0.25f : 1.0f) : 0.0f));
+        // v0.10.72 (a recording: "if there is more snow that water on the enviromet, the shader should make the dews frooze faster"): by how much of
+        // what comes down is snow; on a snowy map also under a roof, slower
+        if (g_chill > 0.02f && g_warm < 0.2f) d.frozen = std::min(1.0f, d.frozen + (d.age > (g_chill > 0.6f ? 0.5f : 1.2f) ? seconds * (0.05f + 0.22f * g_frost) * (0.4f + 3.2f * g_chill) * (0.5f + 0.9f * d.seed) * std::min(1.6f, 0.010f * g_size / std::max(d.full, 0.002f)) * (d.runs ? 0.25f : 1.0f) : 0.0f));
         else if (d.frozen > 0.0f) d.frozen = std::max(0.0f, d.frozen - seconds * (0.13f + 0.9f * g_warm + 0.25f * g_strength + 0.10f * std::fabs(g_drift)));
         if (d.frozen > 0.0f && stays) d.age -= seconds * 0.75f * d.frozen, d.hold -= seconds * 0.75f * d.frozen;   // (ice does not dry away)
         const float land = std::min(d.age / 0.16f, 1.0f);
@@ -828,7 +869,10 @@ void frame(float seconds) {
         if (d.runs) {
             const float go = std::clamp(0.55f + 0.9f * wander(g_clock * 1.4f, d.seed), 0.03f, 1.3f);
             goal = 0.30f * std::pow(d.full / (0.0165f * g_size), 1.5f) * go * (1.0f + std::min(g_forward, 5.0f) * 0.1f + std::fabs(g_drift) * 0.5f) * std::max(0.0f, 1.0f - 1.6f * d.frozen);
+            goal *= (1.0f - 0.85f * g_look_down) * (1.0f + 1.6f * g_jolt);   // (v0.10.72: on a glass that lies flat nothing runs; a jolt sends it off)
         }
+        if (g_look_down > 0.5f && d.frozen < 0.5f) d.age += seconds * 2.0f * (g_look_down - 0.5f) * d.full / heavy;   // (the heavy ones drip off it)
+        if (!d.runs && g_jolt > 0.35f && d.full > heavy * 0.55f && d.frozen < 0.35f && uniform(0.0f, 1.0f) < seconds * 5.0f * g_jolt) d.runs = true, d.vel += 0.10f;   // shaken loose
         d.vel += (std::min(goal, 1.3f) - d.vel) * std::min(1.0f, seconds * (goal > d.vel ? 5.0f : 9.0f));
         const float step = d.vel * seconds;
         const float aside = d.runs ? 0.22f * wander(g_clock * 0.9f + d.y * 6.0f, d.seed * 0.7f) + g_drift : 0.0f;
@@ -836,8 +880,12 @@ void frame(float seconds) {
         d.slant += (aside * 0.6f - d.slant) * std::min(1.0f, seconds * 5.0f);
         if (!d.runs && d.frozen < 0.3f) d.x += g_drift * seconds * 0.04f * std::min(1.0f, d.full / heavy);   // a clinging one creeps the way the air pushes it
         if (g_forward > 2.0f) {   // the wind of the run: outward from the middle
-            const float push = (g_forward - 2.0f) * 0.004f * seconds * std::min(1.0f, d.full / heavy);
-            d.x += (d.x - 0.5f) * push * 2.0f, d.y += (d.y - 0.45f) * push;
+            // (v0.10.72: it was a sixth of this, nobody saw it. Heavy drops go first, streaking outward; in first person more)
+            const float push = (g_forward - 2.0f) * (g_first ? 0.045f : 0.026f) * seconds * std::min(1.3f, d.full / heavy) * (1.0f - d.frozen);
+            const float ox = (d.x - 0.5f) * push * 2.0f, oy = (d.y - 0.45f) * push * 1.4f;
+            d.x += ox, d.y += oy;
+            const float went = std::hypot(ox * 1.78f, oy);
+            if (seconds > 0.0f && d.full > heavy * 0.6f) d.trail = std::min(0.30f, d.trail + went * 1.2f), d.slant += (std::clamp(ox / std::max(oy, 0.0004f) * 0.5f, -1.2f, 1.2f) - d.slant) * std::min(1.0f, seconds * 3.0f);
         }
         d.trail = std::clamp(d.trail + step - seconds * 0.07f, 0.0f, 0.42f);
         d.stretch = 1.0f + std::min(1.1f, d.vel * 2.4f);

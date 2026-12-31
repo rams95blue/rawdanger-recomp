@@ -129,7 +129,12 @@ void frame(float seconds, bool on, const std::string &floor, bool driving) {
         return;
     }
     // the last three seconds or so, whichever way the camera looked
-    const float ease = 1.0f - std::exp(-seconds / 3.0f);
+    // (v0.10.72: in a place just entered or loaded sooner: for seconds after it still snowed on the lens inside the circus tent)
+    static std::string place;
+    static float here = 0.0f;
+    if (floor != place) place = floor, here = 0.0f;
+    here += seconds;
+    const float ease = 1.0f - std::exp(-seconds / std::clamp(here, 0.1f, 3.0f));
     for (int i = 0; i < 16; ++i) g_all[i] += (all[i] - g_all[i]) * ease, g_top[i] += (top[i] - g_top[i]) * ease;
     if ((g_next -= seconds) > 0.0f) return;
     g_next = 0.25f;

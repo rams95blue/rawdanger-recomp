@@ -1298,3 +1298,25 @@ read when a map loads.
   - The room's echo kept a value that is not a number for good, had one ever come in. Refused now.
   - Faces after a loaded state or a rewind: the added blinks could wait for minutes; a head loaded in another's place kept its shapes.
 
+## v0.10.72: the recordings of 2026-12-31
+
+| Asked or seen | What became of it |
+| --- | --- |
+| "bad performance", "cutscenes always have bad performance in later maps" (f056869, f063011, f064651, f072885, f073889, f087951) | The log: the graphics card was 31 to 60 % busy, while the drawing thread stood 6 to 12 ms a picture waiting for the next screen picture, and 1 to 5 ms more for work in hand, after 7 to 20 ms of drawing: one after the other. Now the drawing is handed over first, and a second thread waits for the screen and shows it, while the next picture is already being drawn (`post::show_late`). Pictures compared bit for bit in two places: the same. Settings > Debug > **Wait for the screen beside the drawing** (on), with the wait in ms; off is the old way, to compare. **Pictures waiting for the screen** (2 to 4) |
+| "too much zoom out bugs out the camera" (f046928) | The camera's lowest angle was worked out for the old distance: farther out it ended 1.4 m under the floor. Now for the new one |
+| "make car controls more fluid ... WASD without delay" (f078646) | W and D together turned the wheels only as far as a stick at 28 degrees, and the game hardly reacts below 20. Now a key turns to 63 degrees at a crawl and 41 at speed; W keeps its full push while turning; of two opposite keys the last one pressed counts, on foot too. `PS2_DRIVE_TUNE="SLOW,FAST,LEAST"` (radians), `PS2_DRIVE_LOG=1` |
+| "car lighting needs the same feature flashlights have, also dynamic shadows" (f080508) | The driven car's two headlights are lamps now, and every lamp throws shadows (docs/GRAPHICS.md, The hand lamps). Settings > Picture > **Shadows from lamps** |
+| "light banding is normal?" (f032156) | It is: the console lights in 256 steps. Settings > Picture > **Smooth light bands**: on keeps faint textures, strong also takes wide bands and the faintest grain of dark walls |
+| "if the player is running, the shader should react" (f034959) | Above a walk the wind of the run drives the drops outward from the middle, with tails; setting off, stopping or turning hard shakes heavy ones loose |
+| "react based on camera angle or first person" (f040315) | What lands depends on where the glass faces: looking down nothing new comes and the drops stop running and drip off; looking up more. In first person a third less, more while running |
+| "more snow than water: the dew should freeze faster" (f044546) | The speed goes by how far snow outweighs rain, spray and standing water: up to four times as fast. Under a roof on a snowy map slowly |
+| "the dirtness of the minimap, how it works?", "a way to clean it" (f055883, f058194) | Dust, smoke and soot near the camera build it; stains are left where water dried. Rain and wading wash it, a run shakes it off, a fire and time take the rest. Settings > Picture > **The map cleans itself** (never, slowly, sooner, quickly), and Debug > **Clean the map now** |
+| "no jiggle" (f066987) | Amber Brazil. It did move: at most 1.4 cm in a run, on eight vertices under a thick jumper. Where so few are found the swing is 1.6 times as large |
+| "make the recording box accept huge texts" (f082271) | 8,000 letters, broken at words, growing downwards; Shift+Enter a new line, Ctrl+V pastes |
+| "some jp textures are still not applied" (f075507) | This map's all are; its shop signs are in English on the Japanese disc too. 23 of about 1,200 elsewhere are not: 8 have no counterpart, 15 share a key with another picture |
+
+- `PS2_LENS_LOG=1` says four times a second how many drops there are, how fast he runs, where the camera looks and how cold it is.
+- Snow in the air indoors after loading a state: the roof is measured within a second now (it took three).
+- For tests: `PS2_LATE_ACQUIRE=0`, `PS2_INLINE_COPY=0`, `PS2_RECORD_THERE=0`, `PS2_LAMP_SHADOWS=0`, `PS2_SUBMIT_LOG=1`, `PS2_PRESENT_SLOW=ms`.
+- keys.ini: `deband = off / on / strong`, `lamp_shadows = on / off`, `map_dirt = keep / slow / normal / quick`.
+

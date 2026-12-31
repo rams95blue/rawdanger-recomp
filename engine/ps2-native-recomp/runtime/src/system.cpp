@@ -461,7 +461,23 @@ void latch_pads() {
                 // the camera's forward and right on the ground (as noclip: the w and x columns of the world-to-screen matrix)
                 float fx = f(car[1] + 12), fz = f(car[1] + 44);
                 const float fl = std::sqrt(fx * fx + fz * fz);
-                const float fwd = sy < -20 ? -sy / 127.0f : 0.0f, side = std::abs(sx) > 20 ? sx / 127.0f : 0.0f;
+                // v0.10.72 (a recording: "make car controls more fluid ... WASD wihtout delay"): W and D together are a stick at 45 degrees, which was
+                // only seven tenths of a turn; the sideways part counts in full once the stick leans that far
+                const float fwd = sy < -20 ? -sy / 127.0f : 0.0f;
+                const float side = std::abs(sx) > 20 ? std::clamp(sx / 127.0f * (fwd > 0.2f ? 1.42f : 1.0f), -1.0f, 1.0f) : 0.0f;
+                static const std::array<float, 3> tune = [] {   // PS2_DRIVE_TUNE="SLOW,FAST,LEAST" (tests)
+                    std::array<float, 3> t{1.10f, 0.72f, 0.36f};
+                    if (const char *e = std::getenv("PS2_DRIVE_TUNE")) std::sscanf(e, "%f,%f,%f", &t[0], &t[1], &t[2]);
+                    return t;
+                }();
+                static float was[2] = {}, pace = 0.0f;
+                {   // how fast it goes (metres a second, from its place)
+                    const float px = f(v + 0x60), pz = f(v + 0x68), d = std::hypot(px - was[0], pz - was[1]) * 60.0f;
+                    if (d < 60.0f) pace += (d - pace) * 0.1f;
+                    was[0] = px, was[1] = pz;
+                }
+                if (static const bool log = std::getenv("PS2_DRIVE_LOG") != nullptr; log && g_frames % 6 == 0)
+                    std::fprintf(stderr, "[drive] f%llu heading %.1f pace %.1f stick %d %d at %.2f %.2f\n", static_cast<unsigned long long>(g_frames), std::atan2(zx, zz) * 57.29578f, pace, sx, sy, f(v + 0x60), f(v + 0x68));
                 if (zl > 0.5f && fl > 1e-4f && (fwd > 0.0f || side != 0.0f)) {
                     zx /= zl, zz /= zl, fx /= fl, fz /= fl;
                     float rx = fz, rz = -fx;
@@ -472,7 +488,11 @@ void latch_pads() {
                     // the gas is Cross (the game drives while it is held; the stick only picks the heading): W holds it
                     if (fwd > 0.3f) pads[0].buttons = static_cast<std::uint16_t>(pads[0].buttons | (1u << 14));
                     if (side != 0.0f) {
-                        const float angle = side * 0.7f;   // up to 40 degrees from where the car points (it keeps turning while held)
+                        // how far from where the car points (it keeps turning while held): much at a walking pace, less when it goes fast
+                        // (the game takes no notice of less than some 20 degrees, and of little more only slowly: W and D were 28. A stick pushed a
+                        // little way starts just past that)
+                        const float most = tune[0] + (tune[1] - tune[0]) * std::clamp((pace - 2.0f) / 8.0f, 0.0f, 1.0f);
+                        const float angle = std::copysign(tune[2] + (most - tune[2]) * std::fabs(side), side);
                         const float dx = std::cos(angle) * zx + std::sin(angle) * xx, dz = std::cos(angle) * zz + std::sin(angle) * xz;
                         const float across = dx * rx + dz * rz, ahead = dx * fx + dz * fz;
                         pads[0].axes[2] = static_cast<std::uint8_t>(std::clamp(128.0f + across * 127.0f, 0.0f, 255.0f));
@@ -2375,6 +2395,8 @@ std::atomic<float> g_orbit_turn{0.0f};
 // him ("blocked at ground level"); a further turn down raises the camera's aim instead, up to 75 degrees (camera_frame_call turns
 // the view after the game's camera step); turning back up lowers the aim first.
 std::atomic<float> g_orbit_lift{0.0f};
+std::atomic<bool> g_orbit_back{false};   // v0.10.72: the zoom is to be taken back (a click of the wheel)
+std::atomic<float> g_orbit_zoomed{0.0f}; // how much of the distance is the wheel's (a log), as long as the game keeps the distance written here
 std::atomic<float> g_orbit_zoom{0.0f};   // v0.10.57: the wheel's zoom waiting for the next step (a log of the distance's scale)
 float word_float(std::uint32_t w) { float f; std::memcpy(&f, &w, 4); return f; }
 std::uint32_t float_word(float f) { std::uint32_t w; std::memcpy(&w, &f, 4); return w; }
@@ -2388,12 +2410,13 @@ void orbit_call(Cpu &c) {
         tested = true;
         if (const char *t = std::getenv("PS2_CAMERA_ZOOM_TEST")) g_orbit_zoom.store(static_cast<float>(std::atof(t)));
     }
-    const float zoom = g_orbit_zoom.exchange(0.0f);
+    float zoom = g_orbit_zoom.exchange(0.0f);
     if (!g_orbit_on.load(std::memory_order_relaxed)) return;
     const float step = word_float(c.f[20]);
     const float turn = (std::isfinite(step) ? step * 0.25f : 0.0f) + turn_mouse;
     c.f[20] = 0;
-    if (turn == 0.0f && zoom == 0.0f) return;
+    const bool take_back = g_orbit_back.exchange(false);
+    if (turn == 0.0f && zoom == 0.0f && !take_back) return;
     const float base = word_float(ld32(cam + g_orbit.base)), look = word_float(ld32(cam + g_orbit.look));
     const float near_d = word_float(ld32(cam + g_orbit.height + 4)), far_d = word_float(ld32(cam + g_orbit.height + 8));
     const float over = base + look, along = (near_d + far_d) * 0.5f, slack = std::max(0.0f, (far_d - near_d) * 0.5f);
@@ -2401,7 +2424,10 @@ void orbit_call(Cpu &c) {
     if (!std::isfinite(game_dist) || game_dist < 0.5f || along <= 0.0f) return;
     // v0.10.57: the wheel's zoom: the same angle, the distance scaled (the follow then glides the camera there, and keeps it under
     // ceilings and off walls as before); the near and far distances keep their slack round the new one
-    const float dist = zoom == 0.0f ? game_dist : std::clamp(game_dist * std::exp(zoom), std::min(game_dist, 1.5f), std::max(game_dist, 12.0f));
+    static float written = 0.0f;   // (the game made its own distance again: a new camera, a door)
+    if (std::fabs(game_dist - written) > 0.05f) g_orbit_zoomed = 0.0f;
+    if (take_back) zoom = -g_orbit_zoomed.load(std::memory_order_relaxed);
+    const float dist = zoom == 0.0f ? game_dist : take_back ? game_dist * std::exp(zoom) : std::clamp(game_dist * std::exp(zoom), std::min(game_dist, 1.5f), std::max(game_dist, 12.0f));
     const float now = std::atan2(over, along);
     const float low = -std::asin(std::min(1.2f / dist, 0.99f));
     float want = now + turn;
@@ -2412,7 +2438,11 @@ void orbit_call(Cpu &c) {
         lift -= back, want = now + (turn - back);
     }
     g_orbit_lift.store(lift, std::memory_order_relaxed);
-    const float to = std::clamp(want, std::min(low, now), std::max(1.31f, now));
+    if (zoom != 0.0f) g_orbit_zoomed = take_back ? 0.0f : g_orbit_zoomed.load(std::memory_order_relaxed) + std::log(dist / game_dist);
+    written = dist;
+    // v0.10.72 (a recording: "too much zoom out bugs out the camera"): the lowest angle is that of the new distance. Kept at the old one, a low camera
+    // went down through the floor as the wheel took it away: 1.9 m under it at 9 m
+    const float to = std::clamp(want, zoom != 0.0f ? low : std::min(low, now), std::max(1.31f, now));
     const float new_over = dist * std::sin(to), new_along = std::max(0.3f, dist * std::cos(to));
     st32(cam + g_orbit.look, float_word(new_over - base));
     st32(cam + g_orbit.height, float_word(new_along));
@@ -2442,7 +2472,10 @@ bool camera_orbit_available() {
 }
 void set_camera_orbit(bool on) { g_orbit_on = on; }
 bool reset_camera_zoom() {   // v0.10.69: (true when there was a zoom to take back)
-    return camera_orbit_available() && std::fabs(g_orbit_zoom.exchange(0.0f, std::memory_order_relaxed)) > 0.001f;
+    if (!camera_orbit_available()) return false;
+    const float waiting = g_orbit_zoom.exchange(0.0f, std::memory_order_relaxed);   // (v0.10.72: until now only this was taken back)
+    if (std::fabs(g_orbit_zoomed.load(std::memory_order_relaxed)) > 0.01f) g_orbit_back = true;
+    return g_orbit_back.load() || std::fabs(waiting) > 0.001f;
 }
 bool add_camera_zoom(float step) {
     if (!camera_orbit_available() || !g_orbit_on.load(std::memory_order_relaxed)) return false;
@@ -5426,6 +5459,7 @@ struct SoftRegion {
     float p1[3] = {}, p2[3] = {}, a[3] = {};   // the centre in the world at its last move, its speed then, its smoothed acceleration
     float since = 0.0f;       // seconds since the centre last moved
     int have = 0, warm = 0;
+    float more = 1.0f;        // v0.10.72: few vertices found by the second, looser reading (a woman whose top covers her shape): the swing larger, or nobody sees it
     std::vector<SoftVert> verts;
 };
 struct SoftModel {
@@ -5741,7 +5775,7 @@ bool soft_build(SoftModel &m, std::uint32_t ch, std::uint32_t span) {
     for (int s = 0; s < 2 && bust; ++s) {
         if (side_n[s] < 2.0f) continue;
         SoftRegion reg;
-        reg.bone = r.chest, reg.kind = 0;
+        reg.bone = r.chest, reg.kind = 0, reg.more = loose ? 1.6f : 1.0f;
         for (int c = 0; c < 3; ++c) reg.centre[c] = side_c[s][c] / side_n[s];
         // v0.10.37: 11 cm (was 8.5) and the torso's vertices on other bones too (at half): the women's models are low (Stephanie's
         // side of the bust is one point, its four strip copies; the ring round it, 7 to 9 cm away, is on the spine): the ring now
@@ -6186,7 +6220,7 @@ void soft_step_inner(float dt) {
             // (an ellipsoid limit: each axis its own reach; the speed halved where it is met, a soft stop)
             const float e = std::sqrt((r.d[0] / limit3[0]) * (r.d[0] / limit3[0]) + (r.d[1] / limit3[1]) * (r.d[1] / limit3[1]) + (r.d[2] / limit3[2]) * (r.d[2] / limit3[2]));
             if (e > 1.0f) for (int k = 0; k < 3; ++k) r.d[k] /= e, r.v[k] *= 0.5f;
-            float off[3] = {r.d[0] * g, r.d[1] * g, r.d[2] * g};
+            float off[3] = {r.d[0] * g * r.more, r.d[1] * g * r.more, r.d[2] * g * r.more};
             if (shake) {
                 char line[160];
                 std::snprintf(line, sizeof line, "%s%s %+5.1f %+5.1f %+5.1f mm", g_soft_status.empty() ? "" : ";", r.kind == 0 ? (r.centre[0] > 0.0f ? "bust left" : "bust right") : r.kind == 1 ? "long hair" : "short hair",

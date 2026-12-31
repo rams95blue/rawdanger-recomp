@@ -2227,6 +2227,42 @@ fn lamp_surface(x: i32, y: i32, k: u32, px: f32, py: f32, z: f32, p: vec3<f32>) 
     let eye = lamp_place(px, py, z * 1.02 + 16.0) - p;   // (depth grows towards the eye)
     return nrm * select(-1.0, 1.0, dot(nrm, eye) > 0.0);
 }
+// v0.10.72 (asked: "a feature for dynamic shadows based on these lighthins for the whole game"): how much of the lamp a place sees, 0 to 1. The way
+// from it to the lamp is walked in 28 steps; where the picture has something in front of a step, by less than such a thing is thick, it stands
+// between. What the picture does not show (behind the eye, off the screen's sides) throws no shadow. prm 36..38 the eye, 39 how near the lamp
+// nothing counts (0: no shadows), 44..59 the lamp's world to the screen
+fn lamp_seen(p: vec3<f32>, x: i32, y: i32, size: f32) -> f32 {
+    let far = length(p);
+    let first = 0.05 + size * 2.5;
+    let last = far - lamp_f(39u);
+    if (lamp_f(39u) <= 0.0 || last <= first) { return 1.0; }
+    let to = -p / far;
+    let eye = vec3<f32>(lamp_f(36u), lamp_f(37u), lamp_f(38u));
+    let jitter = fract(52.9829189 * fract(0.06711056 * f32(x) + 0.00583715 * f32(y)));
+    var hidden = 0.0;
+    for (var i = 0u; i < 28u; i = i + 1u) {
+        // (closer steps near the place, where a foot meets its shadow)
+        let s = (f32(i) + jitter) / 28.0;
+        let d = first + (last - first) * s * (0.35 + 0.65 * s);
+        let q = p + to * d;
+        let r = vec4<f32>(lamp_f(44u), lamp_f(45u), lamp_f(46u), lamp_f(47u)) * q.x + vec4<f32>(lamp_f(48u), lamp_f(49u), lamp_f(50u), lamp_f(51u)) * q.y +
+                vec4<f32>(lamp_f(52u), lamp_f(53u), lamp_f(54u), lamp_f(55u)) * q.z + vec4<f32>(lamp_f(56u), lamp_f(57u), lamp_f(58u), lamp_f(59u));
+        let sx = r.x / r.w;
+        let sy = r.y / r.w;
+        if (dot(q - eye, p - eye) <= 0.0 || sx < 0.0 || sy < 0.0 || sx >= f32(prm(2u)) || sy >= f32(prm(3u))) { break; }
+        let zs = lamp_z(i32(sx), i32(sy), 0u);
+        if (zs < 64.0) { continue; }
+        let there = lamp_place(floor(sx), floor(sy), zs);
+        let front = length(q - eye) - length(there - eye);
+        let least = 0.03 + 0.012 * length(q - eye) * 0.25 + d * 0.01;
+        if (front > least && front < 0.55 + d * 0.05) {
+            // the farther the thing stands from the place, the softer its edge
+            hidden = max(hidden, smoothstep(least, least * 2.0 + 0.02 + d * 0.02, front) * (1.0 - smoothstep(0.35, 0.55 + d * 0.05, front)));
+            if (hidden > 0.98) { break; }
+        }
+    }
+    return 1.0 - hidden;
+}
 fn lamp_reach() -> f32 {
     return select(5.2 * lamp_f(27u), 26.0, prm(6u) == 0u) * lamp_f(33u);
 }
@@ -2238,6 +2274,7 @@ fn lamp_directions(i: u32) {
     let y = i32(i / w);
     let z = lamp_z(x, y, 0u);
     let out = i + select(0u, w * h, prm(40u) == 1u);
+    if (prm(40u) == 1u) { scratch[2u * w * h + i] = 255u; }
     if (z < 64.0) { scratch[out] = 0u; return; }
     let p = lamp_place(f32(x), f32(y), z);
     if (dot(p, p) > lamp_reach() * lamp_reach()) { scratch[out] = 0u; return; }
@@ -2248,6 +2285,7 @@ fn lamp_directions(i: u32) {
     }
     // how many game pixels the smoothing reaches here: a pixel's own size at this depth
     let size = length(lamp_place(f32(x) + 1.0, f32(y), z) - p);
+    scratch[2u * w * h + i] = u32(lamp_seen(p, x, y, size) * 255.0 + 0.5);
     let over = lamp_f(41u);
     let far = clamp(over / max(size, 1e-5), 1.0, 22.0);
     var sum = lamp_unpack(scratch[i]);
@@ -2310,6 +2348,23 @@ fn hand_light(@builtin(global_invocation_id) gid: vec3<u32>) {
         let gap = length(lamp_place(f32(qx), f32(qy), lamp_z(i32(qx), i32(qy), 0u)) - p);
         turned = turned + lamp_unpack(v) * (select(1.0 - fx, fx, (q & 1u) == 1u) * select(1.0 - fy, fy, q >= 2u) + 0.02) / (1.0 + pow(gap / max(size * 4.0, 0.02), 4.0));
     }
+    // v0.10.72: the shadow, from the nine game pixels round the sample that lie at its depth
+    var seen = 1.0;
+    if (lamp_f(39u) > 0.0) {
+        var sum = 0.0;
+        var all = 0.0;
+        for (var q = 0u; q < 9u; q = q + 1u) {
+            let ax = x + i32(q % 3u) - 1;
+            let ay = y + i32(q / 3u) - 1;
+            if (ax < 0 || ay < 0 || ax >= i32(w) || ay >= i32(h)) { continue; }
+            let gap = length(lamp_place(f32(ax), f32(ay), lamp_z(ax, ay, 0u)) - p);
+            let off = vec2<f32>(f32(ax) - px, f32(ay) - py);
+            let weight = exp(-0.7 * dot(off, off)) / (1.0 + pow(gap / max(size * 4.0, 0.03), 4.0));
+            sum = sum + weight * f32(scratch[2u * w * h + u32(ay) * w + u32(ax)]);
+            all = all + weight;
+        }
+        if (all > 1e-4) { seen = sum / (all * 255.0); }
+    }
     if (dot(turned, turned) < 1e-6) { turned = lamp_surface(x, y, k, px, py, z, p); }
     // the side that is seen counts (v0.10.69), and the light goes softly round, softer near the lamp (its holder)
     var facing = 0.6;
@@ -2333,7 +2388,7 @@ fn hand_light(@builtin(global_invocation_id) gid: vec3<u32>) {
         let near = 1.9 * lamp_f(27u);
         light = 1.55 / (1.0 + d * d / (near * near)) * (0.85 + 0.15 * along) * (0.22 + 0.78 * facing) * edge * (1.0 - 0.4 * close);
     }
-    light = light * lamp_f(32u);
+    light = light * lamp_f(32u) * (0.08 + 0.92 * seen);   // (a little comes round, off what it lights)
     if (light < 0.002) {
         return;
     }

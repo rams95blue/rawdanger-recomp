@@ -644,7 +644,7 @@ void look(std::uint8_t *q) {
 // in order with the picture it draws (gs.cpp handlamp takes them). PS2_HAND_LAMP="matrix,table,size,count,kinds,kind size" (hex; the
 // launcher sets Raw Danger's; unset: nothing here runs).
 namespace handlamps {
-constexpr int kMost = 4, kHead = 17, kEach = 13;   // floats: the matrix and the count, then each lamp: place, forward, scale, colour (4), how, range
+constexpr int kMost = 6, kHead = 17, kEach = 13;   // floats: the matrix and the count, then each lamp: place, forward, scale, colour (4), how, range
 struct Note { std::uint32_t m[16]; float data[kHead + kMost * kEach]; int n = 0; };
 Note g_notes[8];
 std::atomic<std::uint32_t> g_at{0};
@@ -682,6 +682,29 @@ void note() {   // the emulation thread, once a frame
         out[11] = static_cast<float>(ps2::ld32(k + 0xC));
         out[12] = static_cast<float>(kind);
         out += kEach, ++lamps;
+    }
+    // v0.10.72 (asked: "the car lighthing system needs the same feature flashllights have"): the headlights of the car being driven. The game
+    // draws them as it draws a flashlight: two cones, each doubling what is inside. PS2_DRIVE_CAR's vehicle word; its frame: side +0x30, front
+    // +0x50, place +0x60 (a wheel's height over the road). They count only when the game does lay its light down (gs.cpp handlamp)
+    static const std::uint32_t car = [] { const char *v = std::getenv("PS2_DRIVE_CAR"); return v ? static_cast<std::uint32_t>(std::strtoul(v, nullptr, 16)) : 0u; }();
+    const std::uint32_t body = car ? ps2::ld32(car) : 0u;
+    if (body >= 0x100000u && body < 0x1FF0000u && lamps + 2 <= kMost) {
+        float r[3][3];
+        const std::uint32_t at[3] = {0x30, 0x50, 0x60};
+        // (the rowing boat is the same word: its settings at +0xFC0, see system.cpp. A flashlight held on board gives no headlights)
+        const std::uint32_t how = ps2::ld32(body + 0xFC0u);
+        bool fine = !(how >= 0x100000u && how < 0x2000000u && flt(how + 0x74u) == 240.0f && flt(how + 0x78u) == 120.0f);
+        for (int i = 0; i < 3; ++i) for (int c = 0; c < 3; ++c) r[i][c] = flt(body + at[i] + 4u * c), fine = fine && std::isfinite(r[i][c]);
+        const float ls = std::hypot(r[0][0], r[0][2]), lf = std::hypot(r[1][0], r[1][2]);
+        if (fine && std::fabs(ls - 1.0f) < 0.1f && std::fabs(lf - 1.0f) < 0.1f)
+            for (int side = -1; side <= 1; side += 2) {
+                for (int c = 0; c < 3; ++c) out[c] = r[2][c] + 2.2f * r[1][c] + 0.54f * static_cast<float>(side) * r[0][c], out[3 + c] = r[1][c];
+                out[1] -= 0.42f, out[4] += 0.075f;   // (y grows downwards; a little towards the road)
+                const float len = std::sqrt(out[3] * out[3] + out[4] * out[4] + out[5] * out[5]);
+                for (int c = 0; c < 3; ++c) out[3 + c] /= len;
+                out[6] = 1.0f, out[7] = out[8] = out[9] = 128.0f, out[10] = 255.0f, out[11] = 2.0f, out[12] = 9.0f;
+                out += kEach, ++lamps;
+            }
     }
     g_lamps.store(lamps, std::memory_order_relaxed);
     if (!lamps) return;

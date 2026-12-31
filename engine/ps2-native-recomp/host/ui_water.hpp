@@ -18,6 +18,8 @@ struct Weather {
 };
 void step(const Weather &w, float seconds);
 void clear();
+void wipe();                 // v0.10.72: wipes the stains away
+void set_fade(float pace);   // how quickly they go by themselves: 0 never, 1 some minutes
 std::uint32_t serial();
 bool sheet(Sheet &out);   // a copy for the painter; false: dry, nothing to paint
 }

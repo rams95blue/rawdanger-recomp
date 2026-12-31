@@ -49,7 +49,7 @@ back turns the car round; its brake and reverse is Square (F): held, the car bra
 - **Rowing** (Settings > Controls, keys.ini `boat_steer = on`, on by default, v0.10.68): W keeps rowing, stroke after stroke, where the boat
   points; A / D turn it (some 45 degrees a second), S rows backwards. The game's own way (off): one press of Cross is one stroke, a held Cross
   is only one, and the stick turns the bow to where it points from the camera. Cross still gives a stroke of its own.
-- **Car steering** (Settings > Controls, keys.ini `drive_steer = on`, on by default, v0.10.33): W is the gas (the game's
+- **Car steering** (Settings > Controls, keys.ini `drive_steer = on`, on by default, v0.10.33; quicker since v0.10.72): W is the gas (the game's
   Cross), A / D turn from where the car points (it keeps turning while held), S brakes and reverses; neither A nor D: straight
   on. `off`: the PS2's way, the stick picks the way to go seen from the camera.
 

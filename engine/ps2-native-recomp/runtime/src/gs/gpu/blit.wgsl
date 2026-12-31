@@ -983,6 +983,30 @@ fn drops_over(uv: vec2<f32>, picture: vec3<f32>, on_ui: bool) -> vec3<f32> {
     return slush_over(uv, c, view, snow, cover, normal, light);
 }
 
+// rawdanger-recomp v0.10.72 (a recording: "light banding is normal troughout the game? add a method to smooth it"). The console lights in whole steps of
+// 256, so a slow fade over a dark wall is a row of bands. Where a place and four round it differ by no more than such steps they are one fade: their
+// mean goes there, three times from near to far, and half a step of noise hides what is left. Anything drawn differs by more and stays.
+fn deband(uv: vec2<f32>, picture: vec3<f32>, level: u32) -> vec3<f32> {
+    let one = vec2<f32>(f32(blit.height) / f32(max(blit.width, 1u)) / 448.0, 1.0 / 448.0);
+    let at = floor(uv * vec2<f32>(f32(blit.out_width), f32(blit.out_height)));
+    var c = picture;
+    let most = select(2.3, 3.6, level == 2u) / 255.0;
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        let r = fract(52.9829189 * fract(0.06711056 * (at.x + f32(i) * 47.0) + 0.00583715 * (at.y + f32(i) * 17.0)));
+        let far = (3.0 + 7.0 * f32(i)) * (0.55 + 0.9 * r);
+        let a = r * 6.2831853;
+        let d = vec2<f32>(cos(a), sin(a)) * far;
+        let s0 = scene(uv + d * one);
+        let s1 = scene(uv - d * one);
+        let s2 = scene(uv + vec2<f32>(-d.y, d.x) * one);
+        let s3 = scene(uv - vec2<f32>(-d.y, d.x) * one);
+        let off = max(max(abs(s0 - picture), abs(s1 - picture)), max(abs(s2 - picture), abs(s3 - picture)));
+        if (max(max(off.x, off.y), off.z) > most) { break; }
+        c = mix(c, (s0 + s1 + s2 + s3) * 0.25, 0.75);
+    }
+    let n = fract(52.9829189 * fract(0.06711056 * at.x + 0.00583715 * at.y)) - 0.5;
+    return c + vec3<f32>(n / 255.0);
+}
 @fragment
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     if ((blit.options & 128u) != 0u) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }   // rawdanger-recomp: a scene the player does not see
@@ -1011,6 +1035,8 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
         let sharpen_level = (blit.options >> 5u) & 3u;   // rawdanger-recomp: bits 5-6
         if (sharpen_level != 0u) { c = sharpen(uv, c, sharpen_level); }
     }
+    let bands = (blit.options >> 14u) & 3u;
+    if (bands != 0u) { c = deband(uv, c, bands); }
     if (lens.count > 0u || lens.mist > 0.01 || lens.more.x > 0.01 || lens.more.z > 0.01 || lens.more.w > 0.01 || lens.heat[0].w > 0.0 || lens.feel.x > 0.02 || lens.feel.y > 0.02 || lens.feel.z > 0.01 || lens.ice.x > 0.02 || lens.ice.y > 0.02 || lens.ice.z > 0.5) {
         let ui = over_ui(uv);
         if ((lens.ui_count & 1024u) != 0u) { return vec4<f32>(c * 0.3 + vec3<f32>(ui, 0.0, select(0.0, 0.25, ui > 0.0)), 1.0); }   // (PS2_LENS_HUD=2)

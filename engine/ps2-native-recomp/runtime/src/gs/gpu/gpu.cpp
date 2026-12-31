@@ -118,6 +118,7 @@ WGPUAdapter g_adapter = nullptr;
 WGPUSurface g_surface = nullptr;
 WGPUTextureFormat g_surface_format = WGPUTextureFormat_Undefined;
 WGPUPresentMode g_present_mode = WGPUPresentMode_Fifo;
+std::atomic<int> g_latency_want{-1};  // v0.10.72: Settings > Debug (-1: as it started)
 std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in flight; 0 = the library's default (2)
 std::uint32_t g_surface_width = 0, g_surface_height = 0;
 WGPURenderPipeline g_blit = nullptr;
@@ -747,8 +748,23 @@ std::vector<std::uint32_t> g_shape_params;  // the parameter records of this sub
 // operation (a buffer write, a read-back, the next acquire, a resize) waits for it first (drain()), so nothing can slip in between.
 // PS2_GPU_SUBMIT_THREAD=1 turns it on (off by default, see mode()). Always off in the browser build, with the card path, and with the
 // diagnostics that time the present (PS2_PRESENT_LOG, PS2_HITCH_LOG).
+const bool g_prompt_diag = std::getenv("PS2_PROMPT_DIAG") != nullptr;
 namespace post {
+struct InlineCopy { std::size_t before; WGPUBuffer from, to; std::uint64_t from_at, to_at, bytes; };   // (submit(), g_inline_copies)
+// v0.10.72: the pass that shows a picture, as it was when the drawing thread handed the picture over
+struct Shown {
+    WGPURenderPipeline blit = nullptr, overlay = nullptr;   // (references of their own)
+    WGPUBindGroup blit_group = nullptr, overlay_group = nullptr;
+    float at[4] = {}, menu[4] = {};                         // the picture's place in the window, the menu's
+};
 struct Job {
+    bool late = false;      // v0.10.72: the job fetches the screen's next picture itself, after the drawing is on its way
+    Shown shown;
+    bool encode = false;                    // v0.10.72: the job records the commands too (record_commands)
+    std::vector<Command> commands;
+    std::vector<InlineCopy> copies;
+    WGPUBindGroup group = nullptr;
+    unsigned skip = 0;
     WGPUCommandEncoder enc = nullptr;
     WGPUTexture texture = nullptr;  // present this surface texture after the submit (with its view)
     WGPUTextureView view = nullptr;
@@ -770,6 +786,12 @@ struct State {
 };
 State *g_state = nullptr;  // made at the first hand-over and never freed (a detached thread may still wait on it at exit)
 void drain();
+// v0.10.72: the wait for the screen's next picture (6 to 12 ms on the December 31 reports, with the card half idle) on the submit thread, after
+// this picture's drawing has gone to the card, so the drawing thread goes on with the next one. PS2_LATE_ACQUIRE=0 or Settings > Debug: as before
+std::atomic<bool> g_late_on{[] { const char *v = std::getenv("PS2_LATE_ACQUIRE"); return !(v && *v == '0'); }()};
+bool g_late = false;                          // show_picture() asks the next submit() for it
+std::atomic<bool> g_late_missed{false}, g_late_again{false};   // the picture did not reach the screen; the swap chain is to be made again
+std::atomic<std::uint64_t> g_late_ns{0}, g_late_n{0};
 WGPUTexture g_present_texture = nullptr;  // present() sets it around submit(view): the texture the job presents and releases
 bool g_presented_async = false;           // the last submit() handed its picture over: the job presents it
 std::uint32_t g_blit[8] = {};             // present()'s picture parameters for the present pass, written by the next submit
@@ -3034,9 +3056,9 @@ const std::vector<std::uint8_t> *read_state_texels(const std::uint32_t *w, std::
 
 std::uint64_t recover_state_vram_tex_key(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h) {
     const std::vector<std::uint8_t> *texels = read_state_texels(w, base_w, base_h);
-    if (!texels) { if (std::getenv("PS2_PROMPT_DIAG") && base_w == 512) std::fprintf(stderr, "[prompt-diag] recover: no texels\n"); return 1ull; }
+    if (!texels) { if (g_prompt_diag && base_w == 512) std::fprintf(stderr, "[prompt-diag] recover: no texels\n"); return 1ull; }
     const std::uint64_t key = content_key(texels->data(), texels->size());
-    if (std::getenv("PS2_PROMPT_DIAG") && base_w == 512) { static int n = 0; if (n++ < 12) std::fprintf(stderr, "[prompt-diag] recover %ux%u psm %u bytes %zu key %016llx\n", base_w, base_h, w[14], texels->size(), (unsigned long long)key); }
+    if (g_prompt_diag && base_w == 512) { static int n = 0; if (n++ < 12) std::fprintf(stderr, "[prompt-diag] recover %ux%u psm %u bytes %zu key %016llx\n", base_w, base_h, w[14], texels->size(), (unsigned long long)key); }
     // rawdanger-recomp v0.10.51: the key prompts' font is named by the picture the game sends (384 x 384, 4 bits) inside its 512 x 512
     // page; after a state load only the page is in memory, so the page's name never matched and the key caps were gone until the font
     // was sent again: its 384 x 384 corner is tried too
@@ -3985,7 +4007,7 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
 std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h, const PaddedName &padded) {
     if (!g_tex_overrides_enabled) return 0xFFFFFFFFu;
     const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
-    if (std::getenv("PS2_PROMPT_DIAG") && base_w == 512 && base_h == 512) { static int n = 0; if (n++ < 6) std::fprintf(stderr, "[prompt-diag] resolve 512: tw %u th %u in-index %d padded %016llx dec_on %d rendered %d\n", tw, th, tw <= 10 && th <= 10 ? (int)g_tex_size_in_index[tw][th] : -1, (unsigned long long)padded.key, g_dec_on ? 1 : 0, (int)rendered(pages(w[12], w[13], w[14], 0, 0, 511, 511))); }
+    if (g_prompt_diag && base_w == 512 && base_h == 512) { static int n = 0; if (n++ < 6) std::fprintf(stderr, "[prompt-diag] resolve 512: tw %u th %u in-index %d padded %016llx dec_on %d rendered %d\n", tw, th, tw <= 10 && th <= 10 ? (int)g_tex_size_in_index[tw][th] : -1, (unsigned long long)padded.key, g_dec_on ? 1 : 0, (int)rendered(pages(w[12], w[13], w[14], 0, 0, 511, 511))); }
     if (tw > 10 || th > 10 || !g_tex_size_in_index[tw][th]) return 0xFFFFFFFFu;
     // A page that was drawn once stays "rendered" until an upload covers all of it. Whether the blocks of this texture were sent since is known better by
     // their numbers: padded_tex_name and lookup_drawn_tex_key give no name when they were not.
@@ -4058,7 +4080,7 @@ std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t b
         }
     }
     const bool prompts = (key == g_prompt_key || region_key == g_prompt_key) && g_prompt_cells_set;
-    if (std::getenv("PS2_PROMPT_DIAG")) { static std::set<std::uint64_t> seen; if (seen.insert(key).second) std::fprintf(stderr, "[prompt-diag] override %016llx (region %016llx) %ux%u prompts %d file %s\n", (unsigned long long)key, (unsigned long long)region_key, base_w, base_h, prompts ? 1 : 0, e.active_path.c_str()); }
+    if (g_prompt_diag) { static std::set<std::uint64_t> seen; if (seen.insert(key).second) std::fprintf(stderr, "[prompt-diag] override %016llx (region %016llx) %ux%u prompts %d file %s\n", (unsigned long long)key, (unsigned long long)region_key, base_w, base_h, prompts ? 1 : 0, e.active_path.c_str()); }
     auto ring_list = g_prompt_pictures.find(key);
     if (ring_list == g_prompt_pictures.end()) ring_list = g_prompt_pictures.find(region_key);
     const bool rings = ring_list != g_prompt_pictures.end();
@@ -4090,7 +4112,7 @@ std::uint32_t resolve_tex_override_found(const std::uint32_t *w, std::uint32_t b
     if (prompts && (png_w == base_w || png_w == base_w * 2) && png_h * base_w == base_h * png_w) {
         e.prompt_gen = g_prompt_gen.load();
         draw_prompt_caps(words, png_w, png_h, static_cast<int>(png_w / base_w));
-        if (std::getenv("PS2_PROMPT_DIAG")) {
+        if (g_prompt_diag) {
             std::lock_guard<std::mutex> lock(g_prompt_mutex);
             std::fprintf(stderr, "[prompt-diag] caps drawn %ux%u labels [%s|%s|%s|%s]\n", png_w, png_h, g_prompt_labels[0].c_str(), g_prompt_labels[1].c_str(), g_prompt_labels[2].c_str(), g_prompt_labels[3].c_str());
             if (FILE *f = std::fopen("prompt_font.raw", "wb")) { std::fwrite(words.data(), 4, words.size(), f); std::fclose(f); }
@@ -5421,7 +5443,7 @@ void queue_pre(const PreOp &op) {
     g_pre.push_back(op);
 }
 
-void submit(WGPUTextureView present_view);
+void submit(WGPUTextureView present_view, int line);
 
 std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uint32_t lead_bits) {
     Image &im = g_image;
@@ -5445,7 +5467,7 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
             // once it wraps, and every upload from then on goes through the per-submit buffer.
             if (!cached && !g_cache_ring.empty() && g_cache_ring.front().used == g_serial) {
                 emit_all();
-                submit(nullptr);
+                submit(nullptr, __LINE__);
                 cached = cache_insert(key, bytes, n, offset);
             }
         }
@@ -5574,7 +5596,115 @@ void query_mapped(WGPUMapAsyncStatus status, WGPUStringView, void *, void *) {
     else g_query_pending = false;
 }
 
+// v0.10.72: the commands of a submission recorded, as submit() does on the drawing thread (hw's card path and the profile stay there)
+void record_commands(post::Job &j) {
+    j.enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+    WGPUPassTimestampWrites writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+    writes.querySet = g_queries;
+    writes.beginningOfPassWriteIndex = 0;
+    writes.endOfPassWriteIndex = j.copies.empty() ? 1 : WGPU_QUERY_SET_INDEX_UNDEFINED;
+    WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+    if (j.measure) cd.timestampWrites = &writes;
+    WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(j.enc, &cd);
+    cd.timestampWrites = nullptr;
+    const auto end = [&] { if (pass) wgpuComputePassEncoderEnd(pass), wgpuComputePassEncoderRelease(pass), pass = nullptr; };
+    Pipeline current = kPipelines;
+    bool current_mip = false, current_strips = false;
+    std::size_t copied = 0, at = 0;
+    const auto copies_before = [&](std::size_t n) {
+        while (copied < j.copies.size() && j.copies[copied].before <= n) {
+            const post::InlineCopy &k = j.copies[copied++];
+            end();
+            wgpuCommandEncoderCopyBufferToBuffer(j.enc, k.from, k.from_at, k.to, k.to_at, k.bytes);
+            wgpuBufferRelease(k.from), wgpuBufferRelease(k.to);
+        }
+    };
+    for (const Command &c : j.commands) {
+        copies_before(at++);
+        if (j.skip & (1u << c.pipeline)) continue;
+        if (!pass) pass = wgpuCommandEncoderBeginComputePass(j.enc, &cd), current = kPipelines;
+        if (c.pipeline != current || c.mip != current_mip || c.strips != current_strips) {
+            wgpuComputePassEncoderSetPipeline(pass, pipeline_of(c));
+            current = c.pipeline, current_mip = c.mip, current_strips = c.strips;
+        }
+        const std::uint32_t offset = c.param * kParamStride;
+        wgpuComputePassEncoderSetBindGroup(pass, 0, j.group, 1, &offset);
+        wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+    }
+    copies_before(~std::size_t{0});
+    if (j.measure && !j.copies.empty()) {   // (several passes: the end's time is a pass of its own)
+        end();
+        WGPUPassTimestampWrites last = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+        last.querySet = g_queries;
+        last.beginningOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+        last.endOfPassWriteIndex = 1;
+        cd.timestampWrites = &last;
+        pass = wgpuCommandEncoderBeginComputePass(j.enc, &cd);
+    }
+    end();
+    if (j.measure) {
+        wgpuCommandEncoderResolveQuerySet(j.enc, g_queries, 0, 2, g_query_resolve, 0);
+        wgpuCommandEncoderCopyBufferToBuffer(j.enc, g_query_resolve, 0, g_query_read, 0, 16);
+    }
+    if (j.group) wgpuBindGroupRelease(j.group);
+    j.group = nullptr;
+    j.commands.clear();
+    j.copies.clear();
+    j.encode = false;
+}
+bool (*g_note_acquire)(unsigned status, double ms) = nullptr;   // (note_acquire, further down)
+void encode_shown(WGPUCommandEncoder enc, WGPUTextureView view, const post::Shown &p) {
+    WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    color.view = view;
+    color.loadOp = WGPULoadOp_Clear;
+    color.storeOp = WGPUStoreOp_Store;
+    color.clearValue = WGPUColor{0.0, 0.0, 0.0, 1.0};
+    WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    rd.colorAttachmentCount = 1;
+    rd.colorAttachments = &color;
+    WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
+    wgpuRenderPassEncoderSetViewport(rp, p.at[0], p.at[1], p.at[2], p.at[3], 0.0f, 1.0f);
+    wgpuRenderPassEncoderSetPipeline(rp, p.blit);
+    wgpuRenderPassEncoderSetBindGroup(rp, 0, p.blit_group, 0, nullptr);
+    wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+    if (p.overlay) {
+        wgpuRenderPassEncoderSetViewport(rp, p.menu[0], p.menu[1], p.menu[2], p.menu[3], 0.0f, 1.0f);
+        wgpuRenderPassEncoderSetPipeline(rp, p.overlay);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, p.overlay_group, 0, nullptr);
+        wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+    }
+    wgpuRenderPassEncoderEnd(rp);
+    wgpuRenderPassEncoderRelease(rp);
+}
 namespace post {
+void show_late(Shown &p) {
+    static const int slow = [] { const char *v = std::getenv("PS2_PRESENT_SLOW"); return v ? std::atoi(v) : 0; }();   // (a test: this many ms more)
+    const auto from = std::chrono::steady_clock::now();
+    if (slow > 0) std::this_thread::sleep_for(std::chrono::milliseconds(slow));
+    WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
+    wgpuSurfaceGetCurrentTexture(g_surface, &st);
+    const auto took = std::chrono::steady_clock::now() - from;
+    g_late_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(took).count()), ++g_late_n;
+    const bool again = g_note_acquire && g_note_acquire(st.status, std::chrono::duration<double, std::milli>(took).count());
+    if (st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal || st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
+        WGPUTextureView view = wgpuTextureCreateView(st.texture, nullptr);
+        WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+        encode_shown(enc, view, p);
+        WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
+        wgpuQueueSubmit(g_queue, 1, &cmd);
+        wgpuCommandBufferRelease(cmd);
+        wgpuCommandEncoderRelease(enc);
+        wgpuSurfacePresent(g_surface);
+        wgpuTextureViewRelease(view);
+    } else {
+        g_late_missed = true;
+        if (again) g_late_again = true;
+    }
+    if (st.texture) wgpuTextureRelease(st.texture);
+    wgpuRenderPipelineRelease(p.blit), wgpuBindGroupRelease(p.blit_group);
+    if (p.overlay) wgpuRenderPipelineRelease(p.overlay), wgpuBindGroupRelease(p.overlay_group);
+    p = {};
+}
 // The calls submit() makes after recording, in the same order (upload_data, the parameter records, finish, submit, the timestamps' map,
 // the poll; then present()'s present and releases).
 void run(Job &j) {
@@ -5586,6 +5716,7 @@ void run(Job &j) {
         if (j.shape_words) wgpuQueueWriteBuffer(g_queue, j.data, j.arena.size() * 4, j.shapes.data(), j.shape_words * 4);
         wgpuQueueWriteBuffer(g_queue, j.params, 0, j.records.data(), j.records.size() * kParamStride);
     }
+    if (j.encode) record_commands(j);
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(j.enc, nullptr);
     wgpuQueueSubmit(g_queue, 1, &cmd);
     wgpuCommandBufferRelease(cmd);
@@ -5606,6 +5737,10 @@ void run(Job &j) {
         wgpuTextureViewRelease(j.view);
         wgpuTextureRelease(j.texture);
     }
+#ifndef __EMSCRIPTEN__
+    if (j.late) show_late(j.shown);
+#endif
+    j.late = false;
     j.enc = nullptr;
     j.view = nullptr;
     j.texture = nullptr;
@@ -6424,7 +6559,19 @@ bool make_smaa() {
     return ok;
 }
 
-void submit(WGPUTextureView present_view = nullptr) {
+// v0.10.72: copies between buffers in the middle of a picture (the lens's two pictures of the HUD, frame generation's depth): recorded where they
+// stand among the commands. Each used to end the submission and wait for it: up to three hand-overs more a picture
+std::vector<post::InlineCopy> g_inline_copies;
+void submit(WGPUTextureView present_view = nullptr, int line = __builtin_LINE()) {
+    static const bool why = std::getenv("PS2_SUBMIT_LOG") != nullptr;   // (who hands over: counts by line, every 300)
+    if (why) [[unlikely]] {
+        static std::map<int, unsigned> by;
+        static unsigned all = 0;
+        ++by[line];
+        if (++all % 300 == 0) { std::fprintf(stderr, "[submit] frame %llu:", static_cast<unsigned long long>(frame_count())); for (const auto &[l, n] : by) std::fprintf(stderr, " %d: %u", l, n); std::fprintf(stderr, "\n"); }
+    }
+    const bool late = post::g_late && !present_view;
+    post::g_late = false;
     px::emit();
     const auto write_blit = [] {  // present()'s parameters, when this submit does not hand them to the job
         if (!post::g_blit_pending) return;
@@ -6432,7 +6579,7 @@ void submit(WGPUTextureView present_view = nullptr) {
         wt::write(g_queue, g_blit_params, 0, post::g_blit, sizeof post::g_blit);
         post::g_blit_pending = false;
     };
-    if (g_commands.empty() && !present_view
+    if (g_commands.empty() && g_inline_copies.empty() && !present_view && !late
         && !(g_live && hw::live_pending())
         ) {
         write_blit();
@@ -6462,7 +6609,7 @@ void submit(WGPUTextureView present_view = nullptr) {
         std::fclose(g_profile_out);
         g_profile_out = nullptr, g_profile_own = false;
     }
-    if (g_profile_out && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
+    if (g_profile_out && g_inline_copies.empty() && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
         write_blit();
         post::g_presented_async = false;
         profile_submit(present_view);
@@ -6484,7 +6631,7 @@ void submit(WGPUTextureView present_view = nullptr) {
         && (!present_view || post::g_present_texture);
     post::g_presented_async = false;
     const bool post_writes = async && post::mode() == 1;
-    const bool post_blit = post::g_blit_pending && post_writes && present_view;
+    const bool post_blit = post::g_blit_pending && post_writes && (present_view || late);
     if (!post_blit) write_blit();  // first, as present() did before
     if (!post_writes) {
         upload_data();
@@ -6508,8 +6655,18 @@ void submit(WGPUTextureView present_view = nullptr) {
         && !card_work
         ;
     if (wt::g_on) ++wt::g_submits;
-    WGPUCommandEncoder enc;
-    {
+    static const unsigned skip = [] {  // PS2_GPU_SKIP=raster,snapshot: leave these kinds of work out (the picture is wrong; only to see what they cost)
+        unsigned mask = 0;
+        const std::string list = os::env("PS2_GPU_SKIP");
+        for (int k = 0; k < kPipelines && !list.empty(); ++k)
+            if (list.find(kEntryPoints[k]) != std::string::npos) mask |= 1u << k;
+        return mask;
+    }();
+    // v0.10.72: with nothing else to go into the same command list, the submit thread records it (some 600 commands a picture)
+    static const bool record_there = [] { const char *v = std::getenv("PS2_RECORD_THERE"); return !(v && *v == '0'); }();
+    const bool offload = record_there && post_writes && !card_work && !present_view && post::g_late_on.load(std::memory_order_relaxed) && !g_copy_job.on && !g_smaa_job.on && !g_interp_job.on;
+    WGPUCommandEncoder enc = nullptr;
+    if (!offload) {
         wt::Scope s(wt::kEncoder);
         enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
     }
@@ -6519,9 +6676,11 @@ void submit(WGPUTextureView present_view = nullptr) {
     writes.beginningOfPassWriteIndex = 0;
     writes.endOfPassWriteIndex = 1;
     WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+    const bool split = !offload && !g_inline_copies.empty();
+    if (split) writes.endOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;   // (several passes: the end's time is a pass of its own below)
     if (measure) cd.timestampWrites = &writes;
     WGPUComputePassEncoder pass = nullptr;
-    if (!card_work) {
+    if (!card_work && !offload) {
         wt::Scope s(wt::kBeginPass);
         pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
     }
@@ -6529,15 +6688,22 @@ void submit(WGPUTextureView present_view = nullptr) {
     bool current_mip = false, current_strips = false;  // a batch kept per strip runs another program (g_raster_strips)
     ++g_submits;
     ++g_total_passes;
-    static const unsigned skip = [] {  // PS2_GPU_SKIP=raster,snapshot: leave these kinds of work out (the picture is wrong; only to see what they cost)
-        unsigned mask = 0;
-        const std::string list = os::env("PS2_GPU_SKIP");
-        for (int k = 0; k < kPipelines && !list.empty(); ++k)
-            if (list.find(kEntryPoints[k]) != std::string::npos) mask |= 1u << k;
-        return mask;
-    }();
     std::uint32_t command_index = 0;
-    for (const Command &c : g_commands) {
+    if (split) cd.timestampWrites = nullptr;   // (the first pass has begun with it)
+    std::size_t copied = 0;
+    const auto copies_before = [&](std::size_t at) {
+        while (copied < g_inline_copies.size() && g_inline_copies[copied].before <= at) {
+            const post::InlineCopy &k = g_inline_copies[copied++];
+            if (pass) wgpuComputePassEncoderEnd(pass), wgpuComputePassEncoderRelease(pass), pass = nullptr;
+            wgpuCommandEncoderCopyBufferToBuffer(enc, k.from, k.from_at, k.to, k.to_at, k.bytes);
+            wgpuBufferRelease(k.from), wgpuBufferRelease(k.to);
+        }
+    };
+    if (offload)
+        for (const Command &c : g_commands) ++g_dispatches[c.pipeline];
+    static const std::vector<Command> none;
+    for (const Command &c : offload ? none : g_commands) {
+        if (split) copies_before(command_index);
         if (card_work && hw::live_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
             pass = hw::live_encode(enc, command_index, pass);  // may go on in this compute pass or end it
             current = kPipelines;
@@ -6565,60 +6731,73 @@ void submit(WGPUTextureView present_view = nullptr) {
         wt::Scope s(wt::kDispatch);
         wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
     }
+    if (split) {
+        copies_before(~std::size_t{0});
+        g_inline_copies.clear();
+        if (measure) {
+            if (pass) wgpuComputePassEncoderEnd(pass), wgpuComputePassEncoderRelease(pass);
+            WGPUPassTimestampWrites last = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+            last.querySet = g_queries;
+            last.beginningOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+            last.endOfPassWriteIndex = 1;
+            cd.timestampWrites = &last;
+            pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
+        }
+    }
     if (card_work) pass = hw::live_encode(enc, ~0u, pass);
     if (pass) {
         wt::Scope s(wt::kEndPass);
         wgpuComputePassEncoderEnd(pass);
         wgpuComputePassEncoderRelease(pass);
     }
-    if (measure) {
+    if (measure && !offload) {
         wgpuCommandEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_resolve, 0);
         wgpuCommandEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read, 0, 16);
     }
-    if (!present_view && g_copy_job.on && g_copy_job.store) {   // v0.10.7: the game's picture taken for the paced presents
+    if (!present_view && !late && g_copy_job.on && g_copy_job.store) {   // v0.10.7: the game's picture taken for the paced presents
         encode_smaa(enc);
         encode_copy(enc);
     }
-    if (present_view) {
+    post::Shown shown;
+    if (present_view || late) {
         if (g_copy_job.on && !g_copy_job.store) encode_copy(enc);   // v0.10.7: a paced present: the taken picture back first
         encode_smaa(enc);  // rawdanger-recomp: when asked for, the antialiasing of the picture before it is shown
         encode_interp(enc);  // rawdanger-recomp (v0.10.5): frame generation, the camera between two game steps
         wt::Scope s(wt::kRenderPass);
-        WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        color.view = present_view;
-        color.loadOp = WGPULoadOp_Clear;
-        color.storeOp = WGPUStoreOp_Store;
-        color.clearValue = WGPUColor{0.0, 0.0, 0.0, 1.0};
-        WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-        rd.colorAttachmentCount = 1;
-        rd.colorAttachments = &color;
-        WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
         const float w = static_cast<float>(g_surface_width), h = static_cast<float>(g_surface_height);
         float vw, vh;
         picture_view(w, h, vw, vh);
-        wgpuRenderPassEncoderSetViewport(rp, (w - vw) * 0.5f, (h - vh) * 0.5f, vw, vh, 0.0f, 1.0f);
-        wgpuRenderPassEncoderSetPipeline(rp, g_blit);
-        wgpuRenderPassEncoderSetBindGroup(rp, 0, g_blit_group, 0, nullptr);
-        wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+        shown.blit = g_blit, shown.blit_group = g_blit_group;
+        shown.at[0] = (w - vw) * 0.5f, shown.at[1] = (h - vh) * 0.5f, shown.at[2] = vw, shown.at[3] = vh;
         if (g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
             // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
             const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
-            const std::uint32_t ow = std::min(g_overlay.width, g_surface_width - ox), oh = std::min(g_overlay.height, g_surface_height - oy);
-            wgpuRenderPassEncoderSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
-            wgpuRenderPassEncoderSetPipeline(rp, g_overlay.pipeline);
-            wgpuRenderPassEncoderSetBindGroup(rp, 0, g_overlay.group, 0, nullptr);
-            wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+            shown.menu[0] = static_cast<float>(ox), shown.menu[1] = static_cast<float>(oy);
+            shown.menu[2] = static_cast<float>(std::min(g_overlay.width, g_surface_width - ox)), shown.menu[3] = static_cast<float>(std::min(g_overlay.height, g_surface_height - oy));
+            shown.overlay = g_overlay.pipeline, shown.overlay_group = g_overlay.group;
         }
-        wgpuRenderPassEncoderEnd(rp);
-        wgpuRenderPassEncoderRelease(rp);
+        if (present_view) encode_shown(enc, present_view, shown);
     }
     if (async) {
         post::Job &j = post::slot();
         j.enc = enc;
+        j.encode = offload;
+        if (offload) {
+            std::swap(j.commands, g_commands);   // (its emptied ones come back)
+            std::swap(j.copies, g_inline_copies);
+            j.group = g_group, j.skip = skip;
+            if (g_group) wgpuBindGroupAddRef(g_group);
+        }
         j.measure = measure;
         j.data = g_data;
         j.params = g_params;
         if (present_view) j.view = present_view, j.texture = post::g_present_texture;
+        j.late = late;
+        if (late) {   // (kept alive until it is shown)
+            wgpuRenderPipelineAddRef(shown.blit), wgpuBindGroupAddRef(shown.blit_group);
+            if (shown.overlay) wgpuRenderPipelineAddRef(shown.overlay), wgpuBindGroupAddRef(shown.overlay_group);
+            j.shown = shown;
+        }
         j.writes = post_writes;
         j.blit = post_blit;
         if (post_blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;
@@ -9158,7 +9337,7 @@ void hand_light(const std::uint32_t *p) {
     if (hwcache::g_on) hwcache::write_region(p[0], p[1], 0x00, 0, 0, w - 1, h - 1, hwcache::kCopy);
     mark_rendered(frame);
     if (g_dec_on) stamp_pages(frame, true);
-    if (2ull * static_cast<std::uint64_t>(w) * h > g_copy_words) return;
+    if (3ull * static_cast<std::uint64_t>(w) * h > g_copy_words) return;   // (v0.10.72: and the shadows, one word a game pixel)
     // v0.10.71: three runs: the directions of the surfaces, those smoothed (each once a game pixel, in the scratch area), the light on every sample
     const float over = g_lamp_smooth.load(std::memory_order_relaxed);
     for (std::uint32_t phase = 0; phase < 3; ++phase) {
@@ -9751,6 +9930,14 @@ struct TripCopy {
 
 void copy_buffer(WGPUBuffer from, std::uint64_t from_offset, WGPUBuffer to, std::uint64_t to_offset, std::uint64_t bytes) {
     flush_all();
+    // v0.10.72: in the open submission, at its place (not while a measurement or another path takes the commands)
+    static const bool inline_on = [] { const char *v = std::getenv("PS2_INLINE_COPY"); return !(v && *v == '0'); }();
+    if (inline_on && !g_live && !hwcache::g_on && !g_bench.configured && !g_profile_out && !g_profile_asked.load(std::memory_order_relaxed) && from != to) {
+        px::emit();
+        wgpuBufferAddRef(from), wgpuBufferAddRef(to);
+        g_inline_copies.push_back({g_commands.size(), from, to, from_offset, to_offset, bytes});
+        return;
+    }
     submit();
     post::drain();
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
@@ -10545,6 +10732,19 @@ bool present_paced() {
     return show_picture(paced::g_src, true);
 }
 
+// v0.10.72: whether the submit thread may fetch the screen's picture (post::g_late_on): not while something measures or dumps the presents
+bool late_present(bool logging) {
+#ifdef __EMSCRIPTEN__
+    return false;
+#else
+    static const bool plain = os::env("PS2_PRESENT_FAKE").empty() && os::env("PS2_PRESENT_DUMP").empty();
+    if (!plain || logging || !post::g_late_on.load(std::memory_order_relaxed) || post::mode() != 1) return false;
+    if (g_live || hwcache::g_on || ps2::hitch::on() || g_bench.configured || hw::g_memlog || g_profile_out || g_profile_asked.load(std::memory_order_relaxed)) return false;
+    std::lock_guard<std::mutex> hold(g_dump_mutex);
+    return g_dump_left <= 0;
+#endif
+}
+
 bool show_picture(const DisplaySource &src, bool from_store) {
     static PresentLog log;
     const double flush0 = log.flush, acquire0 = log.acquire, submit0 = log.submit, present0 = log.present;
@@ -10612,9 +10812,12 @@ bool show_picture(const DisplaySource &src, bool from_store) {
     plan_interp(current, src.width * g_scale, src.height * g_scale, src.width, src.height * (src.halved ? 2u : 1u), from_store);
     float vw, vh;
     picture_view(sw, sh, vw, vh);
+    post::drain();  // the last picture is presented before this one's acquire, and before the lens's words change under it
+    if (post::g_late_missed.exchange(false)) g_same.valid = false;
+    if (post::g_late_again.exchange(false)) configure_surface();
+    if (const int want = g_latency_want.load(std::memory_order_relaxed); want >= 0 && static_cast<std::uint32_t>(want) != g_frame_latency) g_frame_latency = static_cast<std::uint32_t>(want), configure_surface();
     write_lens();
     const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
-    post::drain();  // the last picture is presented before this one's acquire
     std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
     post::g_blit_pending = true;
     ++g_field;
@@ -10622,6 +10825,12 @@ bool show_picture(const DisplaySource &src, bool from_store) {
     g_last_width = src.width;
     g_last_height = src.height;
     if (log.on) log.lap(log.flush);
+    if (late_present(log.on)) {   // v0.10.72: the submit thread shows it
+        g_note_acquire = note_acquire;
+        post::g_late = true;
+        submit();
+        return true;
+    }
     static FakeStatus fake;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     const auto acquire_from = PresentLog::Clock::now();
@@ -11139,6 +11348,11 @@ void gpu_profile(const std::string &path) {
     ps2::gs::gpu::g_profile_ask = path;
     ps2::gs::gpu::g_profile_asked.store(true, std::memory_order_release);
 }
+void set_late_present(bool on) { ps2::gs::gpu::post::g_late_on.store(on, std::memory_order_relaxed); }
+bool late_present() { return ps2::gs::gpu::post::g_late_on.load(std::memory_order_relaxed); }
+void set_picture_queue(int pictures) { ps2::gs::gpu::g_latency_want.store(std::clamp(pictures, 1, 4), std::memory_order_relaxed); }
+int picture_queue() { const int w = ps2::gs::gpu::g_latency_want.load(std::memory_order_relaxed); return w > 0 ? w : ps2::gs::gpu::g_frame_latency ? static_cast<int>(ps2::gs::gpu::g_frame_latency) : 2; }
+void late_present_time(std::uint64_t &ns, std::uint64_t &n) { ns = ps2::gs::gpu::post::g_late_ns, n = ps2::gs::gpu::post::g_late_n; }
 void set_exact_copy(bool on) { ps2::gs::gpu::px::g_exact_copy.store(on, std::memory_order_relaxed); }
 bool exact_copy() { return ps2::gs::gpu::px::g_exact_copy.load(std::memory_order_relaxed); }
 void set_pixel_ops(bool on) { ps2::gs::gpu::px::g_on.store(on, std::memory_order_relaxed); }

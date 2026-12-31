@@ -577,6 +577,14 @@ flashlight has a bright middle, a soft rim wider than the game's cone and a litt
 the lantern lights all round, in its own colour, to about 9 m, and keeps the game's flicker (the lamp's scale). Bright surfaces keep
 their picture (the light eases off towards white).
 
+**Headlights (v0.10.72).** The car being driven (vehicle word 0x48FC3C; side +0x30, front +0x50, place +0x60) counts as two more lamps, 2.2 m
+ahead of its middle and 54 cm to each side, a little towards the road, in place of the game's two cones. The rowing boat uses the same word
+and is told apart by its settings at +0xFC0.
+
+**Shadows (v0.10.72).** From each lit spot 28 steps go towards the lamp through the picture's depth: something in the way, not much thicker
+than a body, and the spot is in shadow. The holder and the car itself do not count. The shadow is smoothed with the light. What is outside the
+picture throws none. Settings > Picture > Shadows from lamps.
+
 **In step with the picture.** The emulation thread notes the lamps and the matrix each frame; the engine posts a note to the drawing
 side when that very matrix goes by in VIF1's stream (vif.cpp `handlamps`), so a picture is lit from the place its own camera saw.
 Checked: 43 pictures in a row with the camera moving, 43 lit, none back to the flat light; a scene without a lamp is the same to the

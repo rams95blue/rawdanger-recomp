@@ -106,6 +106,7 @@ struct Pool {
 Pool g_on_sheet, g_on_hud[2];
 float g_clock = 0.0f, g_since = 0.0f, g_mean = 0.0f;
 bool g_dirty = false;
+float g_fade = 1.0f;   // v0.10.72: how quickly the stains go (keys.ini map_dirt)
 
 void step_sheet(const Weather &w, float dt) {
     make_grain();
@@ -141,7 +142,7 @@ void step_sheet(const Weather &w, float dt) {
             v -= std::min(v, goes);
             // what the water carried stays where it stopped
             if (goes > 0.0f && c > 0.06f) s.stain[i] = std::min(1.0f, s.stain[i] + goes * slope * 3.2f);
-            s.stain[i] = std::max(0.0f, s.stain[i] - dt / 420.0f);
+            s.stain[i] = std::max(0.0f, s.stain[i] - g_fade * dt / 420.0f);
             // frost: from the edges and the wet, from cell to cell; back to water when it is warm
             float &f = s.frost[i];
             const float near_ = std::max(std::max(s.frost[l], s.frost[r]), std::max(s.frost[u], s.frost[d]));
@@ -193,6 +194,11 @@ void step_hud(const Weather &w, float dt) {
 }
 }   // namespace
 
+void set_fade(float pace) { g_fade = pace; }
+void wipe() {   // v0.10.72: the marks gone, the water as it is
+    std::lock_guard<std::mutex> hold(g_lock);
+    g_sheet.stain.fill(0.0f), g_dirty = true, ++g_sheet.serial;
+}
 void clear() {
     std::lock_guard<std::mutex> hold(g_lock);
     g_sheet.soak.fill(0.0f), g_sheet.stain.fill(0.0f), g_sheet.frost.fill(0.0f), g_sheet.beads.clear();
