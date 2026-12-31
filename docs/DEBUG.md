@@ -1188,6 +1188,30 @@ part: the same place recorded at 20 and at 60 steps, with the same presses, show
 - The frame-rate tables have 351 more words (docs/FRAMERATE.md). A recording made before them parts ways when played back: use
   `--replay-continue`.
 
+## v0.10.70: where the graphics card's time goes, and pixel programs
+
+The slow moments of December 30 (M1_01_00, M1_03_00, M1_05_00) had the graphics card at its limit. `PS2_GPU_PROFILE=FROM,TO,FILE` times each pass:
+80 % was drawing, and in M1_03_00 two thirds of that were 24 passes over the whole screen of a handful of shapes. They are the PlayStation 2's
+way to mask what lies inside a volume: the picture's green copied into another picture's alpha (40 strips of 16-bit pixels, the byte moved by
+reading the memory in another format), the green filled, the depth buffer turned over by a blend, the volume drawn, the depth turned back, two
+more copies, for each such thing.
+
+None of these steps looks at any pixel but its own, so a run of them is one pass now (gpu.cpp `px`, gs.wgsl `pixel_ops`): each pixel's words are
+loaded once, taken through up to 12 steps with the game's arithmetic, and stored once. Known steps: a fill, a copy of a pixel or of the high
+byte of a 16-bit half to the same place in another picture, each with a blend and a write mask, over whole pages, with no test that can fail.
+Anything else ends the run and is drawn as before.
+
+| Place | Whole-screen copies in 24 refreshes | Drawing and all, before to after (2x, software renderer) |
+| --- | --- | --- |
+| M1_03_00 (f11800) | 192 to 24 | 1,797 to 1,435 (-20 %) |
+| M1_05_00 (f60311) | 120 to 24 | 1,570 to 1,149 (-27 %) |
+| M1_01_00 (f10436) | none there | the same |
+
+Checked in eight places (the lamps, the snow, the river, the map screen, the hotel's water): every picture compared is the same, bit for bit. Settings > Debug
+> *Full-screen steps together*, or `PS2_PIXEL_OPS=0`, switches it off to compare.
+
+New in a slow report: **gpu.txt**, four pictures timed pass by pass on the player's own card, with the sums at the end.
+
 ## v0.10.69: the December 30 night recordings
 
 | Recording | What it was |

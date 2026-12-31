@@ -2287,6 +2287,66 @@ fn hand_light(@builtin(global_invocation_id) gid: vec3<u32>) {
     store(fl, k, q.x | (q.y << 8u) | (q.z << 16u) | (c & 0xFF000000u));
 }
 
+// rawdanger-recomp v0.10.70: a run of full-screen steps on every pixel (gpu.cpp px): the pictures it touches are loaded once, taken through the
+// steps in the game's order and arithmetic, and the changed ones stored once. prm: 0 steps | pictures << 8, 1 2 width height, 4.. each
+// picture: its base, its width in pages | format << 8 | written << 16; 12.. each step: kind (0 fill, 1 byte, 2 pixel) | to << 4 | from << 8 |
+// to-half << 12 | from-half << 13 | blend << 14 | clamp << 15 | ABCD << 16 | FIX << 24, the write mask, the colour
+fn px_pick(k: u32, cs: vec3<i32>, cd: vec3<i32>) -> vec3<i32> {
+    if (k == 0u) { return cs; }
+    if (k == 1u) { return cd; }
+    return vec3<i32>(0);
+}
+@compute @workgroup_size(64)
+fn pixel_ops(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + gid.y * 64u * 1024u;
+    let n = SCALE * SCALE;
+    let w = prm(1u);
+    if (i >= w * prm(2u) * n) { return; }
+    let k = i % n;
+    let x = (i / n) % w;
+    let y = (i / n) / w;
+    let steps = prm(0u) & 255u;
+    let count = min(prm(0u) >> 8u, 4u);
+    var at: array<u32, 4>;
+    var was: array<u32, 4>;
+    var now: array<u32, 4>;
+    for (var s = 0u; s < count; s = s + 1u) {
+        let word = locate((prm(5u + 2u * s) >> 8u) & 255u, prm(4u + 2u * s), prm(5u + 2u * s) & 255u, x, y).word * n + k;
+        at[s] = word;
+        was[s] = atomicLoad(&vram[word]);
+        now[s] = was[s];
+    }
+    for (var o = 0u; o < steps; o = o + 1u) {
+        let head = prm(12u + 4u * o);
+        let to = (head >> 4u) & 3u;
+        let old = now[to];
+        if ((head & 15u) == 1u) {
+            let byte = (now[(head >> 8u) & 3u] >> (((head >> 13u) & 1u) * 16u + 8u)) & 255u;
+            let shift = ((head >> 12u) & 1u) * 16u + 8u;
+            now[to] = (old & ~(255u << shift)) | (byte << shift);
+            continue;
+        }
+        var c = prm(14u + 4u * o);
+        if ((head & 15u) == 2u) { c = now[(head >> 8u) & 3u]; }
+        if ((head & 16384u) != 0u) {
+            let cs = vec3<i32>(i32(c & 255u), i32((c >> 8u) & 255u), i32((c >> 16u) & 255u));
+            let cd = vec3<i32>(i32(old & 255u), i32((old >> 8u) & 255u), i32((old >> 16u) & 255u));
+            let abcd = (head >> 16u) & 255u;
+            let by = (abcd >> 4u) & 3u;
+            var f = i32(head >> 24u);
+            if (by == 0u) { f = i32(c >> 24u); } else if (by == 1u) { f = i32(old >> 24u); }
+            var v = (((px_pick(abcd & 3u, cs, cd) - px_pick((abcd >> 2u) & 3u, cs, cd)) * f) >> vec3<u32>(7u)) + px_pick((abcd >> 6u) & 3u, cs, cd);
+            if ((head & 32768u) != 0u) { v = clamp(v, vec3<i32>(0), vec3<i32>(255)); } else { v = v & vec3<i32>(255); }
+            c = u32(v.x) | (u32(v.y) << 8u) | (u32(v.z) << 16u) | (c & 0xFF000000u);
+        }
+        let keep = prm(13u + 4u * o);
+        now[to] = (c & ~keep) | (old & keep);
+    }
+    for (var s = 0u; s < count; s = s + 1u) {
+        if (now[s] != was[s]) { atomicStore(&vram[at[s]], now[s]); }
+    }
+}
+
 // rawdanger-recomp: ambient occlusion (v0.8.2), on the 3D picture before Raw Danger's colour filter. The game's depth is bigger
 // nearer, about 1 / distance, which is linear across the screen on a flat surface: so for pairs of points on opposite sides of a
 // pixel, their mean depth equals the pixel's on a floor or a wall, and is nearer in a crease, a corner, under a table or at a

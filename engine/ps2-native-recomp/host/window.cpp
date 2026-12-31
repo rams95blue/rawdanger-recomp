@@ -369,7 +369,7 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.20: noclip
                       kNoclipRow = static_cast<std::size_t>(-26),
                       // v0.10.26: soft regions (a bust's sides, long hair)
-                      kLensNearRow = static_cast<std::size_t>(-213), kUiWeatherRow = static_cast<std::size_t>(-214), kFaceRow = static_cast<std::size_t>(-211), kLensWaterRow = static_cast<std::size_t>(-212), kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
+                      kLensNearRow = static_cast<std::size_t>(-213), kUiWeatherRow = static_cast<std::size_t>(-214), kPixelOpsRow = static_cast<std::size_t>(-215), kFaceRow = static_cast<std::size_t>(-211), kLensWaterRow = static_cast<std::size_t>(-212), kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
                       // v0.10.27: the dub of unvoiced lines
                       kTextVoiceRow = static_cast<std::size_t>(-30), kTextVoiceLogRow = static_cast<std::size_t>(-31),
                       // v0.10.28: upstream's skip of unchanged pictures
@@ -3657,7 +3657,7 @@ void menu_paint(bool show_again) {
                 debug_row(kRecordAskRow, "F9: ask what is tested", on_off(g_keys.record_ask != 0), "F9 recordings: ask what is tested first (notes.txt)");
                 debug_row(kRecordPicturesRow, "F9: keep the pictures", on_off(g_keys.record_pictures != 0), "F9 recordings: keep the pictures (off: a few MB, data and states only)");
                 debug_row(kSlowWatchRow, "Slow watchdog", on_off(g_keys.slow_watch != 0),
-                          "Slow watchdog: four slow seconds write a report (the state, slow.txt with the numbers and the map, a 5 s profile)");
+                          "Slow watchdog: four slow seconds write a report (the state, slow.txt with the numbers and the map, gpu.txt with the graphics card's time per pass, a 5 s profile)");
                 debug_row(kLowResRow, "Low resolution (tests)", on_off(g_keys.low_res != 0),
                           std::string("Low resolution for quick tests: 1x from the next start (now ") + std::to_string(g_scale_now == keymap::kScaleAuto ? 0 : g_scale_now) +
                               "x), the occlusion, effects and frame generation off at once");
@@ -3754,6 +3754,12 @@ void menu_paint(bool show_again) {
                     debug_row(kHudShapeRow, "HUD shape", g_keys.hud_shape ? "<  4:3  >" : "< stretched >",
                               std::string("HUD shape: in widescreen the HUD's pieces narrowed to 3/4 towards their edge (") +
                                   (ps2::g_options.widescreen ? "the picture is 16:9 now" : "the picture is 4:3 now: nothing to do") + ")");
+                }
+                {   // v0.10.70
+                    std::uint64_t steps = 0, passes = 0;
+                    ps2::pixel_op_counts(steps, passes);
+                    debug_row(kPixelOpsRow, "Full-screen steps together", on_off(ps2::pixel_ops()),
+                              "The PlayStation 2's full-screen tricks done together: " + std::to_string(steps) + " steps in " + std::to_string(passes) + " passes so far (the same picture, less work for the graphics card)");
                 }
                 // -- frame generation
                 group("FRAME GENERATION");
@@ -6250,6 +6256,11 @@ void menu_command(quickmenu::Command c, int step) {
             }
             break;
         }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kPixelOpsRow) {   // v0.10.70
+            ps2::set_pixel_ops(!ps2::pixel_ops());
+            set_notice(ps2::pixel_ops() ? "Full-screen steps: together in one pass" : "Full-screen steps: one by one, as the game sends them (slower, to compare)");
+            break;
+        }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSlowWatchRow) {   // v0.10.43
             g_keys.slow_watch = !g_keys.slow_watch;
             const int v = g_keys.slow_watch;
@@ -7593,6 +7604,7 @@ void slow_watchdog(double window_fps, const std::string &cpu_gpu) {
     for (const std::string &l : g_slow_history) note += "  " + l + "\n";
     note += "\nreport.state is the machine at the slow moment: ps2run <program> --load-state report.state\n";
 #ifdef PS2_PROFILE
+    note += "gpu.txt: a few pictures timed pass by pass on the graphics card, with the sums at the end\n";
     note += "profile.txt: the emulation thread sampled for 5 seconds from here (where it is not there, sampling is not built for this system)\n";
 #endif
     std::error_code ec;
@@ -7600,6 +7612,7 @@ void slow_watchdog(double window_fps, const std::string &cpu_gpu) {
     std::filesystem::create_directories(dir, ec);
     if (!ps2::request_report(folder, note)) return;
 #ifdef PS2_PROFILE
+    ps2::gpu_profile(ps2::os::utf8(dir / "gpu.txt"));   // v0.10.70
     profile_burst(ps2::os::utf8(dir / "profile.txt"), 5.0);
 #endif
     std::fprintf(stderr, "[watchdog] slow: %s\n", line);

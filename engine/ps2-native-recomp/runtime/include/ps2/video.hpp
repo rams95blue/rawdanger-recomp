@@ -148,6 +148,10 @@ int post_effect(int which);
 // draws them (0); vif.cpp crowdcards. note_crowd_camera: the emulation thread, once a frame
 void set_crowd_cards(int mode);
 // v0.10.63: the hand lamps' light: 0 the game's (flat inside a volume), 1 soft (per pixel: by distance, angle and surface)
+void gpu_profile(const std::string &path);   // v0.10.70: the next pictures timed pass by pass on the graphics card, into this file (the slow watchdog)
+void set_pixel_ops(bool on);   // v0.10.70: the game's full-screen steps done together in one pass (Settings > Debug)
+bool pixel_ops();
+void pixel_op_counts(std::uint64_t &steps, std::uint64_t &passes);
 void set_water_drips(bool improved);   // v0.10.69: the drops that fall off wet people (Raw Danger's sizuku picture)
 bool water_drips_available();
 bool hand_light_available();

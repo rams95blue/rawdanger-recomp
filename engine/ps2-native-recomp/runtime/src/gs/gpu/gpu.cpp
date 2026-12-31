@@ -69,8 +69,8 @@ std::vector<unsigned char> smaa_tables();  // smaa_tables.cpp (rawdanger-recomp)
 
 namespace {
 
-enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kGameFilter, kGameAo, kInterpDepth, kZMerge, kGamePost, kHandLight, kPipelines };
-const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "game_filter", "game_ao", "interp_depth", "zmerge", "game_post", "hand_light"};
+enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kGameFilter, kGameAo, kInterpDepth, kZMerge, kGamePost, kHandLight, kPixelOps, kPipelines };
+const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "game_filter", "game_ao", "interp_depth", "zmerge", "game_post", "hand_light", "pixel_ops"};
 
 constexpr std::uint32_t kParamStride = 256;
 constexpr std::uint32_t kClutSlots = 2048;
@@ -552,6 +552,12 @@ inline void write(WGPUQueue queue, WGPUBuffer buffer, std::uint64_t offset, cons
 
 std::FILE *g_profile_out = nullptr;
 std::uint64_t g_profile_from = 0, g_profile_to = 0;
+// v0.10.70: the slow watchdog asks for one too (ps2::gpu_profile): a few pictures timed pass by pass on the player's own card, then a sum of each kind
+std::mutex g_profile_ask_lock;
+std::string g_profile_ask;
+std::atomic<bool> g_profile_asked{false};
+bool g_profile_own = false;
+std::uint64_t g_profile_ns[kPipelines + 1] = {}, g_profile_n[kPipelines + 1] = {};
 WGPUQuerySet g_profile_queries = nullptr;
 WGPUBuffer g_profile_resolve = nullptr, g_profile_read = nullptr;
 
@@ -1257,10 +1263,17 @@ std::uint32_t push_params(const std::initializer_list<std::uint32_t> values) {
     return static_cast<std::uint32_t>(g_param_records.size() - 1);
 }
 
+// rawdanger-recomp v0.10.70: full-screen steps waiting to be done together (px, below): they go before any other command
+namespace px { void emit(); }
+inline void add_command(const Command &c) {
+    px::emit();
+    g_commands.push_back(c);
+}
+
 void dispatch_linear(Pipeline p, std::uint32_t items, std::uint32_t param) {
     const std::uint32_t groups = (items + 63) / 64;
     if (!groups) return;
-    g_commands.push_back({p, std::min(groups, 1024u), (groups + 1023) / 1024, param});
+    add_command({p, std::min(groups, 1024u), (groups + 1023) / 1024, param});
 }
 
 constexpr std::uint32_t kCacheWords = 4u << 20;
@@ -4778,13 +4791,187 @@ bool tiles_to_helper() {
     return on && tiles::threaded();
 }
 
+// rawdanger-recomp v0.10.70: pixel programs. The game does its special effects the PlayStation 2's way: to mask what lies inside a volume it copies
+// the whole screen's green into another picture's alpha (40 strips of 16-bit pixels), fills the green, turns the depth buffer over with a
+// blend, draws the volume, turns the depth back and copies twice more, for every such thing on the screen. To that chip each is cheap;
+// here each was a pass over the whole picture (some with a copy of all of it first), and in a slow place they were two thirds of the
+// drawing (AREA01 M1_03_00: 24 passes, 879 of 1,363 parts of the time). None of them looks at any pixel but its own. So a run of such
+// steps is written down (fills, copies of a byte or a pixel to the same place in another picture, both with a blend and a write mask)
+// and done as one pass that loads each pixel once, takes it through the steps, and stores it once (gs.wgsl pixel_ops), with the same
+// arithmetic. A step this does not know ends the run and is drawn as before. PS2_PIXEL_OPS=0 or Settings > Debug turns it off.
+namespace px {
+std::atomic<bool> g_on{[] { const char *v = std::getenv("PS2_PIXEL_OPS"); return !(v && *v == '0'); }()};
+std::atomic<std::uint64_t> g_steps{0}, g_passes{0};
+constexpr std::uint32_t kMost = 12, kSlots = 4;
+struct Slot { std::uint32_t bp = 0, bw = 0, psm = 0; Range range; bool written = false; };
+Slot g_slots[kSlots];
+std::uint32_t g_nslots = 0, g_n = 0, g_w = 0, g_h = 0;
+std::uint32_t g_words[kMost * 4] = {};
+struct Step {
+    std::uint32_t kind = 0;          // 0 a fill, 1 a byte (the high one of a 16-bit half), 2 the pixel
+    std::uint32_t bp = 0, psm = 0, src = 0, mask = 0, colour = 0, abcd = 0, fix = 0, to_half = 0, from_half = 0;
+    bool blend = false, clamp = false;
+};
+void emit() {
+    if (!g_n) return;
+    std::array<std::uint32_t, kParamStride / 4> record{};
+    record[0] = g_n | g_nslots << 8, record[1] = g_w, record[2] = g_h;
+    for (std::uint32_t i = 0; i < g_nslots; ++i) record[4 + 2 * i] = g_slots[i].bp, record[5 + 2 * i] = g_slots[i].bw | g_slots[i].psm << 8 | (g_slots[i].written ? 1u << 16 : 0u);
+    std::memcpy(&record[12], g_words, g_n * 16);
+    g_param_records.push_back(record);
+    const std::uint32_t groups = (g_w * g_h * g_scale * g_scale + 63) / 64;
+    g_n = g_nslots = 0;
+    g_passes.fetch_add(1, std::memory_order_relaxed);
+    g_commands.push_back({kPixelOps, std::min(groups, 1024u), (groups + 1023) / 1024, static_cast<std::uint32_t>(g_param_records.size() - 1)});
+}
+int slot_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::uint32_t w, std::uint32_t h, bool add) {
+    const Range r = pages(bp, bw, psm, 0, 0, static_cast<int>(w) - 1, static_cast<int>(h) - 1);
+    for (std::uint32_t i = 0; i < g_nslots; ++i) {
+        if (g_slots[i].bp == bp && g_slots[i].psm == psm && g_slots[i].bw == bw) return static_cast<int>(i);
+        if (g_slots[i].range.overlaps(r.lo, r.hi)) return -1;   // the same memory read another way: not in one pass
+    }
+    if (!add || g_nslots == kSlots || r.hi > kMemorySize) return -1;
+    g_slots[g_nslots] = {bp, bw, psm, r, false};
+    return static_cast<int>(g_nslots++);
+}
+void put(const Step &t, std::uint32_t bw, std::uint32_t w, std::uint32_t h) {
+    if (g_n && (g_w != w || g_h != h || g_n == kMost)) emit();
+    int d = -1, f = 0;
+    for (int round_ = 0; round_ < 2; ++round_) {
+        const std::uint32_t had = g_nslots;
+        d = slot_of(t.bp, bw, t.psm, w, h, true);
+        f = d >= 0 && t.kind ? slot_of(t.src, bw, 0u, w, h, true) : 0;
+        if (d >= 0 && f >= 0) break;
+        g_nslots = had;
+        emit();
+    }
+    if (d < 0 || f < 0) return;   // (cannot be: take() has asked for both alone)
+    g_w = w, g_h = h;
+    g_slots[d].written = true;
+    std::uint32_t *o = g_words + g_n * 4;
+    o[0] = t.kind | static_cast<std::uint32_t>(d) << 4 | static_cast<std::uint32_t>(f) << 8 | t.to_half << 12 | t.from_half << 13 | (t.blend ? 1u << 14 : 0u) | (t.clamp ? 1u << 15 : 0u) | t.abcd << 16 | t.fix << 24;
+    o[1] = t.mask, o[2] = t.colour, o[3] = 0;
+    ++g_n;
+    g_steps.fetch_add(1, std::memory_order_relaxed);
+    const Range r = g_slots[d].range;
+    mark_rendered(r);
+    if (track_ids()) stamp_pages(r, true);
+    if (hwcache::g_on) hwcache::write_region(t.bp, bw, t.psm, 0, 0, static_cast<int>(w) - 1, static_cast<int>(h) - 1, hwcache::kDraw);
+}
+// the step one strip is a part of, and where it lies (x0 .. x1, in the frame's own pixels); false: not a step of this kind
+bool read(const Batch &b, const std::uint32_t *rec, Step &t, int &x0, int &x1, int &y1) {
+    const std::uint32_t *w = b.setups.data() + rec[0] * kSetupWords, flags = w[0], modes = w[7];
+    if ((rec[1] & kKindMask) != 1u) return false;
+    if (b.any_mip && (rec[0] + 1) * kMipWords <= b.mips.size() && b.mips[rec[0] * kMipWords]) return false;
+    if (flags & (4u | 128u | 1024u | 4096u)) return false;                               // fog, the alpha's top bit asked, per-pixel blend switch, forced alpha
+    if ((flags & 64u) && (modes & 7u) != 1u) return false;                                // an alpha test that can fail
+    if (!(flags & 32u) || ((flags & 512u) && ((modes >> 8) & 3u) != 1u)) return false;     // depth written, or a depth test that can fail
+    if ((modes >> 28) & 3u) return false;                                                  // every other line
+    if ((rec[2] >> 16) != 0) return false;
+    x0 = static_cast<int>(rec[2] & 0xFFFFu), x1 = static_cast<int>(rec[3] & 0xFFFFu), y1 = static_cast<int>(rec[3] >> 16);
+    if (u2f(rec[4]) > static_cast<float>(x0) || u2f(rec[5]) > 0.0f) return false;
+    t.bp = w[1], t.psm = w[3], t.mask = w[4];
+    t.blend = flags & 8u, t.clamp = flags & 2048u, t.abcd = (modes >> 12) & 0xFFu, t.fix = w[9];
+    if (!(flags & 2u)) {
+        if (t.psm != 0x00u && t.psm != 0x30u) return false;
+        t.kind = 0, t.colour = rec[13];
+        return true;
+    }
+    // a picture laid on its own place, one to one, its colours as they are
+    if (((modes >> 20) & 3u) > 1u || !(flags & 8192u) || (((modes >> 20) & 3u) == 0u && (rec[12] != 0x80808080u || rec[13] != 0x80808080u)) || !(flags & 16u)) return false;
+    if (w[13] != w[2] || (w[7] >> 24 & 0xFu) > 10u) return false;
+    const float u0 = u2f(rec[15]) / 16.0f, v0 = u2f(rec[16]) / 16.0f, u1 = u2f(rec[18]) / 16.0f, v1 = u2f(rec[19]) / 16.0f;
+    const float dx = u2f(rec[6]), dy = u2f(rec[7]), px0 = u2f(rec[4]);
+    if (u1 - u0 != dx || v1 - v0 != dy || v0 != 0.5f || u2f(rec[5]) != 0.0f) return false;
+    const float from = u0 - 0.5f;
+    if (from != std::floor(from) || px0 != static_cast<float>(x0)) return false;
+    const int sx = static_cast<int>(from);
+    if (static_cast<int>(1u << (w[15] & 0xFFu)) < sx + (x1 - x0 + 1) || static_cast<int>(1u << (w[15] >> 8)) < y1 + 1) return false;
+    t.src = w[12];
+    if (t.src % 32u) return false;
+    if (t.psm == 0x00u && w[14] == 0x00u) {
+        t.kind = 2;
+        return sx == x0;
+    }
+    if ((t.psm == 0x02u || t.psm == 0x0Au) && w[14] == t.psm) {
+        // 16-bit strips 8 wide: every other one is the red and green, or the blue and alpha, of the 32-bit pixels under them. With the write mask
+        // the game sets, the high byte of the half alone goes over (five bits, five bits and one, through 8-bit colours and back unchanged)
+        const std::uint32_t m = (t.mask >> 3 & 0x1Fu) | (t.mask >> 11 & 0x1Fu) << 5 | (t.mask >> 19 & 0x1Fu) << 10 | (t.mask >> 31) << 15;
+        if (m != 0x00FFu || x1 - x0 != 7 || (x0 & 7) || (sx & 7) || (x0 >> 4) != (sx >> 4)) return false;
+        if (t.blend && t.abcd != (2u | 2u << 2 | 2u << 4 | 0u << 6)) return false;       // ((0 - 0) x + the picture's own)
+        if ((w[20] & 0xFFu) != 0u || (w[20] >> 8) != 0x80u || (flags & 32768u)) return false;   // the top bit comes and goes as itself
+        t.kind = 1, t.to_half = static_cast<std::uint32_t>(x0 >> 3) & 1u, t.from_half = static_cast<std::uint32_t>(sx >> 3) & 1u;
+        t.psm = 0x00u, t.blend = false, t.mask = 0;
+        return true;
+    }
+    return false;
+}
+bool same(const Step &a, const Step &b) {
+    return a.kind == b.kind && a.bp == b.bp && a.psm == b.psm && a.src == b.src && a.mask == b.mask && a.colour == b.colour && a.abcd == b.abcd && a.fix == b.fix && a.to_half == b.to_half &&
+           a.from_half == b.from_half && a.blend == b.blend && a.clamp == b.clamp;
+}
+// the steps at the open batch's start; returns how many of its shapes they were
+std::uint32_t take(Batch &b, std::uint32_t prims) {
+    if (!g_on.load(std::memory_order_relaxed) || g_live || hw::enabled() || g_bench.capturing || !b.fbw || b.maxx - b.minx < 500 || b.maxy < 400) return 0;
+    const std::uint32_t w = b.fbw * 64u;
+    std::uint32_t at = 0;
+    while (at < prims) {
+        Step t;
+        int x0, x1, y1;
+        if (!read(b, b.prims.data() + at * kPrimWords, t, x0, x1, y1)) break;
+        const bool strips16 = t.kind == 1;
+        const std::uint32_t h = static_cast<std::uint32_t>(y1 + 1) / (strips16 ? 2u : 1u);
+        if (static_cast<std::uint32_t>(y1 + 1) % 64u || h % 32u) break;                    // whole pages only
+        int next = strips16 ? static_cast<int>(t.to_half) * 8 : 0;
+        std::uint32_t k = at;
+        bool whole = false;
+        for (; k < prims; ++k) {
+            Step q;
+            int a0, a1, b1;
+            if (!read(b, b.prims.data() + k * kPrimWords, q, a0, a1, b1) || !same(t, q) || b1 != y1 || a0 != next) break;
+            next = strips16 ? a0 + 16 : a1 + 1;
+            if (next >= static_cast<int>(w)) { whole = strips16 || next == static_cast<int>(w); ++k; break; }
+        }
+        if (!whole) break;
+        // both pictures must stand by themselves: the same one, or no memory in common
+        const Range d = pages(t.bp, b.fbw, t.psm, 0, 0, static_cast<int>(w) - 1, static_cast<int>(h) - 1);
+        if (d.hi > kMemorySize) break;
+        if (t.kind) {
+            const Range f = pages(t.src, b.fbw, 0u, 0, 0, static_cast<int>(w) - 1, static_cast<int>(h) - 1);
+            if (f.hi > kMemorySize || (t.src != t.bp && f.overlaps(d.lo, d.hi)) || (t.src == t.bp && t.psm != 0u)) break;
+        }
+        put(t, b.fbw, w, h);
+        at = k;
+    }
+    return at;
+}
+}  // namespace px
+
 void flush_batch() {
     Batch &b = g_batch;
     if (b.prims.empty()) {
         b.key = ~0ull;
         return;
     }
-    const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
+    std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
+    if (const std::uint32_t took = px::take(b, prims)) {   // v0.10.70: full-screen steps go into a pixel program; the batch keeps the rest
+        drop_stream();
+        if (took == prims) {
+            reset_batch();
+            return;
+        }
+        prims -= took;
+        std::uint32_t *const all = b.prims.data();
+        std::memmove(all, all + took * kPrimWords, static_cast<std::size_t>(prims) * kPrimWords * 4);
+        g_shapes.words.used -= static_cast<std::size_t>(took) * kPrimWords;
+        b.minx = b.miny = 1 << 30, b.maxx = b.maxy = -1;
+        for (std::uint32_t i = 0; i < prims; ++i) {
+            const std::uint32_t lo = all[i * kPrimWords + 2], hi = all[i * kPrimWords + 3];
+            b.minx = std::min(b.minx, static_cast<int>(lo & 0xFFFFu)), b.miny = std::min(b.miny, static_cast<int>(lo >> 16));
+            b.maxx = std::max(b.maxx, static_cast<int>(hi & 0xFFFFu)), b.maxy = std::max(b.maxy, static_cast<int>(hi >> 16));
+        }
+    }
+    px::emit();
     if (g_live) {  // the card takes the batch, or the painter does and the card's pictures are told what it reads and writes
         static_assert(sizeof(Range) == 16, "the card path reads the texture ranges as pairs of 64-bit numbers");
         hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
@@ -4881,7 +5068,7 @@ void flush_batch() {
     if (g_bench.capturing && hw::enabled()) hw::capture_batch(static_cast<std::uint32_t>(g_bench.subs.size()), static_cast<std::uint32_t>(g_commands.size()), b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords));
     const std::uint32_t groups = raster_groups(lists);
     if (alias_serial && b.zwrite) dispatch_linear(kZMerge, alias_w * alias_h, push_params({setup_offset, alias_list, 0, alias_x, alias_y, alias_w, alias_w * alias_h}));  // clears the list
-    g_commands.push_back({kRaster, std::min(groups, 1024u), (groups + 1023) / 1024, param, mip_offset != 0xFFFFFFFFu, lists.strips || g_split});
+    add_command({kRaster, std::min(groups, 1024u), (groups + 1023) / 1024, param, mip_offset != 0xFFFFFFFFu, lists.strips || g_split});
     g_shape_params.push_back(param);
     if (job) {  // the helper has the records; the slots wait for its numbers
         job->param = param;
@@ -5035,7 +5222,7 @@ void emit_pre() {
                     hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
                     for (std::size_t k = i; k < j; ++k) hw::live_writer(g_pre[k].range.lo, g_pre[k].range.hi);
                 }
-                if (squares) g_commands.push_back({kUpload, std::min(squares, 1024u), (squares + 1023) / 1024, push_params({offset, count, squares, 1})});
+                if (squares) add_command({kUpload, std::min(squares, 1024u), (squares + 1023) / 1024, push_params({offset, count, squares, 1})});
                 i = j;
                 continue;
             }
@@ -5055,7 +5242,7 @@ void emit_pre() {
             for (std::size_t k = i; k < j; ++k) clut ? hw::live_reader(g_pre[k].range.lo, g_pre[k].range.hi) : hw::live_writer(g_pre[k].range.lo, g_pre[k].range.hi);
         }
         const std::size_t before = g_commands.size();
-        if (clut) g_commands.push_back({kLoadClut, (count + 15) / 16, 1, push_params({offset, count})});  // one workgroup per 16 palette loads (CLUT_CHUNK in gs.wgsl)
+        if (clut) add_command({kLoadClut, (count + 15) / 16, 1, push_params({offset, count})});  // one workgroup per 16 palette loads (CLUT_CHUNK in gs.wgsl)
         else dispatch_linear(kUpload, total, push_params({offset, count, total}));
         if (g_bench.capturing && hw::enabled() && g_commands.size() > before) {
             Range both;
@@ -5559,12 +5746,14 @@ void profile_submit(WGPUTextureView present_view) {
         std::size_t info = 0;
         for (std::uint32_t i = 0; t && i < n; ++i) {
             while (info < g_command_info.size() && g_command_info[info].index < i) ++info;
+            g_profile_ns[g_commands[i].pipeline] += t[i * 2 + 1] > t[i * 2] ? t[i * 2 + 1] - t[i * 2] : 0, ++g_profile_n[g_commands[i].pipeline];
             std::fprintf(g_profile_out, "%llu %u %s %llu %u %u", static_cast<unsigned long long>(frame_count()), i, kEntryPoints[g_commands[i].pipeline],
                          static_cast<unsigned long long>(t[i * 2 + 1] > t[i * 2] ? t[i * 2 + 1] - t[i * 2] : 0), g_commands[i].x, g_commands[i].y);
             if (info < g_command_info.size() && g_command_info[info].index == i)
                 for (std::uint32_t v : g_command_info[info].values) std::fprintf(g_profile_out, " %u", v);
             std::fprintf(g_profile_out, "\n");
         }
+        if (t && timed > n) g_profile_ns[kPipelines] += t[n * 2 + 1] > t[n * 2] ? t[n * 2 + 1] - t[n * 2] : 0, ++g_profile_n[kPipelines];
         if (t && timed > n)
             std::fprintf(g_profile_out, "%llu %u present %llu %u %u %u %u %u %u\n", static_cast<unsigned long long>(frame_count()), n,
                          static_cast<unsigned long long>(t[n * 2 + 1] > t[n * 2] ? t[n * 2 + 1] - t[n * 2] : 0), g_surface_width, g_surface_height, post::g_blit[0],
@@ -6083,6 +6272,7 @@ bool make_smaa() {
 }
 
 void submit(WGPUTextureView present_view = nullptr) {
+    px::emit();
     const auto write_blit = [] {  // present()'s parameters, when this submit does not hand them to the job
         if (!post::g_blit_pending) return;
         post::drain();
@@ -6099,6 +6289,26 @@ void submit(WGPUTextureView present_view = nullptr) {
     finish_tiles(true);  // the helper's lists go into the arena before it is measured, copied or uploaded
     place_shapes();
     if (g_bench.capturing) bench_capture();
+    if (g_profile_asked.load(std::memory_order_acquire)) [[unlikely]] {
+        std::lock_guard<std::mutex> hold(g_profile_ask_lock);
+        g_profile_asked = false;
+        if (g_timestamps && !g_profile_out && (g_profile_out = os::open(g_profile_ask, "w"))) {
+            g_profile_own = true, g_profile_from = frame_count() + 1, g_profile_to = g_profile_from + 4;
+            std::fill(std::begin(g_profile_ns), std::end(g_profile_ns), 0), std::fill(std::begin(g_profile_n), std::end(g_profile_n), 0);
+            std::fprintf(g_profile_out, "# the graphics card's time, pass by pass: refresh, number, pass, nanoseconds, groups; a raster pass then: shapes, tiles, entries, words copied\n# first, other set-up, formats, flags, textured shapes. The sums are at the end.\n");
+        }
+    }
+    if (g_profile_own && frame_count() >= g_profile_to) [[unlikely]] {
+        std::uint64_t all = 0;
+        for (const std::uint64_t v : g_profile_ns) all += v;
+        std::fprintf(g_profile_out, "\n# %.2f ms a refresh on the graphics card at %ux (each pass timed by itself, %llu refreshes)\n", all / 1e6 / static_cast<double>(g_profile_to - g_profile_from), g_scale,
+                     static_cast<unsigned long long>(g_profile_to - g_profile_from));
+        for (int k = 0; k <= kPipelines; ++k)
+            if (g_profile_n[k]) std::fprintf(g_profile_out, "#   %-12s %7.2f ms  %5.1f %%  %.1f passes\n", k < kPipelines ? kEntryPoints[k] : "present", g_profile_ns[k] / 1e6 / static_cast<double>(g_profile_to - g_profile_from),
+                                             100.0 * static_cast<double>(g_profile_ns[k]) / static_cast<double>(std::max<std::uint64_t>(all, 1)), static_cast<double>(g_profile_n[k]) / static_cast<double>(g_profile_to - g_profile_from));
+        std::fclose(g_profile_out);
+        g_profile_out = nullptr, g_profile_own = false;
+    }
     if (g_profile_out && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
         write_blit();
         post::g_presented_async = false;
@@ -10019,7 +10229,7 @@ void push_display(const DisplaySource &src, std::uint32_t scratch_at, std::uint3
             hw::live_reader(q.lo, q.hi);
         }
     }
-    g_commands.push_back({kDisplay, (src.width * g_scale + 7) / 8, (src.height * g_scale + 7) / 8, param});
+    add_command({kDisplay, (src.width * g_scale + 7) / 8, (src.height * g_scale + 7) / 8, param});
 }
 
 std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at) {
@@ -10693,6 +10903,14 @@ void texture_counts(unsigned &packs, unsigned &pictures, unsigned &dumped, unsig
     dumped = ps2::gs::gpu::g_dumped_count.load();
     streamed = ps2::gs::gpu::g_streamed_count.load();
 }
+void gpu_profile(const std::string &path) {
+    std::lock_guard<std::mutex> hold(ps2::gs::gpu::g_profile_ask_lock);
+    ps2::gs::gpu::g_profile_ask = path;
+    ps2::gs::gpu::g_profile_asked.store(true, std::memory_order_release);
+}
+void set_pixel_ops(bool on) { ps2::gs::gpu::px::g_on.store(on, std::memory_order_relaxed); }
+bool pixel_ops() { return ps2::gs::gpu::px::g_on.load(std::memory_order_relaxed); }
+void pixel_op_counts(std::uint64_t &steps, std::uint64_t &passes) { steps = ps2::gs::gpu::px::g_steps.load(std::memory_order_relaxed), passes = ps2::gs::gpu::px::g_passes.load(std::memory_order_relaxed); }
 void set_water_drips(bool improved) { ps2::gs::gpu::g_drips.store(improved, std::memory_order_relaxed); }
 bool water_drips_available() { return ps2::gs::gpu::g_tex_overrides_enabled; }
 bool texture_replacing() { return ps2::gs::gpu::g_tex_overrides_enabled; }
