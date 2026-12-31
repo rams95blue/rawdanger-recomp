@@ -1286,6 +1286,7 @@ namespace RawDangerLauncher
             if (settings.PnrDir == "") { MessageBox.Show(Lang.L("The engine folder (engine\\ps2-native-recomp) is missing next to this program.", "エンジンフォルダ（engine\\ps2-native-recomp）がこのプログラムの隣にありません。"), Program.AppName); return; }
             list.RemoveAll(delegate(DiscInfo d) { return d == null || d.Error != ""; });
             if (list.Count == 0) return;
+            if (!faster && !RoomFor(list)) return;
             // v0.10.28: building the Enhanced Edition gets Extra voices from GitHub without asking (new or changed only); none published,
             // no network or a failed download: the build goes on without a word (DubPack.Quiet). The game's Settings > Sound > Extra voices
             // turns it on or off; launcher.ini ExtraVoices=0 never fetches them.
@@ -1309,6 +1310,30 @@ namespace RawDangerLauncher
             }
             Go(building);
             StartNext();
+        }
+
+        // v0.10.71: room for the build asked for before it starts (a full drive stopped it after minutes, with a compiler's error)
+        bool RoomFor(List<DiscInfo> list)
+        {
+            try
+            {
+                double need = 0;   // GB
+                foreach (DiscInfo d in list)
+                {
+                    // the translated game and its objects (removed when each build ends: only the biggest counts), and the Enhanced disc
+                    // (written beside the old one, which goes when the new one is whole)
+                    double one = Enhanced.Is(d) ? 5.5 : 2.5;
+                    if (one > need) need = one;
+                }
+                string root = Path.GetPathRoot(Path.GetFullPath(settings.PnrDir));
+                double free = new DriveInfo(root).AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0);
+                if (free >= need) return true;
+                Program.Trace("build: " + free.ToString("0.0") + " GB free on " + root + ", about " + need.ToString("0.0") + " wanted");
+                return MessageBox.Show(Lang.L("Drive " + root + " has " + free.ToString("0.0") + " GB free. The build may need about " + need.ToString("0.0") + " GB while it runs (most of it is freed at the end).\n\nBuild anyway?",
+                                              "ドライブ " + root + " の空き容量は " + free.ToString("0.0") + " GB です。ビルド中は約 " + need.ToString("0.0") + " GB 必要になることがあります（大部分は終了時に解放されます）。\n\nこのままビルドしますか？"),
+                                       Program.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+            }
+            catch (Exception e) { Program.Trace("build space: " + e.Message); return true; }   // (a network drive: not asked)
         }
 
         static string Posix(string path) { return path.Replace('\\', '/'); }
@@ -1420,7 +1445,7 @@ namespace RawDangerLauncher
                 s.AppendLine("& python -I " + Ps(Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_hybrid.py")) + " --us " + Ps(d.ImagePath) + " --jp " + Ps(jp.ImagePath)
                              + (eu != null ? " --eu " + Ps(eu.ImagePath) + (settings.Steps != "20" ? " --steps " + settings.Steps : "") : "")
                              + (Enhanced.DubStamp(settings) != "0 0" ? " --dub " + Ps(Enhanced.DubFolder()) : "")
-                             + " --out " + Ps(job.Image) + " --version " + Ps(Program.Version) + " 2>&1 | ForEach-Object { \"$_\" }");
+                             + " --out " + Ps(job.Image) + " --version " + Ps(Program.Version) + " --reuse 2>&1 | ForEach-Object { \"$_\" }");
                 s.AppendLine("if ($LASTEXITCODE) { exit $LASTEXITCODE }");
                 side = true;
             }
@@ -1603,6 +1628,9 @@ namespace RawDangerLauncher
         }
 
         static readonly Regex StepLine = new Regex(@"^== \[(\d)/6\]\s*(.*)$");
+        static readonly Regex DiscLine = new Regex(@"^\s*(Japanese|English) voices (\d+)/(\d+)");   // v0.10.71: tools\rd_hybrid.py
+        // the bar for a build's own steps: the Enhanced Edition's disc comes first and has the bar's first tenth
+        static int BarAt(BuildJob job, double part) { int first = Enhanced.Is(job.Disc) ? 100 : 0; return Math.Max(0, Math.Min(1000, first + (int)(part * (1000 - first)))); }
         static readonly Regex NinjaLine = new Regex(@"^\[(\d+)/(\d+)\]");
         // v0.10.9: a build line that looks like a problem (scanned as it comes; the list goes to games\<game>\problems.log)
         static readonly Regex ErrorLine = new Regex(@"(\berror\b|\bfatal\b|^FAILED:|\bexception\b|\bcannot\b|\bcould not\b|\bnot found\b|\bdenied\b|\bfailed\b|\bunable to\b|\bmissing\b)", RegexOptions.IgnoreCase);
@@ -1676,18 +1704,28 @@ namespace RawDangerLauncher
                 if (m.Success)
                 {
                     job.Step = int.Parse(m.Groups[1].Value);
-                    bar.Value = Math.Min(1000, (job.Step - 1) * 1000 / 6);
+                    bar.Value = BarAt(job, (job.Step - 1) / 6.0);
                     buildStatus.Text = Lang.L("Step ", "手順 ") + job.Step + Lang.L(" of 6: ", " / 6: ") + StepText[Math.Min(6, job.Step)];
                 }
                 else if (line.StartsWith("== launcher: ")) buildStatus.Text = line.Substring(13);
                 else if (line.StartsWith("@app download ")) buildStatus.Text = Lang.L("Downloading the build tools (about 330 MB, first time only)...", "ビルドツールをダウンロード中（約330 MB、初回のみ）...");
                 else
                 {
+                    Match v = job.Step == 0 ? DiscLine.Match(line) : Match.Empty;
+                    if (v.Success)
+                    {
+                        double f = double.Parse(v.Groups[2].Value) / Math.Max(1.0, double.Parse(v.Groups[3].Value));
+                        bool second = v.Groups[1].Value == "English";
+                        bar.Value = Math.Max(bar.Value, Math.Min(100, (int)((second ? 50 : 0) + f * 50)));
+                        buildStatus.Text = Lang.L("Making the disc: ", "ディスクを作成中: ") + (second ? Lang.L("English voices ", "英語音声 ") : Lang.L("Japanese voices ", "日本語音声 ")) + (int)(f * 100) + " %";
+                    }
+                    else if (job.Step == 0 && line.StartsWith("hybrid disc: ") && line.EndsWith("kept"))
+                        buildStatus.Text = Lang.L("The disc is already right: kept", "ディスクは前回のまま使えます");
                     Match n = NinjaLine.Match(line);
                     if (n.Success && job.Step > 0)
                     {
                         double f = double.Parse(n.Groups[1].Value) / Math.Max(1.0, double.Parse(n.Groups[2].Value));
-                        bar.Value = Math.Max(bar.Value, Math.Min(1000, (int)(((job.Step - 1) + f) * 1000 / 6)));
+                        bar.Value = Math.Max(bar.Value, BarAt(job, ((job.Step - 1) + f) / 6));
                         if (line.Length > 140) line = line.Substring(0, 140);
                     }
                 }

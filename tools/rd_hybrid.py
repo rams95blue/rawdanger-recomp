@@ -39,6 +39,8 @@ Exit code 0 and a summary line on success. The first bytes of a few US/JP lines 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import shutil
 import struct
@@ -620,6 +622,81 @@ CUT_FILMS = (("opening_demo", "MOVIE\\T2_OP_TYPE_B.PSS", "MOVIE\\T2_OP_SHINO.PSS
              ("opening_early", "MOVIE\\T2_OP_SHINO_OLD.PSS", "MOVIE\\T2_OP_SHINO.PSS"))
 
 
+# v0.10.71: a disc that is already right is not written again. <out>.made says what the disc was made from (the images, the options, the
+# extra voices, these tools) and where its two title pictures lie; the pictures as they were before the build number went on them are in
+# <out>.titles. With --reuse and the same makings only the number is written anew, when it changed.
+MAKERS = ("rd_hybrid.py", "rd_eu.py", "rd_framerate.py", "rd_iso.py", "rd_elf.py", "jp_textures.txt")
+
+
+def makings(a, dub_stamp):
+    here = os.path.dirname(os.path.abspath(__file__))
+    h = hashlib.sha256()
+    for n in MAKERS:
+        path = os.path.join(here, n)
+        h.update(n.encode() + b"\0" + (open(path, "rb").read() if os.path.exists(path) else b"-"))
+    def image(path):
+        if not path: return None
+        st = os.stat(path)
+        return [os.path.basename(path), st.st_size, int(st.st_mtime)]
+    return {"tools": h.hexdigest(), "us": image(a.us), "jp": image(a.jp), "eu": image(a.eu), "dub": dub_stamp,
+            "options": [bool(a.mute_us_only), bool(a.to_24k), bool(a.no_cut_films), a.jp_textures, a.steps if a.eu else 20]}
+
+
+def title_art_path():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "title_art.bin")
+
+
+def title_art_stamp():
+    here, h = os.path.dirname(title_art_path()), hashlib.sha256()
+    for n in ("title_art.bin", "title_art_us.png", "title_art_jp.png"):
+        path = os.path.join(here, n)
+        h.update(open(path, "rb").read() if os.path.exists(path) else b"-")
+    return h.hexdigest()
+
+
+def write_made(out, made):
+    with open(out + ".made.part", "w", encoding="utf-8") as f:
+        json.dump(made, f)
+    os.replace(out + ".made.part", out + ".made")
+
+
+def reuse(a, want):
+    """True when the disc at a.out is made of the same things: it is kept, with the build number of a.version"""
+    try:
+        with open(a.out + ".made", encoding="utf-8") as f:
+            made = json.load(f)
+        layout = open(a.out + ".layout", encoding="ascii").read()
+        if made["from"] != want or os.path.getsize(a.out) != made["bytes"] or (a.eu and not os.path.exists(a.out + ".eu.pnach")):
+            return False
+        if made["version"] == a.version and made["art"] == title_art_stamp():
+            return True
+        # the two title pictures again, with the new number
+        titles = made["titles"]
+        if len(titles) != 2 or not a.version:
+            return False
+        raw = open(a.out + ".titles", "rb").read()
+        if len(raw) != sum(t[1] for t in titles):
+            return False
+        new, p = [], 0
+        for at, size, slot in titles:
+            pic = title_words(raw[p:p + size], a.version, title_art_path())
+            p += size
+            if len(pic) != size or size > slot: return False
+            new.append((at, bytes(pic)))
+        os.remove(a.out + ".made")   # (stopped half way: the whole disc is made again)
+        with open(a.out, "r+b") as f:
+            for at, pic in new:
+                f.seek(at); f.write(pic)
+        with open(a.out + ".layout", "w", encoding="ascii") as f:
+            f.write("".join(f"title_words = {a.version}\n" if l.startswith("title_words = ") else l for l in layout.splitlines(True)))
+        made["version"], made["art"] = a.version, title_art_stamp()
+        write_made(a.out, made)
+        print(f"  the title screens now say v{a.version}")
+        return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--us", required=True)
@@ -641,6 +718,8 @@ def main(argv=None):
                     "opening and an earlier cut of the release's, as switches of the game)")
     ap.add_argument("--jp-textures", default="", help="texture groups (faces, signs) that start switched on in the game; both "
                     "groups are always on the disc")
+    ap.add_argument("--reuse", action="store_true", help="keep the disc at --out when it was made from the same images, options and "
+                    "tools (v0.10.71); only the build number on its title screens is written again")
     a = ap.parse_args(argv)
 
     # v0.10.25: the AI dub (dub/README.md): FOLDER/<NAME>.wav replaces VOICE\<NAME>.VOI's English recording (the 30 lines the US
@@ -649,6 +728,14 @@ def main(argv=None):
     if a.dub and os.path.isdir(a.dub):
         wavs = sorted(f for f in os.listdir(a.dub) if f.lower().endswith(".wav"))
         dub_stamp = f"{len(wavs)} {sum(os.path.getsize(os.path.join(a.dub, f)) for f in wavs)}"
+    want = makings(a, dub_stamp + (" " + hashlib.sha256("|".join(f"{f}:{int(os.path.getmtime(os.path.join(a.dub, f)))}" for f in wavs).encode()).hexdigest()[:16] if a.dub and os.path.isdir(a.dub) else ""))
+    if a.reuse and reuse(a, want):
+        print(f"hybrid disc: {a.out}: made from the same discs already, kept", flush=True)
+        return
+    for old in (".made", ".titles"):
+        if os.path.exists(a.out + old): os.remove(a.out + old)
+    titles, title_raw = [], []   # the title pictures' places and what they were (reuse)
+    if a.dub and os.path.isdir(a.dub):
         for f in wavs:
             voi = wav_to_voi(os.path.join(a.dub, f))
             if voi is None:
@@ -843,6 +930,8 @@ def main(argv=None):
                             stamped, stamped_jp = title_words(usd, a.version, letters), title_words(jpd, a.version, letters)
                             print(f"  {name}: ENHANCED EDITION v{a.version} by the US logo: {'yes' if stamped != usd else 'no'}, "
                                   f"by the Japanese logo: {'yes' if stamped_jp != jpd else 'no'}")
+                            titles.append([out.tell(), len(usd), slot])
+                            title_raw += [usd, jpd]
                             usd, jpd = stamped, stamped_jp
                             group["items"][n_item] = (name, off, slot, usd, jpd)   # (the Japanese copy is written later)
                         out.write(usd + b"\0" * (slot - len(usd)))
@@ -857,6 +946,8 @@ def main(argv=None):
             for group in swaps["groups"]:
                 group["jp_start"] = out.tell() // SECTOR
                 for name, off, slot, usd, jpd in group["items"]:
+                    if titles and name.upper().endswith("TITLE\\TITLE.DAT"):
+                        titles.append([out.tell(), len(jpd), slot])
                     out.write(jpd + b"\0" * (slot - len(jpd)))
                 group["sectors"] = out.tell() // SECTOR - group["jp_start"]
         # v0.10.29: the cut films (CUT_FILMS), each in a slot as big as the release's film it stands in for
@@ -927,6 +1018,10 @@ def main(argv=None):
         f.write("".join(f"film_{key} = {root_new + rel} {to} {count}\n" for key, rel, to, count in films))
         f.write(f"version = 4\nmedia = 3\ntitle_words = {a.version or '-'}\ntextures_start_on = {a.jp_textures}\n{tex}voices_jp_start = {jp_start}\nvoices_en_start = {en_start}\nvoices_sectors = {area // SECTOR}\n"
                 f"voices_converted = {len(convert)}\n" + ("eu = 1\n" if a.eu else "") + f"steps = {a.steps if a.eu else 20}\ntex_rows = 1\ndub = {dub_stamp}\n")
+    if len(titles) == 2:
+        with open(a.out + ".titles", "wb") as f:
+            f.write(b"".join(title_raw))
+    write_made(a.out, {"from": want, "bytes": total * SECTOR, "version": a.version, "art": title_art_stamp(), "titles": titles})
     print(f"voice areas: Japanese at sector {jp_start} (STR.DAT), English at {en_start}, {area // SECTOR} sectors each")
     print(f"hybrid disc: {a.out}  ({total * SECTOR / 1e9:.2f} GB)")
 

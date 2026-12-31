@@ -124,8 +124,8 @@ constexpr int kAchievementRows = 7;   // rawdanger-recomp: achievements lines sh
 constexpr Command kDisplay[] = {Command::scale, Command::steady_speed, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::menu_size, Command::popup_size, Command::back};
 constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "", "F11", "", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
 // v0.10.33: grouped by use: the picture's look, the sound, the camera (both views and the mouse), then the controls (keys, driving)
-constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::water_drips, Command::hand_light, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::lens_splash, Command::lens_size, Command::ui_weather, Command::back};
-constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::water_drips, Command::drip_size, Command::drip_length, Command::drip_light, Command::drip_amount, Command::hand_light, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::lens_splash, Command::lens_size, Command::ui_weather, Command::back};
+constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::sound_space, Command::subtitles, Command::ai_voices, Command::back};
 constexpr const char *kSoundKeys[] = {"", "", "", "", "", "", "Esc"};
 constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::mouse_wheel, Command::wheel_click, Command::back};
@@ -442,7 +442,11 @@ const char *entry_hint(Command c) {
     case Command::menu_game_runs: return "The game goes on while this menu is open";
     case Command::pause_unfocused: return "The game waits while another window is in front";
     case Command::menu_size: return "How big this menu is on the screen";
-    case Command::water_drips: return "The drops that fall off wet people: small clear drops, or the game's";
+    case Command::water_drips: return "The drops that fall off wet people: clear drops, the game's, or none";
+    case Command::drip_size: return "How wide the drops off wet people are";
+    case Command::drip_length: return "How long the drops off wet people are";
+    case Command::drip_light: return "How bright the drops off wet people are";
+    case Command::drip_amount: return "How many drops fall off wet people";
     case Command::wheel_click: return "A click of the wheel puts the camera's zoom back";
     case Command::popup_size: return "The size of achievements, notes and key hints";
     case Command::look: return "How the picture is enlarged to the window (F2)";
@@ -559,7 +563,13 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::wheel_click: return std::string("Click of the wheel:  < ") + (v.wheel_click ? "resets the zoom" : "nothing") + " >";
     case Command::water_drips:
         if (v.water_drips < 0) return "Water dripping off people: not in this game";
-        return std::string("Water dripping off people:  < ") + (v.water_drips ? "improved" : "the game's") + " >";
+        return std::string("Water dripping off people:  < ") + (v.water_drips == 2 ? "off" : v.water_drips ? "improved" : "the game's") + " >";
+    case Command::drip_size: case Command::drip_length: case Command::drip_light: case Command::drip_amount: {   // v0.10.71
+        static const char *const kNames[] = {"Drop size", "Drop length", "Drop brightness", "Number of drops"};
+        const int i = static_cast<int>(c) - static_cast<int>(Command::drip_size);
+        if (v.water_drips < 0 || v.water_drips == 2) return std::string("   ") + kNames[i] + ": no drops";
+        return std::string("   ") + kNames[i] + ":  < " + std::to_string(v.drip_tune[i]) + " % >";
+    }
     case Command::popup_size: {
         static const char *const kSizes[] = {"small", "normal", "large", "huge"};
         return std::string("Pop-up size:  < ") + kSizes[std::clamp(v.popup_size, 0, 3)] + " >";
@@ -620,7 +630,7 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::lens_splash:
         return std::string("Splashes on the camera:  < ") + (v.lens_splash ? "on" : "off") + " >";
     case Command::lens_size:
-        return std::string("Drop size:  < ") + keymap::lens_size_word(v.lens_size) + " >";
+        return std::string("Drops on the camera, size:  < ") + keymap::lens_size_word(v.lens_size) + " >";
     case Command::lens_rain:
         return std::string("Rain on the camera:  < ") + keymap::lens_rain_word(v.lens_rain) + " >" + (v.lens_rain && !v.lens_rain_known ? "  (also on menus)" : "");
     case Command::scale: {
@@ -933,7 +943,7 @@ Command Menu::side() const {
     return c == Command::look || c == Command::scale || c == Command::graphics_api || c == Command::frame_generation || c == Command::fps_limit || c == Command::sharp_2d || c == Command::fullscreen || c == Command::widescreen || c == Command::pause_unfocused || c == Command::menu_game_runs ||
                    c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::lens_size || c == Command::lens_splash || c == Command::ui_weather || c == Command::antialias || c == Command::menu_skin ||
                    c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
-                   c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::mouse_wheel || c == Command::menu_size || c == Command::wheel_click || c == Command::water_drips || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
+                   c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::mouse_wheel || c == Command::menu_size || c == Command::wheel_click || c == Command::water_drips || (c >= Command::drip_size && c <= Command::drip_amount) || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
                    c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::boat_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::rain_look || c == Command::steady_speed || c == Command::crowd_cards || c == Command::hand_light || c == Command::sound_quality || c == Command::sound_space ||
                    c == Command::bloom || c == Command::depth_of_field || c == Command::motion_blur || c == Command::colour_grade || c == Command::contact_shadows ||
                    c == Command::hero_shadow

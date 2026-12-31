@@ -2196,9 +2196,83 @@ fn lamp_z(x: i32, y: i32, k: u32) -> f32 {
     return f32(read_sample(prm(5u), prm(4u), prm(1u), u32(clamp(x, 0, i32(prm(2u)) - 1)), u32(clamp(y, 0, i32(prm(3u)) - 1)), k));
 }
 
+// v0.10.71 (asked: "it lit the players in a weird way, exposing the verts lines, making the model look artificial"): the way a surface faces, worked
+// out from the depth, is the same all over a triangle, so a lamp drew every triangle of a sleeve. Now these directions are smoothed first, as the
+// shading of a model is: phase 0 (prm 40) writes the direction of each game pixel's surface, phase 1 the mean of those within prm 41 metres of it
+// ON that surface (a wall behind a shoulder is farther than that, so nothing crosses an outline), phase 2 lights every sample with it
+fn lamp_pack(n: vec3<f32>) -> u32 {
+    let q = vec3<u32>(clamp(n * 511.0 + 512.0, vec3<f32>(0.0), vec3<f32>(1023.0)));
+    return q.x | (q.y << 10u) | (q.z << 20u) | 0x40000000u;
+}
+fn lamp_unpack(v: u32) -> vec3<f32> {   // (0: none)
+    if (v == 0u) { return vec3<f32>(0.0); }
+    return (vec3<f32>(f32(v & 1023u), f32((v >> 10u) & 1023u), f32((v >> 20u) & 1023u)) - 512.0) / 511.0;
+}
+fn lamp_surface(x: i32, y: i32, k: u32, px: f32, py: f32, z: f32, p: vec3<f32>) -> vec3<f32> {
+    // across it and down it, on the side whose depth goes on more evenly (not over an edge); turned towards the eye
+    let zl = lamp_z(x - 1, y, k);
+    let zr = lamp_z(x + 1, y, k);
+    let zu = lamp_z(x, y - 1, k);
+    let zd = lamp_z(x, y + 1, k);
+    let right = abs(zr - z) < abs(zl - z);
+    let low = abs(zd - z) < abs(zu - z);
+    let sx = select(-1.0, 1.0, right);
+    let sy = select(-1.0, 1.0, low);
+    let ex = (lamp_place(px + sx, py, select(zl, zr, right)) - p) * sx;
+    let ey = (lamp_place(px, py + sy, select(zu, zd, low)) - p) * sy;
+    let cr = cross(ex, ey);
+    let cl = length(cr);
+    if (cl <= 1e-12) { return vec3<f32>(0.0); }
+    let nrm = cr / cl;
+    let eye = lamp_place(px, py, z * 1.02 + 16.0) - p;   // (depth grows towards the eye)
+    return nrm * select(-1.0, 1.0, dot(nrm, eye) > 0.0);
+}
+fn lamp_reach() -> f32 {
+    return select(5.2 * lamp_f(27u), 26.0, prm(6u) == 0u) * lamp_f(33u);
+}
+fn lamp_directions(i: u32) {
+    let w = prm(2u);
+    let h = prm(3u);
+    if (i >= w * h) { return; }
+    let x = i32(i % w);
+    let y = i32(i / w);
+    let z = lamp_z(x, y, 0u);
+    let out = i + select(0u, w * h, prm(40u) == 1u);
+    if (z < 64.0) { scratch[out] = 0u; return; }
+    let p = lamp_place(f32(x), f32(y), z);
+    if (dot(p, p) > lamp_reach() * lamp_reach()) { scratch[out] = 0u; return; }
+    if (prm(40u) == 0u) {
+        let n = lamp_surface(x, y, 0u, f32(x), f32(y), z, p);
+        scratch[out] = select(lamp_pack(n), 0u, dot(n, n) < 0.5);
+        return;
+    }
+    // how many game pixels the smoothing reaches here: a pixel's own size at this depth
+    let size = length(lamp_place(f32(x) + 1.0, f32(y), z) - p);
+    let over = lamp_f(41u);
+    let far = clamp(over / max(size, 1e-5), 1.0, 22.0);
+    var sum = lamp_unpack(scratch[i]);
+    for (var t = 1u; t <= 28u; t = t + 1u) {   // a spiral, evenly over the disc
+        let a = f32(t) * 2.3999632;
+        let d = sqrt(f32(t) / 28.0) * far;
+        let qx = x + i32(round(cos(a) * d));
+        let qy = y + i32(round(sin(a) * d));
+        if (qx < 0 || qy < 0 || qx >= i32(w) || qy >= i32(h)) { continue; }
+        let v = scratch[u32(qy) * w + u32(qx)];
+        if (v == 0u) { continue; }
+        let gap = lamp_place(f32(qx), f32(qy), lamp_z(qx, qy, 0u)) - p;
+        sum = sum + lamp_unpack(v) * exp(-1.6 * dot(gap, gap) / (over * over));
+    }
+    let l = length(sum);
+    scratch[out] = select(0u, lamp_pack(sum / max(l, 1e-6)), l > 1e-3);
+}
+
 @compute @workgroup_size(64)
 fn hand_light(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * 64u * 1024u;
+    if (prm(40u) < 2u) {
+        lamp_directions(i);
+        return;
+    }
     let n = SCALE * SCALE;
     let w = prm(2u);
     if (i >= w * prm(3u) * n) {
@@ -2216,36 +2290,33 @@ fn hand_light(@builtin(global_invocation_id) gid: vec3<u32>) {
     let p = lamp_place(px, py, z);
     let d = length(p);
     let torch = prm(6u) == 0u;
-    let reach = select(5.2 * lamp_f(27u), 26.0, torch) * lamp_f(33u);
+    let reach = lamp_reach();
     if (d > reach) {
         return;
     }
     let to = p / max(d, 1e-3);
     let along = dot(to, vec3<f32>(lamp_f(24u), lamp_f(25u), lamp_f(26u)));
-    // the surface: across it and down it, on the side whose depth goes on more evenly (not over an edge)
-    let zl = lamp_z(x - 1, y, k);
-    let zr = lamp_z(x + 1, y, k);
-    let zu = lamp_z(x, y - 1, k);
-    let zd = lamp_z(x, y + 1, k);
-    let right = abs(zr - z) < abs(zl - z);
-    let low = abs(zd - z) < abs(zu - z);
-    let sx = select(-1.0, 1.0, right);
-    let sy = select(-1.0, 1.0, low);
-    let ex = (lamp_place(px + sx, py, select(zl, zr, right)) - p) * sx;
-    let ey = (lamp_place(px, py + sy, select(zu, zd, low)) - p) * sy;
-    let cr = cross(ex, ey);
-    let cl = length(cr);
-    // v0.10.69 (a recording: "weird light effect on player"): the side of the surface that is seen counts, not both: the back of the one
-    // who holds the lamp in front of them was lit as brightly as their front. And near the lamp (its holder) the light goes softly round,
-    // so a skirt or a sleeve does not break into flat facets
+    // how the surface faces: the smoothed directions of the four game pixels round this sample, those at its own depth counting
+    let h = prm(3u);
+    let fx = f32(k % SCALE) / f32(SCALE);
+    let fy = f32(k / SCALE) / f32(SCALE);
+    let size = length(lamp_place(px + 1.0, py, z) - p);
+    var turned = vec3<f32>(0.0);
+    for (var q = 0u; q < 4u; q = q + 1u) {
+        let qx = min(u32(x) + (q & 1u), w - 1u);
+        let qy = min(u32(y) + (q >> 1u), h - 1u);
+        let v = scratch[w * h + qy * w + qx];
+        if (v == 0u) { continue; }
+        let gap = length(lamp_place(f32(qx), f32(qy), lamp_z(i32(qx), i32(qy), 0u)) - p);
+        turned = turned + lamp_unpack(v) * (select(1.0 - fx, fx, (q & 1u) == 1u) * select(1.0 - fy, fy, q >= 2u) + 0.02) / (1.0 + pow(gap / max(size * 4.0, 0.02), 4.0));
+    }
+    if (dot(turned, turned) < 1e-6) { turned = lamp_surface(x, y, k, px, py, z, p); }
+    // the side that is seen counts (v0.10.69), and the light goes softly round, softer near the lamp (its holder)
     var facing = 0.6;
     let close = 1.0 - smoothstep(0.6, 1.8, d);
-    if (cl > 1e-12) {
-        let nrm = cr / cl;
-        let eye = lamp_place(px, py, z * 1.02 + 16.0) - p;   // (depth grows towards the eye)
-        let seen = dot(nrm, to) * select(1.0, -1.0, dot(nrm, eye) > 0.0);
-        let round = select(0.35, 0.15, torch) + 0.45 * close;
-        facing = clamp((seen + round) / (1.0 + round), 0.0, 1.0);
+    if (dot(turned, turned) > 1e-12) {
+        let round = select(0.45, 0.30, torch) + 0.45 * close;
+        facing = clamp((-dot(normalize(turned), to) + round) / (1.0 + round), 0.0, 1.0);
         facing = mix(facing, facing * facing * (3.0 - 2.0 * facing), 0.5);
     }
     let edge = 1.0 - smoothstep(0.55, 1.0, d / reach);
@@ -2318,16 +2389,39 @@ fn pixel_ops(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     for (var o = 0u; o < steps; o = o + 1u) {
         let head = prm(12u + 4u * o);
+        let kind = head & 7u;
         let to = (head >> 4u) & 3u;
         let old = now[to];
-        if ((head & 15u) == 1u) {
+        if (kind == 1u) {
             let byte = (now[(head >> 8u) & 3u] >> (((head >> 13u) & 1u) * 16u + 8u)) & 255u;
             let shift = ((head >> 12u) & 1u) * 16u + 8u;
             now[to] = (old & ~(255u << shift)) | (byte << shift);
             continue;
         }
+        // v0.10.71: its conditions: the alpha's top bit, and the depth there
+        if ((head & 128u) != 0u) {
+            let mark = select(old, now[(head >> 8u) & 3u], kind == 4u) >> 31u;
+            if ((mark == 1u) != ((head & 1024u) != 0u)) { continue; }
+        }
+        if ((head & 2048u) != 0u) {
+            let there = now[(head >> 12u) & 3u];
+            let z = prm(select(15u, 14u, kind == 4u) + 4u * o);
+            let nearer = select((head & 8u) != 0u, prm(13u + 4u * o) == 3u, kind == 4u);
+            if (select(z < there, z <= there, nearer)) { continue; }
+        }
+        if (kind == 4u) {   // the depth
+            now[to] = prm(14u + 4u * o);
+            let state = prm(15u + 4u * o);
+            if (state != 0u && k == 0u) { ao_writer_set(Loc(at[to] / n, 0u, 0xFFFFFFFFu), state); }
+            continue;
+        }
         var c = prm(14u + 4u * o);
-        if ((head & 15u) == 2u) { c = now[(head >> 8u) & 3u]; }
+        if (kind == 2u) {
+            let picture = now[(head >> 8u) & 3u];
+            c = select(picture, (picture & 0xFFFFFFu) | c, (head & 64u) != 0u);
+        } else if (kind == 3u) {
+            c = clut[c * CLUT_ENTRIES + (now[(head >> 8u) & 3u] >> 24u)];
+        }
         if ((head & 16384u) != 0u) {
             let cs = vec3<i32>(i32(c & 255u), i32((c >> 8u) & 255u), i32((c >> 16u) & 255u));
             let cd = vec3<i32>(i32(old & 255u), i32((old >> 8u) & 255u), i32((old >> 16u) & 255u));

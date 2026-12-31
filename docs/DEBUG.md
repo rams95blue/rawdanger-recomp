@@ -1188,6 +1188,42 @@ part: the same place recorded at 20 and at 60 steps, with the same presses, show
 - The frame-rate tables have 351 more words (docs/FRAMERATE.md). A recording made before them parts ways when played back: use
   `--replay-continue`.
 
+## v0.10.71: more in one pass, a clearer picture, drops as you like them
+
+A survey of the full-screen steps still drawn one by one, over 86 saved states (`PS2_PIXEL_OPS_LOG=1` prints them), and what became of each:
+
+| Step | Seen in | Now |
+| --- | --- | --- |
+| the finished picture copied to the screen | every state | in the pass, and **line for line**: the game stretches its 448 lines over 449 and blends neighbours, which cost up to half the vertical sharpness in the middle of the screen |
+| colour and depth cleared together | nearly all | in the pass (a step can write depth, with the ambient occlusion's marks) |
+| fills with a depth test, an alpha test with a known answer, or a test of the alpha's top bit | about 40 | in the pass; one that can do nothing is dropped |
+| a picture's alpha through a palette (8-bit pixels in the top byte) | 11 | in the pass |
+| steps in the middle of a batch | the volumes | the batch is cut there |
+| the blur at 256 x 128, the half-size picture, glow laid over the screen | about 40 | as before: they read neighbouring pixels |
+
+| Place | Drawing and all, before to after (2x, software renderer) |
+| --- | --- |
+| f009596 | 2,654 to 1,488 (-44 %) |
+| f034672 | 4,245 to 3,170 (-25 %) |
+| f032450 | 2,912 to 2,544 (-13 %) |
+
+With the line-for-line copy off, all 32 pictures compared in six places are the same bit for bit. Vertical detail in the middle of the picture with it on
+(f011736): +29 % at the console's resolution, +3 % at 3x, where a line is thinner.
+
+New in Settings > Debug: *Finished picture line for line* (`PS2_EXACT_COPY=0`), *Lamp light: rounding of surfaces* (off to 20 cm, 11 by default,
+`PS2_HAND_LIGHT_SMOOTH=METRES`). *Full-screen steps together* covers the new steps too.
+
+**Lamps.** The surfaces' directions came from the depth, so every triangle of a person was lit flat and its edges showed. They are smoothed over 11 cm
+of the surface now, without crossing from a person to the wall behind.
+
+**Water dripping off people**: improved, the game's, or off, and *Drop size*, *Drop length*, *Drop brightness*, *Number of drops* (Settings > Picture and
+Options; keys.ini `water_drips = improved / game / off`, `water_drips_size` and `_length` 25 to 300, `_light` 0 to 200, `_amount` 0 to 100, percent).
+With fewer drops, one is kept or left out when it first shows and followed as it falls, so none blinks.
+
+**The Enhanced Edition's builder.** A rebuild keeps the disc when it was made from the same images, options, extra voices and tools (`hybrid.iso.made`);
+a new version only writes its number on the title screens again. The first build with this version makes the disc once more. To force it, delete
+games\RawDanger-Enhanced\hybrid.iso.made. The bar moves while the disc is made, and a drive with too little room is mentioned before the build.
+
 ## v0.10.70: where the graphics card's time goes, and pixel programs
 
 The slow moments of December 30 (M1_01_00, M1_03_00, M1_05_00) had the graphics card at its limit. `PS2_GPU_PROFILE=FROM,TO,FILE` times each pass:

@@ -369,7 +369,7 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.20: noclip
                       kNoclipRow = static_cast<std::size_t>(-26),
                       // v0.10.26: soft regions (a bust's sides, long hair)
-                      kLensNearRow = static_cast<std::size_t>(-213), kUiWeatherRow = static_cast<std::size_t>(-214), kPixelOpsRow = static_cast<std::size_t>(-215), kFaceRow = static_cast<std::size_t>(-211), kLensWaterRow = static_cast<std::size_t>(-212), kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
+                      kLensNearRow = static_cast<std::size_t>(-213), kUiWeatherRow = static_cast<std::size_t>(-214), kPixelOpsRow = static_cast<std::size_t>(-215), kExactCopyRow = static_cast<std::size_t>(-216), kLampSmoothRow = static_cast<std::size_t>(-217), kFaceRow = static_cast<std::size_t>(-211), kLensWaterRow = static_cast<std::size_t>(-212), kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
                       // v0.10.27: the dub of unvoiced lines
                       kTextVoiceRow = static_cast<std::size_t>(-30), kTextVoiceLogRow = static_cast<std::size_t>(-31),
                       // v0.10.28: upstream's skip of unchanged pictures
@@ -2410,6 +2410,7 @@ void low_res_effects(bool on) {
         for (int k = 0; k < 6; ++k) ps2::set_post_effect(k, on ? 0 : g_keys.post[k]);
     if (ps2::os::env("PS2_FRAME_GEN").empty()) ps2::set_frame_generation(on ? 0 : g_keys.frame_generation);
 }
+void apply_drips() { ps2::set_water_drips(g_keys.water_drips, g_keys.drip_tune[0], g_keys.drip_tune[1], g_keys.drip_tune[2], g_keys.drip_tune[3]); }   // v0.10.71
 void load_keys() {
     std::string text;
     bool have = false;
@@ -2481,7 +2482,7 @@ void load_keys() {
     ps2::set_bar_opacity(static_cast<unsigned>(std::clamp(g_keys.black_bars, 0, 100)));
     quickmenu::set_popup_size(g_keys.popup_size);
     quickmenu::set_menu_size(g_keys.menu_size);   // v0.10.69
-    ps2::set_water_drips(g_keys.water_drips != 0);
+    apply_drips();
     if (g_keys.filter_pass >= 0) ps2::set_game_filter_pass(g_keys.filter_pass);
     ps2::set_ambient_occlusion(g_keys.ambient_occlusion);
     if (!std::getenv("PS2_POST"))
@@ -3499,7 +3500,8 @@ void menu_paint(bool show_again) {
         v.menu_game_runs = g_keys.menu_game_runs != 0;
         v.popup_size = g_keys.popup_size;
         v.menu_size = g_keys.menu_size, v.wheel_click = g_keys.wheel_click;
-        v.water_drips = ps2::water_drips_available() ? (g_keys.water_drips ? 1 : 0) : -1;
+        v.water_drips = ps2::water_drips_available() ? g_keys.water_drips : -1;
+        for (int i = 0; i < 4; ++i) v.drip_tune[i] = g_keys.drip_tune[i];   // v0.10.71
         v.filter_pass = ps2::game_filter_pass();
         v.ambient_occlusion = ps2::ambient_occlusion();
         for (int k = 0; k < 6; ++k) v.post[k] = ps2::post_effect(k);
@@ -3760,6 +3762,13 @@ void menu_paint(bool show_again) {
                     ps2::pixel_op_counts(steps, passes);
                     debug_row(kPixelOpsRow, "Full-screen steps together", on_off(ps2::pixel_ops()),
                               "The PlayStation 2's full-screen tricks done together: " + std::to_string(steps) + " steps in " + std::to_string(passes) + " passes so far (the same picture, less work for the graphics card)");
+                    debug_row(kExactCopyRow, "Finished picture line for line", on_off(ps2::exact_copy()),
+                              "On: every finished line goes to the screen as it is. Off: the game's own copy, 448 lines stretched over 449 and blended (blurry)");
+                    if (ps2::hand_light_available()) {
+                        const int mm = static_cast<int>(ps2::hand_light_smooth() * 1000.0f + 0.5f);
+                        debug_row(kLampSmoothRow, "Lamp light: rounding of surfaces", mm < 5 ? std::string("off") : std::to_string(mm / 10) + " cm",
+                                  "How far the lamps' light rounds the flat triangles of people and things (off: every triangle shows)");
+                    }
                 }
                 // -- frame generation
                 group("FRAME GENERATION");
@@ -5084,8 +5093,15 @@ void native_option_rows() {
             spin("Rain", "Improved: finer, denser rain with rings on the ground. Game: the original streaks", [] { return std::string(g_keys.rain_look ? "IMPROVED" : "GAME"); },
                  [](int) { set_rain_look(!g_keys.rain_look); });
         if (ps2::water_drips_available())
-            spin("Water off people", "The drops that fall off wet people. Improved: small and clear. Game: the original white blobs", [] { return std::string(g_keys.water_drips ? "IMPROVED" : "GAME"); },
+            spin("Water off people", "The drops that fall off wet people. Improved: small and clear. Game: the original white blobs", [] { return std::string(g_keys.water_drips == 2 ? "OFF" : g_keys.water_drips ? "IMPROVED" : "GAME"); },
                  command(Command::water_drips));
+        if (ps2::water_drips_available()) {   // v0.10.71
+            static const char *const kNames[] = {"Drop size", "Drop length", "Drop brightness", "Number of drops"};
+            static const char *const kHelp[] = {"How wide the drops off wet people are", "How long the drops off wet people are", "How bright the drops off wet people are", "How many drops fall off wet people"};
+            for (int i = 0; i < 4; ++i)
+                spin(kNames[i], kHelp[i], [i] { return g_keys.water_drips == 2 ? std::string("NO DROPS") : std::to_string(g_keys.drip_tune[i]) + " %"; },
+                     command(static_cast<Command>(static_cast<int>(Command::drip_size) + i)));
+        }
         if (ps2::hand_light_available())
             spin("Flashlight and lanterns", "Soft: a natural beam. Game: the original flat patch of light", [] { return std::string(g_keys.hand_light ? "SOFT" : "GAME"); },
                  [](int) { set_hand_light_mode(!g_keys.hand_light); });
@@ -5098,7 +5114,7 @@ void native_option_rows() {
         spin("Rain on the camera", "Drops and snow on the screen while he is out in them: how much", [] { return nopt::upper(keymap::lens_rain_word(lens_rain::level())); }, command(Command::lens_rain));
         spin("Splashes on the camera", "Water, steam, dust, snow and fire close by reach the camera too", [] { return std::string(g_keys.lens_splash ? "ON" : "OFF"); }, command(Command::lens_splash));
         spin("Weather on map and HUD", "The map's paper gets wet, snow settles on it and the compass, a fire dries them", [] { return std::string(g_keys.ui_weather ? "ON" : "OFF"); }, command(Command::ui_weather));
-        spin("Drop size", "The size of the drops on the camera", [] { return nopt::upper(keymap::lens_size_word(g_keys.lens_size)); }, command(Command::lens_size));
+        spin("Drops on the camera, size", "The size of the drops on the camera", [] { return nopt::upper(keymap::lens_size_word(g_keys.lens_size)); }, command(Command::lens_size));
     }
     // Sound
     spin("Master volume", "The volume of the game", [] {
@@ -5766,7 +5782,7 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.lens_size = (g_keys.lens_size + (step < 0 ? 2 : 1)) % 3;
         lens_rain::set_size(g_keys.lens_size);
         rewrite_keys_file([](const std::string &t) { return keymap::with_lens_size(t, g_keys.lens_size); }, "drops on the lens");
-        set_notice(std::string("Drop size: ") + keymap::lens_size_word(g_keys.lens_size));
+        set_notice(std::string("Drops on the camera, size: ") + keymap::lens_size_word(g_keys.lens_size));
         break;
     case Command::master_volume: {
         // left / right (and Enter: up): 10 % steps
@@ -5894,11 +5910,26 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     case Command::water_drips:
         if (!ps2::water_drips_available()) break;
-        g_keys.water_drips = g_keys.water_drips ? 0 : 1;
-        ps2::set_water_drips(g_keys.water_drips != 0);
+        {   // improved, the game's, off
+            static const int kOrder[] = {1, 0, 2};
+            const int at = g_keys.water_drips == 1 ? 0 : g_keys.water_drips == 0 ? 1 : 2;
+            g_keys.water_drips = kOrder[(at + (step < 0 ? 2 : 1)) % 3];
+        }
+        apply_drips();
         rewrite_keys_file([](const std::string &t) { return keymap::with_water_drips(t, g_keys.water_drips); }, "water drips");
-        set_notice(g_keys.water_drips ? "Water dripping off people: improved" : "Water dripping off people: the game's");
+        set_notice(g_keys.water_drips == 2 ? "Water dripping off people: off" : g_keys.water_drips ? "Water dripping off people: improved" : "Water dripping off people: the game's");
         break;
+    case Command::drip_size: case Command::drip_length: case Command::drip_light: case Command::drip_amount: {   // v0.10.71
+        if (!ps2::water_drips_available() || g_keys.water_drips == 2) break;
+        const int which = static_cast<int>(c) - static_cast<int>(Command::drip_size);
+        int &v = g_keys.drip_tune[which];
+        v = std::clamp(v + (step < 0 ? -1 : 1) * (which == 3 ? 10 : 25), keymap::kDripLow[which], keymap::kDripHigh[which]);
+        apply_drips();
+        rewrite_keys_file([which](const std::string &t) { return keymap::with_drip_tune(t, which, g_keys.drip_tune[which]); }, "water drips");
+        static const char *const kNames[] = {"Drop size", "Drop length", "Drop brightness", "Number of drops"};
+        set_notice(std::string(kNames[which]) + ": " + std::to_string(v) + " %");
+        break;
+    }
     case Command::popup_size:
         g_keys.popup_size = (g_keys.popup_size + (step < 0 ? 3 : 1)) % 4;
         quickmenu::set_popup_size(g_keys.popup_size);
@@ -6259,6 +6290,20 @@ void menu_command(quickmenu::Command c, int step) {
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kPixelOpsRow) {   // v0.10.70
             ps2::set_pixel_ops(!ps2::pixel_ops());
             set_notice(ps2::pixel_ops() ? "Full-screen steps: together in one pass" : "Full-screen steps: one by one, as the game sends them (slower, to compare)");
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kExactCopyRow) {   // v0.10.71
+            ps2::set_exact_copy(!ps2::exact_copy());
+            set_notice(ps2::exact_copy() ? "Finished picture: line for line" : "Finished picture: the game's stretched copy (blurry, to compare)");
+            break;
+        }
+        if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kLampSmoothRow) {
+            static const float kSteps[] = {0.001f, 0.05f, 0.08f, 0.11f, 0.15f, 0.20f};
+            int at = 0;
+            for (int i = 0; i < 6; ++i) if (std::fabs(kSteps[i] - ps2::hand_light_smooth()) < std::fabs(kSteps[at] - ps2::hand_light_smooth())) at = i;
+            ps2::set_hand_light_smooth(kSteps[(at + (step < 0 ? 5 : 1)) % 6]);
+            const int cm = static_cast<int>(ps2::hand_light_smooth() * 100.0f + 0.5f);
+            set_notice(cm < 1 ? "Lamp light: every triangle shows" : "Lamp light rounds surfaces over " + std::to_string(cm) + " cm");
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kSlowWatchRow) {   // v0.10.43

@@ -84,7 +84,8 @@ struct Config {
     int post[6] = {0, 0, 0, 0, 1, 0};   // (v0.10.65: contact shadows light by default)   // (v0.10.37: depth of field off by default, was "in scenes"; [5] the characters' shadows: v0.10.57 the game's by default, or improved)
     int menu_size = 1;         // v0.10.69: keys.ini menu_size = normal | large | huge: the F1 menu and its pages
     int wheel_click = 1;       // v0.10.69: keys.ini wheel_click = reset | off: the middle button puts the wheel's zoom or width back
-    int water_drips = 1;       // v0.10.69: keys.ini water_drips = improved | game: the drops that fall off wet people
+    int water_drips = 1;       // v0.10.69: keys.ini water_drips = improved | game | off: the drops that fall off wet people (1, 0, 2)
+    int drip_tune[4] = {100, 100, 100, 100};   // v0.10.71: water_drips_size, _length, _light, _amount: percent of the game's
     int popup_size = 1;        // rawdanger-recomp: pop-ups (achievements, notes, the keys on screen): 0 small, 1 normal, 2 large, 3 huge
     int keys_on_screen = 0;    // rawdanger-recomp: the list of the player's keys stays on the screen while playing (F10)
     int pause_unfocused = 0;   // rawdanger-recomp: the quick menu opens (the game waits) when the window goes to the background (v0.10.3: off by default)
@@ -194,7 +195,9 @@ std::string with_menu_game_runs(const std::string &file_text, int on);  // the '
 std::string with_popup_size(const std::string &file_text, int size);
 std::string with_menu_size(const std::string &file_text, int size);      // v0.10.69
 std::string with_wheel_click(const std::string &file_text, int resets);  // v0.10.69
-std::string with_water_drips(const std::string &file_text, int improved);   // v0.10.69
+std::string with_water_drips(const std::string &file_text, int style);   // v0.10.69
+std::string with_drip_tune(const std::string &file_text, int which, int percent);   // v0.10.71
+constexpr int kDripLow[4] = {25, 25, 0, 0}, kDripHigh[4] = {300, 300, 200, 100};
 std::string with_filter_pass(const std::string &file_text, int fast);
 std::string with_field_of_view(const std::string &file_text, int degrees);  // the 'field_of_view' line ("90 deg", or "ps2" for 0)
 // rawdanger-recomp: the horizontal fields of view offered (degrees; 0 first: the game's own) and the game's own at an aspect

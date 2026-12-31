@@ -844,6 +844,7 @@ struct SetupCache {
     Range mip_levels[7] = {};  // per-level byte ranges (0 = base, 1..mip_top = mip levels) so disjoint mip levels do not falsely span across fb/z
     int route = 0;  // hw::live_route of this setup: 0 painter, 1 card, 2 either
     int look = -1;  // hw::live_look of this setup
+    bool drip = false;  // v0.10.71: the drops off wet people (tune_drip)
     bool waits = false;  // routed to the painter only because a pipeline was still being made: ask again when one finishes
     std::uint64_t ready_seen = 0;
 } g_setup_cache;
@@ -2191,6 +2192,8 @@ inline bool track_ids() { return g_dec_on || !g_tex_pack.empty(); }
 constexpr std::uint64_t kDripKey = 0xa7ed1d9e22381a10ull;
 const char *const kDripPicture = "engine:drip";
 std::atomic<bool> g_drips{true};
+std::atomic<int> g_drip_style{1}, g_drip_tune[4] = {100, 100, 100, 100};   // v0.10.71: see tune_drip
+std::atomic<float> g_lamp_smooth{[] { const char *v = std::getenv("PS2_HAND_LIGHT_SMOOTH"); return v ? std::clamp(static_cast<float>(std::atof(v)), 0.001f, 0.5f) : 0.11f; }()};   // (metres)
 void make_drip(std::uint32_t &w, std::uint32_t &h, std::vector<std::uint32_t> &words) {
     w = h = 128;
     words.assign(128 * 128, 0u);
@@ -4808,10 +4811,19 @@ Slot g_slots[kSlots];
 std::uint32_t g_nslots = 0, g_n = 0, g_w = 0, g_h = 0;
 std::uint32_t g_words[kMost * 4] = {};
 struct Step {
-    std::uint32_t kind = 0;          // 0 a fill, 1 a byte (the high one of a 16-bit half), 2 the pixel
+    std::uint32_t kind = 0;          // 0 a fill, 1 a byte (the high one of a 16-bit half), 2 the pixel, 3 the pixel's top byte through a palette
     std::uint32_t bp = 0, psm = 0, src = 0, mask = 0, colour = 0, abcd = 0, fix = 0, to_half = 0, from_half = 0;
     bool blend = false, clamp = false;
+    // v0.10.71
+    bool draws = true;               // it writes colour (an alpha test that always fails can leave the depth alone, or nothing)
+    bool flat_alpha = false;         // the alpha is colour's top byte, not the picture's
+    bool date = false, datm = false; // only where the alpha's top bit is datm
+    std::uint32_t ztest = 0, z = 0, zbp = 0;   // 2, 3: only where z is not nearer / nearer than the depth there; the depth it has
+    bool depth = false;              // it writes that depth
+    std::uint32_t state = 0;         // for the AO's marks (gs.wgsl F_AO_MARKS): 0 off
+    bool operator==(const Step &) const = default;
 };
+std::atomic<bool> g_exact_copy{[] { const char *v = std::getenv("PS2_EXACT_COPY"); return !(v && *v == '0'); }()};
 void emit() {
     if (!g_n) return;
     std::array<std::uint32_t, kParamStride / 4> record{};
@@ -4824,126 +4836,245 @@ void emit() {
     g_passes.fetch_add(1, std::memory_order_relaxed);
     g_commands.push_back({kPixelOps, std::min(groups, 1024u), (groups + 1023) / 1024, static_cast<std::uint32_t>(g_param_records.size() - 1)});
 }
-int slot_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::uint32_t w, std::uint32_t h, bool add) {
-    const Range r = pages(bp, bw, psm, 0, 0, static_cast<int>(w) - 1, static_cast<int>(h) - 1);
+Range picture_pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::uint32_t w, std::uint32_t h) { return pages(bp, bw, psm, 0, 0, static_cast<int>(w) - 1, static_cast<int>(h) - 1); }
+int slot_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::uint32_t w, std::uint32_t h) {
+    const Range r = picture_pages(bp, bw, psm, w, h);
     for (std::uint32_t i = 0; i < g_nslots; ++i) {
         if (g_slots[i].bp == bp && g_slots[i].psm == psm && g_slots[i].bw == bw) return static_cast<int>(i);
         if (g_slots[i].range.overlaps(r.lo, r.hi)) return -1;   // the same memory read another way: not in one pass
     }
-    if (!add || g_nslots == kSlots || r.hi > kMemorySize) return -1;
+    if (g_nslots == kSlots) return -1;
     g_slots[g_nslots] = {bp, bw, psm, r, false};
     return static_cast<int>(g_nslots++);
 }
+void wrote(int slot, std::uint32_t bw, std::uint32_t w, std::uint32_t h) {
+    Slot &t = g_slots[slot];
+    t.written = true;
+    mark_rendered(t.range);
+    if (track_ids()) stamp_pages(t.range, true);
+    if (hwcache::g_on) hwcache::write_region(t.bp, bw, t.psm, 0, 0, static_cast<int>(w) - 1, static_cast<int>(h) - 1, hwcache::kDraw);
+}
 void put(const Step &t, std::uint32_t bw, std::uint32_t w, std::uint32_t h) {
-    if (g_n && (g_w != w || g_h != h || g_n == kMost)) emit();
-    int d = -1, f = 0;
+    const std::uint32_t need = (t.draws ? 1u : 0u) + (t.depth ? 1u : 0u);
+    if (!need) return;
+    if (g_n && (g_w != w || g_h != h || g_n + need > kMost)) emit();
+    int d = 0, f = 0, z = 0;
     for (int round_ = 0; round_ < 2; ++round_) {
         const std::uint32_t had = g_nslots;
-        d = slot_of(t.bp, bw, t.psm, w, h, true);
-        f = d >= 0 && t.kind ? slot_of(t.src, bw, 0u, w, h, true) : 0;
-        if (d >= 0 && f >= 0) break;
+        d = t.draws || t.date ? slot_of(t.bp, bw, t.psm, w, h) : 0;
+        f = d >= 0 && t.draws && t.kind ? slot_of(t.src, bw, 0u, w, h) : 0;
+        z = d >= 0 && f >= 0 && (t.depth || t.ztest) ? slot_of(t.zbp, bw, 0x30u, w, h) : 0;
+        if (d >= 0 && f >= 0 && z >= 0) break;
         g_nslots = had;
         emit();
     }
-    if (d < 0 || f < 0) return;   // (cannot be: take() has asked for both alone)
+    if (d < 0 || f < 0 || z < 0) return;   // (cannot be: run_at() has asked for them alone)
     g_w = w, g_h = h;
-    g_slots[d].written = true;
-    std::uint32_t *o = g_words + g_n * 4;
-    o[0] = t.kind | static_cast<std::uint32_t>(d) << 4 | static_cast<std::uint32_t>(f) << 8 | t.to_half << 12 | t.from_half << 13 | (t.blend ? 1u << 14 : 0u) | (t.clamp ? 1u << 15 : 0u) | t.abcd << 16 | t.fix << 24;
-    o[1] = t.mask, o[2] = t.colour, o[3] = 0;
-    ++g_n;
+    const std::uint32_t when = (t.date ? 1u << 7 : 0u) | (t.datm ? 1u << 10 : 0u) | (t.ztest ? 1u << 11 : 0u);
+    if (t.depth) {   // (first: with a condition it stands alone, without one the order does not matter)
+        std::uint32_t *o = g_words + g_n++ * 4;
+        o[0] = 4u | static_cast<std::uint32_t>(z) << 4 | static_cast<std::uint32_t>(d) << 8 | static_cast<std::uint32_t>(z) << 12 | when, o[1] = t.ztest, o[2] = t.z, o[3] = t.state;
+        wrote(z, bw, w, h);
+    }
+    if (t.draws) {
+        std::uint32_t *o = g_words + g_n++ * 4;
+        // (the half words of a byte move and the depth picture of a depth test share bits 12 and 13: a byte move has no such test)
+        const std::uint32_t both = t.kind == 1u ? t.to_half << 12 | t.from_half << 13 : static_cast<std::uint32_t>(z) << 12;
+        o[0] = t.kind | static_cast<std::uint32_t>(d) << 4 | static_cast<std::uint32_t>(f) << 8 | both | when | (t.flat_alpha ? 1u << 6 : 0u) | (t.blend ? 1u << 14 : 0u) | (t.clamp ? 1u << 15 : 0u) | t.abcd << 16 | t.fix << 24;
+        o[1] = t.mask, o[2] = t.colour, o[3] = t.ztest ? t.z : 0u;
+        if (t.ztest == 3u) o[0] |= 8u;
+        wrote(d, bw, w, h);
+    }
     g_steps.fetch_add(1, std::memory_order_relaxed);
-    const Range r = g_slots[d].range;
-    mark_rendered(r);
-    if (track_ids()) stamp_pages(r, true);
-    if (hwcache::g_on) hwcache::write_region(t.bp, bw, t.psm, 0, 0, static_cast<int>(w) - 1, static_cast<int>(h) - 1, hwcache::kDraw);
 }
 // the step one strip is a part of, and where it lies (x0 .. x1, in the frame's own pixels); false: not a step of this kind
 bool read(const Batch &b, const std::uint32_t *rec, Step &t, int &x0, int &x1, int &y1) {
     const std::uint32_t *w = b.setups.data() + rec[0] * kSetupWords, flags = w[0], modes = w[7];
-    if ((rec[1] & kKindMask) != 1u) return false;
+    if ((rec[1] & kKindMask) != 1u || (rec[2] >> 16) != 0) return false;
     if (b.any_mip && (rec[0] + 1) * kMipWords <= b.mips.size() && b.mips[rec[0] * kMipWords]) return false;
-    if (flags & (4u | 128u | 1024u | 4096u)) return false;                               // fog, the alpha's top bit asked, per-pixel blend switch, forced alpha
-    if ((flags & 64u) && (modes & 7u) != 1u) return false;                                // an alpha test that can fail
-    if (!(flags & 32u) || ((flags & 512u) && ((modes >> 8) & 3u) != 1u)) return false;     // depth written, or a depth test that can fail
-    if ((modes >> 28) & 3u) return false;                                                  // every other line
-    if ((rec[2] >> 16) != 0) return false;
+    if (flags & (4u | 1024u | 4096u)) return false;                                      // fog, per-pixel blend switch, forced alpha
+    if ((modes >> 28) & 3u) return false;                                                // every other line
+    const bool textured = flags & 2u;
     x0 = static_cast<int>(rec[2] & 0xFFFFu), x1 = static_cast<int>(rec[3] & 0xFFFFu), y1 = static_cast<int>(rec[3] >> 16);
     if (u2f(rec[4]) > static_cast<float>(x0) || u2f(rec[5]) > 0.0f) return false;
     t.bp = w[1], t.psm = w[3], t.mask = w[4];
-    t.blend = flags & 8u, t.clamp = flags & 2048u, t.abcd = (modes >> 12) & 0xFFu, t.fix = w[9];
-    if (!(flags & 2u)) {
+    t.blend = flags & 8u, t.clamp = flags & 2048u;
+    if (t.blend) t.abcd = (modes >> 12) & 0xFFu, t.fix = w[9];
+    // what its tests let through
+    t.depth = (flags & 512u) && !(flags & 32u);
+    if (flags & 64u) {
+        const std::uint32_t test = modes & 7u, a = rec[13] >> 24, ref = w[8];
+        if (textured && test > 1u) return false;
+        const bool ok = test == 1u || (test == 2u && a < ref) || (test == 3u && a <= ref) || (test == 4u && a == ref) || (test == 5u && a >= ref) || (test == 6u && a > ref) || (test == 7u && a != ref);
+        if (!ok) switch ((modes >> 4) & 3u) {
+            case 0: t.draws = false, t.depth = false; break;
+            case 1: t.depth = false; break;
+            case 2: t.draws = false; break;
+            default: t.depth = false, t.mask |= 0xFF000000u; break;
+        }
+    }
+    if (flags & 512u) {
+        const std::uint32_t test = (modes >> 8) & 3u;
+        if (test == 0u) t.draws = false, t.depth = false;
+        else if (test > 1u) t.ztest = test;
+    }
+    if ((flags & 128u) && (t.draws || t.depth)) {
+        if (t.psm != 0x00u) return false;
+        t.date = true, t.datm = flags & 256u;
+    }
+    if (t.mask == 0xFFFFFFFFu) t.draws = false;
+    if (!t.draws && !t.depth) {   // it does nothing at all
+        t = Step{};
+        t.draws = false;
+        return true;
+    }
+    if (t.depth || t.ztest) {
+        if (w[6] != 0x30u) return false;
+        t.z = rec[24], t.zbp = w[5];
+        if (t.depth && t.draws && (t.date || t.ztest)) return false;   // (the one would change the other's condition)
+        if (t.depth && (flags & 65536u)) {
+            if (flags & 131072u) return false;                         // a screen effect that writes depth is noted for the AO
+            t.state = flags >> 18;
+        }
+    }
+    if (!t.draws) {
+        t.mask = t.colour = t.abcd = t.fix = 0, t.blend = t.clamp = false;
+        if (!t.date) t.bp = t.psm = 0;
+        return true;
+    }
+    if (!textured) {
         if (t.psm != 0x00u && t.psm != 0x30u) return false;
         t.kind = 0, t.colour = rec[13];
         return true;
     }
     // a picture laid on its own place, one to one, its colours as they are
-    if (((modes >> 20) & 3u) > 1u || !(flags & 8192u) || (((modes >> 20) & 3u) == 0u && (rec[12] != 0x80808080u || rec[13] != 0x80808080u)) || !(flags & 16u)) return false;
+    const std::uint32_t tfx = (modes >> 20) & 3u;
+    if (tfx > 1u || (tfx == 0u && (rec[12] != 0x80808080u || rec[13] != 0x80808080u)) || !(flags & 16u)) return false;
     if (w[13] != w[2] || (w[7] >> 24 & 0xFu) > 10u) return false;
     const float u0 = u2f(rec[15]) / 16.0f, v0 = u2f(rec[16]) / 16.0f, u1 = u2f(rec[18]) / 16.0f, v1 = u2f(rec[19]) / 16.0f;
     const float dx = u2f(rec[6]), dy = u2f(rec[7]), px0 = u2f(rec[4]);
-    if (u1 - u0 != dx || v1 - v0 != dy || v0 != 0.5f || u2f(rec[5]) != 0.0f) return false;
+    // (the game lays its finished picture, 448 lines, over 449 with the lines between two blended: half of every line's sharpness gone in the
+    // middle of the screen. With g_exact_copy it goes over line for line)
+    const bool stretched = g_exact_copy.load(std::memory_order_relaxed) && dy == 449.0f && v1 - v0 == 448.0f && y1 == 447 && w[14] == 0x00u;
+    if (u1 - u0 != dx || (v1 - v0 != dy && !stretched) || v0 != 0.5f || u2f(rec[5]) != 0.0f) return false;
     const float from = u0 - 0.5f;
     if (from != std::floor(from) || px0 != static_cast<float>(x0)) return false;
     const int sx = static_cast<int>(from);
     if (static_cast<int>(1u << (w[15] & 0xFFu)) < sx + (x1 - x0 + 1) || static_cast<int>(1u << (w[15] >> 8)) < y1 + 1) return false;
     t.src = w[12];
     if (t.src % 32u) return false;
-    if (t.psm == 0x00u && w[14] == 0x00u) {
-        t.kind = 2;
+    const bool tcc = flags & 8192u;
+    if (t.psm == 0x00u && (w[14] == 0x00u || w[14] == PSMT8H)) {
+        t.kind = w[14] == 0x00u ? 2 : 3;
+        if (t.kind == 3) {
+            if (!tcc || w[16] > 1u) return false;                                       // (a palette of 32-bit colours)
+            t.colour = w[22];
+        } else if (!tcc) {
+            t.flat_alpha = true, t.colour = rec[13] & 0xFF000000u;
+        }
         return sx == x0;
     }
-    if ((t.psm == 0x02u || t.psm == 0x0Au) && w[14] == t.psm) {
+    if ((t.psm == 0x02u || t.psm == 0x0Au) && w[14] == t.psm && tcc) {
         // 16-bit strips 8 wide: every other one is the red and green, or the blue and alpha, of the 32-bit pixels under them. With the write mask
         // the game sets, the high byte of the half alone goes over (five bits, five bits and one, through 8-bit colours and back unchanged)
         const std::uint32_t m = (t.mask >> 3 & 0x1Fu) | (t.mask >> 11 & 0x1Fu) << 5 | (t.mask >> 19 & 0x1Fu) << 10 | (t.mask >> 31) << 15;
-        if (m != 0x00FFu || x1 - x0 != 7 || (x0 & 7) || (sx & 7) || (x0 >> 4) != (sx >> 4)) return false;
+        if (m != 0x00FFu || x1 - x0 != 7 || (x0 & 7) || (sx & 7) || (x0 >> 4) != (sx >> 4) || t.date || t.ztest || t.depth) return false;
         if (t.blend && t.abcd != (2u | 2u << 2 | 2u << 4 | 0u << 6)) return false;       // ((0 - 0) x + the picture's own)
         if ((w[20] & 0xFFu) != 0u || (w[20] >> 8) != 0x80u || (flags & 32768u)) return false;   // the top bit comes and goes as itself
         t.kind = 1, t.to_half = static_cast<std::uint32_t>(x0 >> 3) & 1u, t.from_half = static_cast<std::uint32_t>(sx >> 3) & 1u;
-        t.psm = 0x00u, t.blend = false, t.mask = 0;
+        t.psm = 0x00u, t.blend = false, t.mask = 0, t.abcd = t.fix = 0;
         return true;
     }
     return false;
 }
-bool same(const Step &a, const Step &b) {
-    return a.kind == b.kind && a.bp == b.bp && a.psm == b.psm && a.src == b.src && a.mask == b.mask && a.colour == b.colour && a.abcd == b.abcd && a.fix == b.fix && a.to_half == b.to_half &&
-           a.from_half == b.from_half && a.blend == b.blend && a.clamp == b.clamp;
+// a whole step from shape `at` on: how many shapes it is (0: none), and its height
+std::uint32_t run_at(const Batch &b, std::uint32_t prims, std::uint32_t at, Step &t, std::uint32_t &h) {
+    const std::uint32_t w = b.fbw * 64u;
+    int x0, x1, y1;
+    if (!read(b, b.prims.data() + at * kPrimWords, t, x0, x1, y1)) return 0;
+    const bool strips16 = t.draws && t.kind == 1;
+    if (x0 != (strips16 ? static_cast<int>(t.to_half) * 8 : 0)) return 0;
+    h = static_cast<std::uint32_t>(y1 + 1) / (strips16 ? 2u : 1u);
+    if (h < 384u || static_cast<std::uint32_t>(y1 + 1) % 64u || h % 32u) return 0;     // whole pages of a whole screen only
+    int next = strips16 ? static_cast<int>(t.to_half) * 8 : 0;
+    std::uint32_t k = at;
+    bool whole = false;
+    for (; k < prims; ++k) {
+        Step q;
+        int a0, a1, b1;
+        if (!read(b, b.prims.data() + k * kPrimWords, q, a0, a1, b1) || !(t == q) || b1 != y1 || a0 != next) break;
+        next = strips16 ? a0 + 16 : a1 + 1;
+        if (next >= static_cast<int>(w)) { whole = strips16 || next == static_cast<int>(w); ++k; break; }
+    }
+    if (!whole) return 0;
+    // the pictures must each stand by themselves: the same one, or no memory in common
+    const auto apart = [&](std::uint32_t a, std::uint32_t ap, std::uint32_t c, std::uint32_t cp) {
+        const Range r = picture_pages(a, b.fbw, ap, w, h), q = picture_pages(c, b.fbw, cp, w, h);
+        return r.hi <= kMemorySize && q.hi <= kMemorySize && ((a == c && ap == cp) || !r.overlaps(q.lo, q.hi));
+    };
+    if ((t.draws || t.date) && !apart(t.bp, t.psm, t.bp, t.psm)) return 0;
+    if (t.draws && t.kind && !apart(t.bp, t.psm, t.src, 0u)) return 0;
+    if (t.depth || t.ztest) {
+        if (!apart(t.zbp, 0x30u, t.zbp, 0x30u)) return 0;
+        if ((t.draws || t.date) && !apart(t.bp, t.psm, t.zbp, 0x30u)) return 0;
+        if (t.draws && t.kind && !apart(t.src, 0u, t.zbp, 0x30u)) return 0;
+    }
+    return k - at;
 }
+bool wants(const Batch &b) { return g_on.load(std::memory_order_relaxed) && !g_live && !hw::enabled() && !g_bench.capturing && b.fbw && b.maxx - b.minx >= 500 && b.maxy >= 380; }
 // the steps at the open batch's start; returns how many of its shapes they were
 std::uint32_t take(Batch &b, std::uint32_t prims) {
-    if (!g_on.load(std::memory_order_relaxed) || g_live || hw::enabled() || g_bench.capturing || !b.fbw || b.maxx - b.minx < 500 || b.maxy < 400) return 0;
-    const std::uint32_t w = b.fbw * 64u;
     std::uint32_t at = 0;
     while (at < prims) {
         Step t;
-        int x0, x1, y1;
-        if (!read(b, b.prims.data() + at * kPrimWords, t, x0, x1, y1)) break;
-        const bool strips16 = t.kind == 1;
-        const std::uint32_t h = static_cast<std::uint32_t>(y1 + 1) / (strips16 ? 2u : 1u);
-        if (static_cast<std::uint32_t>(y1 + 1) % 64u || h % 32u) break;                    // whole pages only
-        int next = strips16 ? static_cast<int>(t.to_half) * 8 : 0;
-        std::uint32_t k = at;
-        bool whole = false;
-        for (; k < prims; ++k) {
-            Step q;
-            int a0, a1, b1;
-            if (!read(b, b.prims.data() + k * kPrimWords, q, a0, a1, b1) || !same(t, q) || b1 != y1 || a0 != next) break;
-            next = strips16 ? a0 + 16 : a1 + 1;
-            if (next >= static_cast<int>(w)) { whole = strips16 || next == static_cast<int>(w); ++k; break; }
-        }
-        if (!whole) break;
-        // both pictures must stand by themselves: the same one, or no memory in common
-        const Range d = pages(t.bp, b.fbw, t.psm, 0, 0, static_cast<int>(w) - 1, static_cast<int>(h) - 1);
-        if (d.hi > kMemorySize) break;
-        if (t.kind) {
-            const Range f = pages(t.src, b.fbw, 0u, 0, 0, static_cast<int>(w) - 1, static_cast<int>(h) - 1);
-            if (f.hi > kMemorySize || (t.src != t.bp && f.overlaps(d.lo, d.hi)) || (t.src == t.bp && t.psm != 0u)) break;
-        }
-        put(t, b.fbw, w, h);
-        at = k;
+        std::uint32_t h = 0;
+        const std::uint32_t n = run_at(b, prims, at, t, h);
+        if (!n) break;
+        put(t, b.fbw, b.fbw * 64u, h);
+        at += n;
     }
     return at;
+}
+// the first step further on in it, or `prims`
+std::uint32_t find(const Batch &b, std::uint32_t prims) {
+    for (std::uint32_t at = 1; at < prims; ++at) {
+        const std::uint32_t *rec = b.prims.data() + at * kPrimWords;
+        if ((rec[1] & kKindMask) != 1u || (rec[2] & 0xFFFFu) > 8u || (rec[2] >> 16) != 0u || (rec[3] >> 16) < 383u) continue;
+        Step t;
+        std::uint32_t h = 0;
+        if (run_at(b, prims, at, t, h)) return at;
+    }
+    return prims;
+}
+void box_of(Batch &b, std::uint32_t prims) {
+    b.minx = b.miny = 1 << 30, b.maxx = b.maxy = -1;
+    b.pm_x1 = -2;
+    const std::uint32_t *all = b.prims.data();
+    for (std::uint32_t i = 0; i < prims; ++i) {
+        const std::uint32_t lo = all[i * kPrimWords + 2], hi = all[i * kPrimWords + 3];
+        b.minx = std::min(b.minx, static_cast<int>(lo & 0xFFFFu)), b.miny = std::min(b.miny, static_cast<int>(lo >> 16));
+        b.maxx = std::max(b.maxx, static_cast<int>(hi & 0xFFFFu)), b.maxy = std::max(b.maxy, static_cast<int>(hi >> 16));
+    }
+}
+// PS2_PIXEL_OPS_LOG=1: every big run of flat pictures that is still drawn the long way, one line each: what it is and why it stayed
+void log_left(const Batch &b, std::uint32_t prims) {
+    for (std::uint32_t at = 0; at < prims;) {
+        const std::uint32_t *rec = b.prims.data() + at * kPrimWords, *w = b.setups.data() + rec[0] * kSetupWords;
+        std::uint32_t k = at;
+        long area = 0;
+        int x0 = 4096, y0 = 4096, x1 = -1, y1 = -1;
+        for (; k < prims; ++k) {
+            const std::uint32_t *q = b.prims.data() + k * kPrimWords, *v = b.setups.data() + q[0] * kSetupWords;
+            if ((q[1] & kKindMask) != (rec[1] & kKindMask) || (v[0] & 0xFFFFu) != (w[0] & 0xFFFFu) || v[4] != w[4] || v[7] != w[7] || v[12] != w[12]) break;
+            const int a = q[2] & 0xFFFF, c = q[2] >> 16, d = q[3] & 0xFFFF, e = q[3] >> 16;
+            area += static_cast<long>(d - a + 1) * (e - c + 1), x0 = std::min(x0, a), y0 = std::min(y0, c), x1 = std::max(x1, d), y1 = std::max(y1, e);
+        }
+        if ((rec[1] & kKindMask) == 1u && area >= 40000)
+            std::fprintf(stderr, "[px-left] f%llu n%u box %d,%d-%d,%d area %ld fb %X/%u/%X mask %08X z %X/%X flags %04X modes %08X fix %X tex %X/%u/%X %ux%u texa %X colour %08X at %g,%g size %g,%g uv %g,%g to %g,%g z %X pabe\n", static_cast<unsigned long long>(frame_count()), k - at, x0, y0, x1, y1,
+                         area, w[1], w[2], w[3], w[4], w[5], w[6], w[0] & 0xFFFFu, w[7], w[9], w[12], w[13], w[14], 1u << (w[15] & 0xFFu), 1u << (w[15] >> 8), w[20], rec[13], u2f(rec[4]), u2f(rec[5]), u2f(rec[6]), u2f(rec[7]),
+                         u2f(rec[15]) / 16, u2f(rec[16]) / 16, u2f(rec[18]) / 16, u2f(rec[19]) / 16, rec[24]);
+        at = k;
+    }
 }
 }  // namespace px
 
@@ -4954,24 +5085,46 @@ void flush_batch() {
         return;
     }
     std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
-    if (const std::uint32_t took = px::take(b, prims)) {   // v0.10.70: full-screen steps go into a pixel program; the batch keeps the rest
-        drop_stream();
-        if (took == prims) {
-            reset_batch();
-            return;
+    if (px::wants(b)) {   // v0.10.70: full-screen steps go into a pixel program; the batch keeps the rest
+        if (const std::uint32_t took = px::take(b, prims)) {
+            drop_stream();
+            if (took == prims) {
+                reset_batch();
+                return;
+            }
+            prims -= took;
+            std::memmove(b.prims.data(), b.prims.data() + took * kPrimWords, static_cast<std::size_t>(prims) * kPrimWords * 4);
+            g_shapes.words.used -= static_cast<std::size_t>(took) * kPrimWords;
+            px::box_of(b, prims);
         }
-        prims -= took;
-        std::uint32_t *const all = b.prims.data();
-        std::memmove(all, all + took * kPrimWords, static_cast<std::size_t>(prims) * kPrimWords * 4);
-        g_shapes.words.used -= static_cast<std::size_t>(took) * kPrimWords;
-        b.minx = b.miny = 1 << 30, b.maxx = b.maxy = -1;
-        for (std::uint32_t i = 0; i < prims; ++i) {
-            const std::uint32_t lo = all[i * kPrimWords + 2], hi = all[i * kPrimWords + 3];
-            b.minx = std::min(b.minx, static_cast<int>(lo & 0xFFFFu)), b.miny = std::min(b.miny, static_cast<int>(lo >> 16));
-            b.maxx = std::max(b.maxx, static_cast<int>(hi & 0xFFFFu)), b.maxy = std::max(b.maxy, static_cast<int>(hi >> 16));
+        // v0.10.71: and those further on: what stands before is drawn, the batch goes on with the rest of its shapes
+        if (const std::uint32_t before = px::wants(b) ? px::find(b, prims) : prims; before < prims) {
+            drop_stream();
+            struct Kept {
+                std::vector<std::uint32_t> setups, mips;
+                std::vector<Range> reads;
+                bool any_mip, zte, zwrite, self_tex, self_read, upper;
+                std::uint32_t serial, fbp, fbw, fpsm, zbp, zpsm;
+                PageMask zpages;
+            } const kept{b.setups, b.mips, g_batch_reads, b.any_mip, b.zte, b.zwrite, b.has_self_tex, b.has_self_read, b.fb_writes_upper, b.setup_serial, b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zpages};
+            const std::uint64_t key = b.key;
+            const std::size_t end = g_shapes.words.used;
+            g_shapes.words.used = g_shapes.begin + static_cast<std::size_t>(before) * kPrimWords;
+            b.shape_count = before;
+            px::box_of(b, before);
+            flush_batch();   // (it commits its shapes: the open batch begins where they end, at the rest)
+            g_shapes.words.used = end;
+            b.setups = kept.setups, b.mips = kept.mips, g_batch_reads = kept.reads;
+            b.any_mip = kept.any_mip, b.zte = kept.zte, b.zwrite = kept.zwrite, b.has_self_tex = kept.self_tex, b.has_self_read = kept.self_read, b.fb_writes_upper = kept.upper;
+            b.setup_serial = kept.serial, b.fbp = kept.fbp, b.fbw = kept.fbw, b.fpsm = kept.fpsm, b.zbp = kept.zbp, b.zpsm = kept.zpsm, b.zpages = kept.zpages, b.key = key;
+            b.shape_count = prims - before;
+            px::box_of(b, prims - before);
+            flush_batch();
+            return;
         }
     }
     px::emit();
+    if (static const bool log = std::getenv("PS2_PIXEL_OPS_LOG") != nullptr; log) [[unlikely]] px::log_left(b, prims);
     if (g_live) {  // the card takes the batch, or the painter does and the card's pictures are told what it reads and writes
         static_assert(sizeof(Range) == 16, "the card path reads the texture ranges as pairs of 64-bit numbers");
         hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
@@ -8132,6 +8285,71 @@ struct SetupWrites {
     return {may_write_z, z_possible && (pass_fb_no_z || fail_fb_no_z)};
 }
 
+// v0.10.71: the drops off wet people as the player wants them. Every drop is two triangles whose corners carry the picture's corners, so each
+// triangle knows where the drop's middle is: it is made wider or longer about it. Their light is the corners' alpha (the picture is added).
+bool is_drip(const std::uint32_t *w) {
+    if (!g_tex_overrides_enabled || w[15] != (4u | 4u << 8) || w[14] != PSMT8 || (w[0] & (2u | 8u)) != (2u | 8u) || ((w[7] >> 12) & 0xFFu) != 0x48u) return false;
+    const auto known = [&](std::uint64_t k) { return k && k != 1ull && (k == kDripKey || clut_tex_key(w, k) == kDripKey); };
+    return known(padded_tex_name(w).key) || known(lookup_drawn_tex_key(w, 16, 16));
+}
+struct Drop { float x = 0, y = 0, vx = 0, vy = 0; bool kept = true; };
+std::vector<Drop> g_drops_now, g_drops_before;
+std::uint64_t g_drip_frame = ~0ull;
+// Whether the drop whose middle is here is one of those kept: said once, when it first shows, and followed as it falls (a drop is up to three
+// sprites in one place, and their order in the game's list changes as drops go: a choice by the order would flicker)
+bool drop_kept(float x, float y, int amount) {
+    if (g_drip_frame != g_frame_no) {
+        if (g_frame_no - g_drip_frame > 1) g_drops_now.clear();
+        g_drip_frame = g_frame_no;
+        g_drops_before.swap(g_drops_now), g_drops_now.clear();
+    }
+    for (const Drop &d : g_drops_now)
+        if (std::fabs(d.x - x) < 2.0f && std::fabs(d.y - y) < 2.0f) return d.kept;
+    const Drop *best = nullptr;
+    float least = 24.0f * 24.0f;
+    for (const Drop &d : g_drops_before) {
+        const float dx = d.x + d.vx - x, dy = d.y + d.vy - y, far = dx * dx + dy * dy;
+        if (far < least) least = far, best = &d;
+    }
+    static std::uint32_t born = 0;
+    Drop d{x, y, 0, 0, true};
+    if (best) d.vx = x - best->x, d.vy = y - best->y, d.kept = best->kept;
+    else d.kept = static_cast<int>((++born * 2654435761u >> 16) % 100u) < amount;
+    if (g_drops_now.size() < 512) g_drops_now.push_back(d);
+    return d.kept;
+}
+// false: this one is not drawn
+bool tune_drip(Vertex *v) {
+    if (g_drip_style.load(std::memory_order_relaxed) == 2) return false;
+    int t[4];
+    for (int i = 0; i < 4; ++i) t[i] = g_drip_tune[i].load(std::memory_order_relaxed);
+    if (t[0] == 100 && t[1] == 100 && t[2] == 100 && t[3] == 100) return true;
+    if (t[2] != 100) for (int i = 0; i < 3; ++i) v[i].a = static_cast<std::uint8_t>(std::min(255, v[i].a * t[2] / 100));
+    float u[3], w[3], x[3], y[3];
+    for (int i = 0; i < 3; ++i) {
+        if (!(v[i].q > 0.0f)) return true;
+        u[i] = v[i].s / v[i].q, w[i] = v[i].t / v[i].q, x[i] = static_cast<float>(v[i].x) / 16.0f, y[i] = static_cast<float>(v[i].y) / 16.0f;
+    }
+    const float du1 = u[1] - u[0], du2 = u[2] - u[0], dw1 = w[1] - w[0], dw2 = w[2] - w[0], det = du1 * dw2 - du2 * dw1;
+    if (std::fabs(det) < 0.01f) return true;
+    const auto slope = [&](const float *p, float &along, float &down) {
+        const float a = p[1] - p[0], b = p[2] - p[0];
+        along = (a * dw2 - b * dw1) / det, down = (b * du1 - a * du2) / det;
+    };
+    float xu, xw, yu, yw;
+    slope(x, xu, xw), slope(y, yu, yw);
+    if (t[3] < 100 && !drop_kept(x[0] + xu * (0.5f - u[0]) + xw * (0.5f - w[0]), y[0] + yu * (0.5f - u[0]) + yw * (0.5f - w[0]), t[3])) return false;
+    if (t[0] == 100 && t[1] == 100) return true;
+    for (int i = 0; i < 3; ++i) {
+        const float a = (u[i] - 0.5f) * (static_cast<float>(t[0]) / 100.0f - 1.0f), b = (w[i] - 0.5f) * (static_cast<float>(t[1]) / 100.0f - 1.0f);
+        const float nx = x[i] + xu * a + xw * b, ny = y[i] + yu * a + yw * b;
+        if (!(nx >= 0.0f && nx < 4095.0f && ny >= 0.0f && ny < 4095.0f)) return true;   // (at the edge of what the chip can place)
+        x[i] = nx, y[i] = ny;
+    }
+    for (int i = 0; i < 3; ++i) v[i].x = static_cast<std::uint32_t>(x[i] * 16.0f + 0.5f), v[i].y = static_cast<std::uint32_t>(y[i] * 16.0f + 0.5f);
+    return true;
+}
+
 void draw(const State &st, const Vertex *v, int count) {
     if (g_image.active && !g_image.pending.empty()) flush_image();
     std::uint64_t attr = st.prim;
@@ -8154,6 +8372,7 @@ void draw(const State &st, const Vertex *v, int count) {
         cache.key = static_cast<std::uint64_t>(w[1]) | (static_cast<std::uint64_t>(w[2]) << 14) | (static_cast<std::uint64_t>(w[3]) << 20) |
                     (static_cast<std::uint64_t>(w[5]) << 26) | (static_cast<std::uint64_t>(w[6]) << 40);
         cache.mip_top = make_mip(st, attr, cache.mip);
+        cache.drip = is_drip(w);
         if (cache.flags & 2u) {
             const int tex_w = tex_axis_extent((w[7] >> 24) & 3u, w[15] & 0xFFu, w[18]);
             const int tex_h = tex_axis_extent((w[7] >> 26) & 3u, w[15] >> 8, w[19]);
@@ -8180,10 +8399,16 @@ void draw(const State &st, const Vertex *v, int count) {
 
     // Triangles write all kPrimWords (28) words; only non-triangle primitives (sprites, lines, points) need zero-fill for unused words.
     std::uint32_t rec[kPrimWords];
+    Vertex drop[3];
     int minx, miny, maxx, maxy;
     switch (prim) {
     case 3: case 4: case 5: {
         if (count < 3) return;
+        if (cache.drip) [[unlikely]] {   // v0.10.71
+            for (int i = 0; i < 3; ++i) drop[i] = v[i];
+            if (!tune_drip(drop)) return;
+            v = drop;
+        }
         // the corners, the edge rule and the box as vectors (setup.hpp; tests/draw_setup.cpp checks it against the scalar arithmetic)
         int box[4];
         if (!prim_setup::triangle(rec, box, v, ofx, ofy, samples, setup[10], setup[11], fst, iip)) return;
@@ -8933,10 +9158,16 @@ void hand_light(const std::uint32_t *p) {
     if (hwcache::g_on) hwcache::write_region(p[0], p[1], 0x00, 0, 0, w - 1, h - 1, hwcache::kCopy);
     mark_rendered(frame);
     if (g_dec_on) stamp_pages(frame, true);
-    std::array<std::uint32_t, kParamStride / 4> record{};
-    for (std::size_t i = 0; i < record.size() && i < 64; ++i) record[i] = p[i];
-    g_param_records.push_back(record);
-    dispatch_linear(kHandLight, static_cast<std::uint32_t>(w * h) * g_scale * g_scale, static_cast<std::uint32_t>(g_param_records.size() - 1));
+    if (2ull * static_cast<std::uint64_t>(w) * h > g_copy_words) return;
+    // v0.10.71: three runs: the directions of the surfaces, those smoothed (each once a game pixel, in the scratch area), the light on every sample
+    const float over = g_lamp_smooth.load(std::memory_order_relaxed);
+    for (std::uint32_t phase = 0; phase < 3; ++phase) {
+        std::array<std::uint32_t, kParamStride / 4> record{};
+        for (std::size_t i = 0; i < record.size() && i < 64; ++i) record[i] = p[i];
+        record[40] = phase, record[41] = f2u(over);
+        g_param_records.push_back(record);
+        dispatch_linear(kHandLight, static_cast<std::uint32_t>(w * h) * (phase == 2 ? g_scale * g_scale : 1u), static_cast<std::uint32_t>(g_param_records.size() - 1));
+    }
 }
 
 // rawdanger-recomp: ambient occlusion on the 3D picture, from the game's depth (gs.wgsl game_ao): p = frame, width in pages,
@@ -10908,10 +11139,19 @@ void gpu_profile(const std::string &path) {
     ps2::gs::gpu::g_profile_ask = path;
     ps2::gs::gpu::g_profile_asked.store(true, std::memory_order_release);
 }
+void set_exact_copy(bool on) { ps2::gs::gpu::px::g_exact_copy.store(on, std::memory_order_relaxed); }
+bool exact_copy() { return ps2::gs::gpu::px::g_exact_copy.load(std::memory_order_relaxed); }
 void set_pixel_ops(bool on) { ps2::gs::gpu::px::g_on.store(on, std::memory_order_relaxed); }
 bool pixel_ops() { return ps2::gs::gpu::px::g_on.load(std::memory_order_relaxed); }
 void pixel_op_counts(std::uint64_t &steps, std::uint64_t &passes) { steps = ps2::gs::gpu::px::g_steps.load(std::memory_order_relaxed), passes = ps2::gs::gpu::px::g_passes.load(std::memory_order_relaxed); }
-void set_water_drips(bool improved) { ps2::gs::gpu::g_drips.store(improved, std::memory_order_relaxed); }
+void set_hand_light_smooth(float metres) { ps2::gs::gpu::g_lamp_smooth.store(std::clamp(metres, 0.001f, 0.5f), std::memory_order_relaxed); }
+float hand_light_smooth() { return ps2::gs::gpu::g_lamp_smooth.load(std::memory_order_relaxed); }
+void set_water_drips(int style, int size, int length, int light, int amount) {
+    ps2::gs::gpu::g_drips.store(style != 0, std::memory_order_relaxed);
+    ps2::gs::gpu::g_drip_style.store(style, std::memory_order_relaxed);
+    const int v[4] = {size, length, light, amount};
+    for (int i = 0; i < 4; ++i) ps2::gs::gpu::g_drip_tune[i].store(v[i], std::memory_order_relaxed);
+}
 bool water_drips_available() { return ps2::gs::gpu::g_tex_overrides_enabled; }
 bool texture_replacing() { return ps2::gs::gpu::g_tex_overrides_enabled; }
 void watch_texture_override(std::uint64_t key) { ps2::gs::gpu::g_watched_key = key, ps2::gs::gpu::g_watched_uses = 0; }

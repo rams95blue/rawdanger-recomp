@@ -500,7 +500,12 @@ std::string with_menu_size(const std::string &file_text, int size) {
     return with_line(file_text, "menusize", std::string("menu_size = ") + kNames[std::clamp(size, 0, 2)]);
 }
 std::string with_wheel_click(const std::string &file_text, int resets) { return with_line(file_text, "wheelclick", std::string("wheel_click = ") + (resets ? "reset" : "off")); }
-std::string with_water_drips(const std::string &file_text, int improved) { return with_line(file_text, "waterdrips", std::string("water_drips = ") + (improved ? "improved" : "game")); }
+std::string with_water_drips(const std::string &file_text, int style) { return with_line(file_text, "waterdrips", std::string("water_drips = ") + (style == 2 ? "off" : style ? "improved" : "game")); }
+std::string with_drip_tune(const std::string &file_text, int which, int percent) {   // v0.10.71
+    static const char *const kNames[] = {"size", "length", "light", "amount"};
+    const std::string n = kNames[std::clamp(which, 0, 3)];
+    return with_line(file_text, "waterdrips" + n, "water_drips_" + n + " = " + std::to_string(percent));
+}
 std::string with_popup_size(const std::string &file_text, int size) {
     static const char *const kNames[] = {"small", "normal", "large", "huge"};
     return with_line(file_text, "popupsize", std::string("popup_size = ") + kNames[size < 0 ? 0 : size > 3 ? 3 : size]);
@@ -1353,8 +1358,21 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         if (name == "waterdrips") {
             const std::string v = squash(value);
             if (v == "improved" || v == "on" || v == "1") config.water_drips = 1;
-            else if (v == "game" || v == "off" || v == "0") config.water_drips = 0;
-            else bad("water_drips is improved or game, ignored");
+            else if (v == "game" || v == "0") config.water_drips = 0;
+            else if (v == "off" || v == "none") config.water_drips = 2;
+            else bad("water_drips is improved, game or off, ignored");
+            continue;
+        }
+        if (name.rfind("waterdrips", 0) == 0) {   // v0.10.71
+            static const char *const kNames[] = {"waterdripssize", "waterdripslength", "waterdripslight", "waterdripsamount"};
+            int which = -1;
+            for (int i = 0; i < 4; ++i) if (name == kNames[i]) which = i;
+            char *end = nullptr;
+            const std::string v = squash(value);
+            const long n = std::strtol(v.c_str(), &end, 10);
+            if (which < 0) bad("water_drips has _size, _length, _light and _amount, ignored");
+            else if (end == v.c_str() || n < kDripLow[which] || n > kDripHigh[which]) bad("this water_drips line is a percentage out of its range, ignored");
+            else config.drip_tune[which] = static_cast<int>(n);
             continue;
         }
         if (name == "popupsize") {
