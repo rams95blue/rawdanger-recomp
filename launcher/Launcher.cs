@@ -28,7 +28,7 @@ namespace RawDangerLauncher
 {
     public static class Program
     {
-        public const string Version = "0.10.67";
+        public const string Version = "0.10.68";
         public const string AppName = "Raw Danger PC";
         public static bool Restart;
 
@@ -112,7 +112,7 @@ namespace RawDangerLauncher
             string x = section.ToLowerInvariant();
             if (x.Contains("fast loading")) return Lang.L("fast-loading fix", "高速ロード修正");
             if (x.StartsWith("widescreen")) return Lang.L("widescreen 16:9", "ワイド画面 16:9");
-            if (x.Contains("original ps2 post processing")) return Lang.L("PS2 post-processing filter", "PS2ポストプロセスフィルター");
+            if (x.Contains("original ps2 post processing")) return Lang.L("PS2 picture filter", "PS2ポストプロセスフィルター");
             if (x.Contains("post-processing") || x.Contains("post processing")) return Lang.L("no blur filter", "ぼかし無効");
             if (x.StartsWith("skip intro logos")) return Lang.L("no intro logos", "起動ロゴなし");
             if (x.StartsWith("skip opening movie")) return Lang.L("no opening movie", "オープニングムービーなし");

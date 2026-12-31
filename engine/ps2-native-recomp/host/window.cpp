@@ -369,7 +369,7 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.20: noclip
                       kNoclipRow = static_cast<std::size_t>(-26),
                       // v0.10.26: soft regions (a bust's sides, long hair)
-                      kLensNearRow = static_cast<std::size_t>(-213), kFaceRow = static_cast<std::size_t>(-211), kLensWaterRow = static_cast<std::size_t>(-212), kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
+                      kLensNearRow = static_cast<std::size_t>(-213), kUiWeatherRow = static_cast<std::size_t>(-214), kFaceRow = static_cast<std::size_t>(-211), kLensWaterRow = static_cast<std::size_t>(-212), kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
                       // v0.10.27: the dub of unvoiced lines
                       kTextVoiceRow = static_cast<std::size_t>(-30), kTextVoiceLogRow = static_cast<std::size_t>(-31),
                       // v0.10.28: upstream's skip of unchanged pictures
@@ -1702,7 +1702,10 @@ bool frame() {
                          g_view.size != g_keys.live_map || g_view.zoom != g_keys.live_map_zoom || g_view.corner != g_keys.live_map_corner ||
                          g_view.opacity != static_cast<int>(g_keys.live_map_opacity * g_fade) || g_view.title.empty() == (g_keys.live_map_name && !g_title.empty());   // (v0.10.57: the opacity and the name's bar changed while it stood still)
     g_showing = visible;
-    if (!changed) return false;
+    const lens_rain::UiFeel feel = lens_rain::ui_feel();   // v0.10.68: the weather on the sheet, in steps of a fortieth
+    const auto step40 = [](float v) { return std::round(v * 40.0f) / 40.0f; };
+    const bool weather = step40(feel.wet) != g_view.wet || step40(feel.snow) != g_view.snow || step40(feel.was) != g_view.was;
+    if (!changed && !(visible && weather)) return false;
     // (every second 60th of a second: v0.10.59, by the clock, not every second pass of the loop)
     static Uint32 painted_at = 0;
     if (visible && (fade_now - painted_at < 33 || ++g_paint_wait < 2) && file == g_key && !rebuilt && std::fabs(g_fade - g_fade_shown) < 0.2f) return false;
@@ -1710,6 +1713,7 @@ bool frame() {
     g_paint_wait = 0;
     g_label_metres = g_keys.live_map_label_range;
     g_key = file, g_last_x = x, g_last_y = y, g_fade_shown = g_fade;
+    g_view.wet = step40(feel.wet), g_view.snow = step40(feel.snow), g_view.was = step40(feel.was);
     g_view.art = &p.px;
     g_view.labels = g_keys.live_map_labels ? &p.labels : nullptr;
     g_view.hide_paper = !g_keys.live_map_paper, g_view.dots = !g_keys.live_map_notes;
@@ -2478,7 +2482,7 @@ void load_keys() {
         for (int k = 0; k < 6; ++k) ps2::set_post_effect(k, g_keys.post[k]);   // v0.10.36
     if (g_keys.low_res) low_res_effects(true);   // v0.10.42
     g_master_volume = std::clamp(g_keys.master_volume, 0, 100);
-    lens_rain::set_level(g_keys.lens_rain), lens_rain::set_size(g_keys.lens_size), lens_rain::set_splashes(g_keys.lens_splash != 0);
+    lens_rain::set_level(g_keys.lens_rain), lens_rain::set_size(g_keys.lens_size), lens_rain::set_splashes(g_keys.lens_splash != 0), lens_rain::set_ui_weather(g_keys.ui_weather != 0);
     g_overscan = std::clamp(g_keys.overscan, 0, kOverscanCount - 1);
     ps2::set_rim_light(g_keys.rim_light);     // v0.10.29
     ps2::set_wet_sheen(g_keys.wet_sheen);     // v0.10.29
@@ -2902,7 +2906,7 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     ps2::set_head_follow(g_keys.head_follow != 0);
     ps2::set_first_person_body(g_keys.first_person_body != 0);
     ps2::set_drive_back(g_keys.drive_back != 0);
-    ps2::set_drive_steer(g_keys.drive_steer != 0);
+    ps2::set_drive_steer(g_keys.drive_steer != 0), ps2::set_boat_steer(g_keys.boat_steer != 0);
     apply_subtitles();
     ps2::set_wet_look_on(g_keys.wet_look != 0);
     ps2::set_anim_layers(g_keys.anim_layers != 0);
@@ -3504,7 +3508,7 @@ void menu_paint(bool show_again) {
             static const char *const kFilters[] = {"Raw pixels", "Soft (TV)", "Sharp", "FSR 1"};
             v.filter = kFilters[std::clamp(g_look / 2, 0, 3)];
         }
-        v.lens_rain = lens_rain::level(), v.lens_size = g_keys.lens_size, v.lens_splash = g_keys.lens_splash;
+        v.lens_rain = lens_rain::level(), v.lens_size = g_keys.lens_size, v.lens_splash = g_keys.lens_splash, v.ui_weather = g_keys.ui_weather;
         v.lens_rain_known = lens_rain::knows_when();
         v.title = g_game_title.substr(0, g_game_title.find("  -  "));  // "Raw Danger! Enhanced Edition", without the program's name
         // rawdanger-recomp: the launcher names this build's language and the other build's (PS2_LANGUAGE, PS2_LANGUAGE_OTHER)
@@ -3542,7 +3546,7 @@ void menu_paint(bool show_again) {
         v.game_fov = keymap::game_field_of_view(ps2::g_options.widescreen);
         v.first_person_fov = ps2::first_view_available() ? std::max(0, g_keys.first_person_fov) : -1;
         v.first_person_body = ps2::first_view_available() ? g_keys.first_person_body : -1;
-        v.drive_steer = ps2::drive_steer_available() ? g_keys.drive_steer : -1;
+        v.drive_steer = ps2::drive_steer_available() ? g_keys.drive_steer : -1, v.boat_steer = ps2::drive_steer_available() ? g_keys.boat_steer : -1;
         v.drive_back = ps2::drive_back_available() ? g_keys.drive_back : -1;
         v.fog = g_keys.fog;
         v.wet_sheen = g_keys.wet_sheen ? 1 : 0;
@@ -3639,7 +3643,7 @@ void menu_paint(bool show_again) {
                 // -- what is on the screen, and reports
                 group("SCREEN AND REPORTS");
                 static const char *const kViews[] = {"<  the game's  >", "<  AO alone  >", "<  depth  >", "<  the hero's capsules  >"};
-                debug_row(kViewRow, "Picture shown", kViews[std::clamp(ps2::debug_view(), 0, 3)], "Picture shown: the game's, the ambient occlusion alone, the depth, or the wet look's capsules");
+                debug_row(kViewRow, "View", kViews[std::clamp(ps2::debug_view(), 0, 3)], "Picture shown: the game's, the ambient occlusion alone, the depth, or the wet look's capsules");
                 debug_row(kStatsRow, "Stats on screen", on_off(g_stats_on), "Stats on screen: pictures a second, CPU, GPU and the scene");
                 if (debug_info().set) debug_row(kInfoRow, "Where am I", "show", "Where am I: the scene, camera, place and wetness, on the screen and in the log (for reports)");
                 debug_row(kRecordAskRow, "F9: ask what is tested", on_off(g_keys.record_ask != 0), "F9 recordings: ask what is tested first (notes.txt)");
@@ -3665,9 +3669,9 @@ void menu_paint(bool show_again) {
                 }
                 if (ps2::head_follow_available()) {
                     const float f = ps2::wet_force();
-                    debug_row(kWetForceRow, "Wet look: wetness", f < 0.0f ? "<  the game's  >" : "<  " + std::to_string(static_cast<int>(f * 100.0f + 0.5f)) + " %  >",
+                    debug_row(kWetForceRow, "Wet clothes: wetness", f < 0.0f ? "<  the game's  >" : "<  " + std::to_string(static_cast<int>(f * 100.0f + 0.5f)) + " %  >",
                               "Wet look: the wetness shown (the game's, or fixed to test)");
-                    debug_row(kWetShowRow, "Wet look: capsules", on_off(ps2::wet_show()), "Wet look: show the hero's capsules (in blue)");
+                    debug_row(kWetShowRow, "Wet clothes: capsules", on_off(ps2::wet_show()), "Wet look: show the hero's capsules (in blue)");
                 }
                 if (debug_steps().set)
                     debug_row(kStepsRow, "Game steps a second", g_force_vblanks == 0 ? "<  the build's  >" : "<  " + std::to_string(60 / g_force_vblanks) + "  >",
@@ -3680,13 +3684,13 @@ void menu_paint(bool show_again) {
                     debug_row(kHeadTestRow, "Head follows: fixed turn", t == 0.0f ? "<  off  >" : "<  " + std::to_string(static_cast<int>(std::lround(t * 57.29578f))) + " deg  >",
                               "Head follows camera: the head held at a fixed turn (a test)");
                     static const char *const kSoftModes[] = {"<  off  >", "<  on  >", "<  nearest held up  >", "<  everyone held up  >", "<  nearest shaken  >"};
-                    debug_row(kSoftRow, "Soft regions", kSoftModes[std::clamp(ps2::soft_mode(), 0, 4)],
+                    debug_row(kSoftRow, "Soft-body areas", kSoftModes[std::clamp(ps2::soft_mode(), 0, 4)],
                               "Soft regions (a bust's sides, long hair; with Body language on): held up flicks the regions 20 cm up every half second, shaken kicks the springs");
                     static const char *const kFaceModes[] = {"<  off  >", "<  on  >", "<  each in turn  >"};
                     debug_row(kFaceRow, "Faces", kFaceModes[std::clamp(ps2::face_mode(), 0, 2)],
                               "Faces (the heads' own expressions; with Body language on): each in turn shows frown, eyes shut, worry, mouth wide, mouth half open, a second each");
-                    debug_row(kSoftMarkRow, "Soft regions: give a bust", "now", "Soft regions: give the nearest character's model a bust (again: take it away)");
-                    debug_row(kSoftLogRow, "Soft regions: log", on_off(ps2::soft_log()), "Soft regions: each model, region and swing in the log");
+                    debug_row(kSoftMarkRow, "Soft body: test on the nearest", "now", "Soft regions: give the nearest character's model a bust (again: take it away)");
+                    debug_row(kSoftLogRow, "Soft body: log", on_off(ps2::soft_log()), "Soft regions: each model, region and swing in the log");
                 }
                 // -- places
                 group("PLACES");
@@ -3724,17 +3728,18 @@ void menu_paint(bool show_again) {
                 {
                     unsigned long long lit = 0, other = 0;
                     ps2::char_light_counts(lit, other);
-                    debug_row(kCharLightRow, "Character light", g_keys.char_light ? "<  soft  >" : "<  game  >",
+                    debug_row(kCharLightRow, "Character lighting", g_keys.char_light ? "<  soft  >" : "<  game  >",
                               "Character light: the skinned characters lit again, gentler into the shade (" + std::to_string(lit) + " batches lit, " + std::to_string(other) + " checked and left)");
                     debug_row(kRimLightRow, "Rim light", std::string("<  ") + (g_keys.rim_light == 2 ? "strong" : g_keys.rim_light == 1 ? "soft" : "off") + "  >",
                               "Rim light: the characters' edges lit by the room from behind and the side (" + std::to_string(ps2::rim_light_count()) + " batches)");
-                    debug_row(kWetSheenRow, "Wet sheen", on_off(g_keys.wet_sheen != 0),
+                    debug_row(kWetSheenRow, "Wet shine", on_off(g_keys.wet_sheen != 0),
                               "Wet sheen: the player's clothes glisten as they get wet (with the wet look; " + std::to_string(ps2::wet_sheen_count()) + " of his batches given it)");
                 }
-                debug_row(kLensWaterRow, "Water at the lens", lens_rain::water_text(), "Water on the lens: what water is near, how deep he stands in it and what it throws up (the same as the log)");
-                debug_row(kLensNearRow, "Effects at the lens", lens_rain::near_text(), "What reaches the lens: the game's spray, steam, smoke, dust, blown snow and fires near the camera, and the fog, dust and heat they put on it");
+                debug_row(kLensWaterRow, "Water at the camera", lens_rain::water_text(), "Water on the lens: what water is near, how deep he stands in it and what it throws up (the same as the log)");
+                debug_row(kUiWeatherRow, "Weather on map and HUD", lens_rain::ui_text(), "How wet the map's paper and the HUD are now, the snow lying on them, the old stains, and how long ago he warmed himself");
+                debug_row(kLensNearRow, "Effects at the camera", lens_rain::near_text(), "What reaches the lens: the game's spray, steam, smoke, dust, blown snow and fires near the camera, and the fog, dust and heat they put on it");
                 if (ps2::hud_fade_known()) {
-                    debug_row(kHudRow, "Dynamic HUD", std::string("< ") + keymap::hud_word(g_keys.hud_show) + " >",
+                    debug_row(kHudRow, "Show the HUD", std::string("< ") + keymap::hud_word(g_keys.hud_show) + " >",
                               "Dynamic HUD: the game's HUD fades while the hero stands still, dry and warm (now " + std::to_string(static_cast<int>(dynhud::g_fade * 100.0f + 0.5f)) +
                                   " %; a scene plays: " + (dynhud::scene_playing() ? "yes" : "no") + ", driving: " + (dynhud::driving() ? "yes" : "no") + ")");
                     debug_row(kHudShapeRow, "HUD shape", g_keys.hud_shape ? "<  4:3  >" : "< stretched >",
@@ -3745,15 +3750,15 @@ void menu_paint(bool show_again) {
                 group("FRAME GENERATION");
                 {
                     static const char *const kFrameViews[] = {"<  the picture  >", "<  gaps  >", "<  depth moved  >", "<  bones  >", "<  moving things  >", "<  the HUD kept  >"};
-                    debug_row(kFrameViewRow, "Made pictures show", kFrameViews[std::clamp(ps2::frame_generation_view(), 0, 5)],
+                    debug_row(kFrameViewRow, "Generated frames show", kFrameViews[std::clamp(ps2::frame_generation_view(), 0, 5)],
                               "Frame generation: what the made pictures show (the picture; gaps in magenta and cyan; depth moved; bones, a colour each; moving things; the HUD kept, green)");
-                    debug_row(kFrameLogRow, "Each step in the log", on_off(ps2::frame_generation_log()), "Frame generation: each step in the log");
-                    debug_row(kFrameHudRow, "The HUD's boxes", ps2::frame_generation_hud_mask() ? "<  own pixels  >" : "<  kept whole  >",
+                    debug_row(kFrameLogRow, "Log every step", on_off(ps2::frame_generation_log()), "Frame generation: each step in the log");
+                    debug_row(kFrameHudRow, "HUD in generated frames", ps2::frame_generation_hud_mask() ? "<  own pixels  >" : "<  kept whole  >",
                               "Frame generation: the HUD's boxes (only its own pixels stay, or kept whole)");
-                    debug_row(kFrameFillRow, "Gaps behind moved things", ps2::frame_generation_fill_before() ? "<  step before  >" : "<  from beside  >",
+                    debug_row(kFrameFillRow, "Gaps behind moving objects", ps2::frame_generation_fill_before() ? "<  step before  >" : "<  from beside  >",
                               "Frame generation: the gaps behind what moved aside (from the step before, or stretched from beside)");
-                    debug_row(kFrameObjectsRow, "Move moved things", on_off(ps2::frame_generation_objects()), "Frame generation: move the things that moved (not characters)");
-                    debug_row(kFrameObjectsListRow, "Moved things in the log", on_off(ps2::frame_generation_objects_list()), "Frame generation: each moved thing in the log");
+                    debug_row(kFrameObjectsRow, "Move moving objects", on_off(ps2::frame_generation_objects()), "Frame generation: move the things that moved (not characters)");
+                    debug_row(kFrameObjectsListRow, "Log moving objects", on_off(ps2::frame_generation_objects_list()), "Frame generation: each moved thing in the log");
                 }
                 // -- the graphics card
                 group("GPU");
@@ -3768,10 +3773,10 @@ void menu_paint(bool show_again) {
                     debug_row(kGpuSwitchRow0 - static_cast<std::size_t>(n), kShort[n], !ps2::gpu_switch_applies(n) ? "  n/a  " : on_off(ps2::gpu_switch(n)), kGpuSwitchText[n]);
                 }
                 debug_row(kPreOrderRow, "Palettes after uploads", on_off(ps2::gpu_switch(4)), "GPU: palette loads after the uploads (fewer dispatches; off: in the game's order)");
-                debug_row(kTileThreadRow, "Tile lists on a helper", std::string("<  ") + (g_keys.tile_thread == 1 ? "on" : g_keys.tile_thread == 2 ? "off" : "auto") + "  >",
+                debug_row(kTileThreadRow, "Tile lists on a helper thread", std::string("<  ") + (g_keys.tile_thread == 1 ? "on" : g_keys.tile_thread == 2 ? "off" : "auto") + "  >",
                           std::string("GPU: build the tile lists on a helper thread, from the next start (auto: on with Linux, off with Windows; now ") +
                               (g_tile_thread_started ? g_tile_thread_started : "auto") + ")");
-                debug_row(kSubmitThreadRow, "Pictures sent on a helper", std::string("<  ") + (g_keys.submit_thread == 1 ? "on" : g_keys.submit_thread == 2 ? "off" : "auto") + "  >",
+                debug_row(kSubmitThreadRow, "Submit on a helper thread", std::string("<  ") + (g_keys.submit_thread == 1 ? "on" : g_keys.submit_thread == 2 ? "off" : "auto") + "  >",
                           "GPU: hand each picture to the graphics card on a helper thread, from the next start (auto: on from 12 logical processors)");
 #ifdef PS2_GPU
                 if (g_gpu_present) debug_row(kBenchRow, "Measure one frame", "measure", "GPU: measure one frame's work (by kind and per draw, into the log)");
@@ -3791,14 +3796,14 @@ void menu_paint(bool show_again) {
                           "Messages: show one in the game's own window (" + std::to_string(ps2::game_messages_shown()) + " shown" +
                               (ps2::game_messages_waiting() ? ", " + std::to_string(ps2::game_messages_waiting()) + " waiting for the window" : std::string()) + ")");
                 if (text_voice::available()) {
-                    debug_row(kTextVoiceRow, "Dub of unvoiced lines", on_off(text_voice::on()),
+                    debug_row(kTextVoiceRow, "Extra voices", on_off(text_voice::on()),
                               "Dub of unvoiced lines (dub\\final_text: " + std::to_string(text_voice::played()) + " played, " + std::to_string(text_voice::missing()) + " with no dub yet)");
-                    debug_row(kTextVoiceLogRow, "Dub: each key in the log", on_off(text_voice::log()), "Dub of unvoiced lines: each line's key in the log");
+                    debug_row(kTextVoiceLogRow, "Extra voices: log each key", on_off(text_voice::log()), "Dub of unvoiced lines: each line's key in the log");
                 }
                 if (subtitles_jp::loaded())
                     debug_row(kSubTestRow, "Japanese subtitle test", g_sub_test ? subtitles_jp::name_at(g_sub_test - 1) : std::string("show"),
                               "Subtitles: show a Japanese line for 6 s (each press the next)");
-                debug_row(kSubLogRow, "Subtitles in the log", on_off(ps2::subtitle_log()), "Subtitles: each line handed to a text box in the log (its voice's name, or none)");
+                debug_row(kSubLogRow, "Log subtitles", on_off(ps2::subtitle_log()), "Subtitles: each line handed to a text box in the log (its voice's name, or none)");
                 // -- switches read at the start
                 group("FROM THE NEXT START");
                 for (std::size_t n = 0; n < std::size(kHiddenSwitches); ++n) {
@@ -3825,24 +3830,24 @@ void menu_paint(bool show_again) {
                           "Live map scale: 1:1 is the map screen's own");
                 debug_row(kLiveMapCornerRow, "Live map corner", "<  " + std::string(keymap::live_map_corner_word(k.live_map_corner)) + "  >", "Live map corner: where it is on the screen");
                 debug_row(kLiveMapOpacityRow, "Live map opacity", "<  " + std::to_string(k.live_map_opacity) + " %  >", "Live map opacity: how see-through it is (40 to 100 %)");
-                debug_row(kLiveMapNameRow, "Live map name", on_off(k.live_map_name != 0), "Live map name: the floor's name in a bar along its top");
+                debug_row(kLiveMapNameRow, "Live map title", on_off(k.live_map_name != 0), "Live map name: the floor's name in a bar along its top");
                 debug_row(kLiveMapPaperRow, "Live map paper", std::string(k.live_map_paper ? "<  shown  >" : "<  hidden  >"), "Live map paper: the paper sheet behind the map, or the drawing alone");
-                debug_row(kLiveMapNotesRow, "Live map note strips", std::string(k.live_map_notes ? "<  shown  >" : "<  hidden  >"), "Live map note strips: the strip of note paper at each note and point of interest (their names stay)");
-                debug_row(kLiveMapSavesRow, "Live map survival points", std::string(k.live_map_saves ? "<  all  >" : "<  found  >"), "Live map survival points: once he has been near them, or every one the game marks");
-                debug_row(kLiveMapLabelsRow, "Live map notes' names", on_off(k.live_map_labels != 0), "Live map notes' names: each point's name beside its note (\"Table 9\", \"Kitchen\"), as the map screen names it");
+                debug_row(kLiveMapNotesRow, "Live map note slips", std::string(k.live_map_notes ? "<  shown  >" : "<  hidden  >"), "Live map note strips: the strip of note paper at each note and point of interest (their names stay)");
+                debug_row(kLiveMapSavesRow, "Live map save points", std::string(k.live_map_saves ? "<  all  >" : "<  found  >"), "Live map survival points: once he has been near them, or every one the game marks");
+                debug_row(kLiveMapLabelsRow, "Live map place names", on_off(k.live_map_labels != 0), "Live map notes' names: each point's name beside its note (\"Table 9\", \"Kitchen\"), as the map screen names it");
                 if (k.live_map_labels) {
                     debug_row(kLiveMapLabelLookRow0, "Names' size", "<  " + live_map_label_text(0) + "  >", "Live map names' size: small, normal, large or huge");
                     debug_row(kLiveMapLabelLookRow0 - 1, "Names' colour", "<  " + live_map_label_text(1) + "  >", "Live map names' colour: paper, white, yellow, orange, green or cyan");
                     debug_row(kLiveMapLabelLookRow0 - 2, "Names' style", "<  " + live_map_label_text(2) + "  >", "Live map names' style: on a dark band, outlined, or with a shadow");
                     debug_row(kLiveMapLabelLookRow0 - 3, "Names shown", "<  " + live_map_label_text(3) + "  >", "Live map names shown: every one on the sheet, or only those within so many metres of the hero");
                 }
-                debug_row(kLiveMapShowRow, "Live map shows", std::string(k.live_map_show ? "<  moving  >" : "<  always  >"), "Live map shows: while the hero moves, or always");
+                debug_row(kLiveMapShowRow, "Show the live map", std::string(k.live_map_show ? "<  moving  >" : "<  always  >"), "Live map shows: while the hero moves, or always");
                 if (k.live_map_show)
-                    debug_row(kLiveMapStaysRow, "Live map stays", "<  " + std::to_string(k.live_map_after) + " s  >", "Live map stays: the seconds it stays once he stops");
-                debug_row(kLiveMapScenesRow, "Live map in scenes", on_off(k.live_map_events != 0), "Live map in scenes: also while the game plays a scene");
-                debug_row(kLiveMapCarRow, "Live map driving", on_off(k.live_map_car != 0), "Live map driving: also while driving");
+                    debug_row(kLiveMapStaysRow, "Live map stays for", "<  " + std::to_string(k.live_map_after) + " s  >", "Live map stays: the seconds it stays once he stops");
+                debug_row(kLiveMapScenesRow, "Live map in cutscenes", on_off(k.live_map_events != 0), "Live map in scenes: also while the game plays a scene");
+                debug_row(kLiveMapCarRow, "Live map while driving", on_off(k.live_map_car != 0), "Live map driving: also while driving");
                 debug_row(kLiveMapTurnRow, "Live map turns", std::string(k.live_map_turn ? "<  with the hero  >" : "<  north up  >"), "Live map turns: with the hero, or north up");
-                debug_row(kLiveMapAllRow, "Live map floor parts", std::string(livemap::g_all ? "<  every part  >" : "<  found  >"),
+                debug_row(kLiveMapAllRow, "Live map rooms", std::string(livemap::g_all ? "<  every part  >" : "<  found  >"),
                           "Live map floor parts: the parts found (as the game's map screen), or every part of the floor");
             }
             g_menu.set_recomp_rows(static_cast<int>(v.recomp_rows.size()));
@@ -4964,25 +4969,25 @@ void native_option_rows() {
     const auto command = [](Command c) { return [c](int d) { menu_command(c, d); }; };
     const auto toggle_to = [](Command c, std::function<int()> get) { return [c, get](int v) { if (get() != v) menu_command(c, 1); }; };
     // Display
-    spin("Resolution", "Internal resolution", [] { return g_scale_next == keymap::kScaleAuto ? std::string("AUTO") : std::to_string(g_scale_next) + "x"; },
+    spin("Resolution", "How sharp the 3D picture is drawn", [] { return g_scale_next == keymap::kScaleAuto ? std::string("AUTO") : std::to_string(g_scale_next) + "x"; },
          command(Command::scale));
-    spin("Hold full speed", "A lower resolution step while the graphics card cannot keep up; never higher than chosen", [] { return std::string(g_keys.steady_speed ? "ON" : "OFF"); },
+    spin("Keep full speed", "Lowers the resolution one step while the graphics card cannot keep up", [] { return std::string(g_keys.steady_speed ? "ON" : "OFF"); },
          [](int) { set_steady_speed(!g_keys.steady_speed); });
-    spin("Graphics API", "Vulkan or Direct3D 12, at the next start (Vulkan allows more than 4x)", [] {
+    spin("Graphics API", "Vulkan or Direct3D 12, from the next start. Above 4x needs Vulkan", [] {
             const std::string now = ps2::graphics_api();
             if (g_keys.graphics_api == 1) return std::string("VULKAN");
             if (g_keys.graphics_api == 2) return std::string("DIRECT3D 12");
             return now == "Vulkan" ? std::string("AUTO (VULKAN)") : std::string("AUTO (DIRECT3D 12)");
         }, command(Command::graphics_api));
-    spin("Frame generation", "Pictures between the game's steps (at 20, 30 or 60 a second): between the last two (smooth), carried on (predict), or carried on while the move is steady and between them where it changes (follow)", [] {
+    spin("Frame generation", "Adds pictures between the game's own. Smooth: cleanest, a little later. Predict: no delay. Follow: a mix of both", [] {
             static const char *const kNames[] = {"OFF", "SMOOTH", "PREDICT", "FOLLOW"};
             return std::string(kNames[std::clamp(g_keys.frame_generation, 0, 3)]);
         }, command(Command::frame_generation));
-    spin("Pictures a second", "With frame generation: how many pictures a second are shown (the game's 60, or 120 to 240, or no limit)", [] {
+    spin("Frame rate limit", "The most pictures a second with frame generation on", [] {
             const std::string n = g_keys.fps_limit <= 0 ? std::string("NO LIMIT") : std::to_string(g_keys.fps_limit);
             return g_keys.frame_generation || g_keys.fps_limit == 60 ? n : n + " (FRAME GENERATION IS OFF)";   // v0.10.9: above 60 it needs it
         }, command(Command::fps_limit));
-    spin("Window size", "The window's size", [] {
+    spin("Window size", "The size of the game's window", [] {
             if (!g_window || (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN)) return std::string("FULL SCREEN");
             int ww = 0, wh = 0;
             SDL_GetWindowSize(g_window, &ww, &wh);
@@ -4996,81 +5001,82 @@ void native_option_rows() {
     for (const recomp::Section &sec : recomp::sections())
         if (sec.aspect169 && sec.live) {
             const auto get = [] { return ps2::g_options.widescreen ? 0 : 1; };
-            pick("Widescreen 16:9", "The game's picture in 16:9", {"ON", "OFF"}, get, toggle_to(Command::widescreen, get));
+            pick("Widescreen 16:9", "A 16:9 picture instead of 4:3", {"ON", "OFF"}, get, toggle_to(Command::widescreen, get));
             break;
         }
     {
         const auto get = [] { return g_keys.integer_scale ? 0 : 1; };
-        pick("Whole-number scaling", "Even pixel rows, borders", {"ON", "OFF"}, get, toggle_to(Command::integer_scale, get));
+        pick("Integer scaling", "Every pixel row the same height; may leave borders", {"ON", "OFF"}, get, toggle_to(Command::integer_scale, get));
     }
     {
         const auto get = [] { return g_keys.pause_unfocused ? 0 : 1; };
-        pick("Pause in background", "Wait while in the background", {"ON", "OFF"}, get, toggle_to(Command::pause_unfocused, get));
+        pick("Pause in background", "The game waits while another window is in front", {"ON", "OFF"}, get, toggle_to(Command::pause_unfocused, get));
     }
     {
         const auto get = [] { return g_keys.menu_game_runs ? 0 : 1; };
-        pick("Game runs behind F1", "The game goes on in the F1 menu", {"ON", "OFF"}, get, toggle_to(Command::menu_game_runs, get));
+        pick("Game runs behind this menu", "The game goes on while the F1 menu is open", {"ON", "OFF"}, get, toggle_to(Command::menu_game_runs, get));
     }
-    spin("Menu look", "The F1 menu's look", [] {
+    spin("Menu style", "The look of the F1 menu", [] {
             static const char *const kSkins[] = {"HAZARD", "JAPANESE", "GAME"};
             return std::string(kSkins[std::clamp(quickmenu::skin(), 0, 2)]);
         }, [](int d) {
             const int n = quickmenu::game_font_loaded() ? 3 : 2;
             for (int k = 0; k < (d > 0 ? 1 : n - 1); ++k) menu_command(Command::menu_skin, 1);
         });
-    spin("Pop-up size", "Achievements, notes, keys", [] {
+    spin("Pop-up size", "The size of achievements, notes and key hints", [] {
             static const char *const kSizes[] = {"SMALL", "NORMAL", "LARGE", "HUGE"};
             return std::string(kSizes[std::clamp(g_keys.popup_size, 0, 3)]);
         }, command(Command::popup_size));
     // Picture
-    spin("Upscale filter", "How the picture is enlarged", [] {
+    spin("Upscale filter", "How the picture is enlarged to the window (F2)", [] {
             static const char *const kFilters[] = {"RAW", "SOFT", "SHARP", "FSR 1"};
             return std::string(kFilters[std::clamp(g_look / 2, 0, 3)]);
         }, [](int d) { cycle_look(d); });
-    spin("Field of view", "How wide the camera sees, in degrees across", [] {
+    spin("Field of view", "How wide the camera sees, in degrees", [] {
             const int game = keymap::game_field_of_view(ps2::g_options.widescreen);
             return g_keys.field_of_view <= 0 ? std::to_string(game) + "\xC2\xB0 (PS2)" : std::to_string(g_keys.field_of_view) + "\xC2\xB0";
         }, command(Command::field_of_view));
-    spin("Anti-aliasing", "Smooth edges", [] {
+    spin("Anti-aliasing", "Smooths jagged edges", [] {
             static const char *const kAa[] = {"OFF", "EDGES", "SMAA LOW", "SMAA MEDIUM", "SMAA HIGH", "SMAA ULTRA", "FXAA", "SUPERSAMPLING"};
             return std::string(kAa[std::clamp(g_keys.smaa ? 1 + g_keys.smaa : (g_look & 1) ? 1 : 0, 0, 7)]);
         }, command(Command::antialias));
-    spin("Sharpen", "Contrast-adaptive sharpening", [] {
+    spin("Sharpen", "Brings out fine detail", [] {
             static const char *const kLevels[] = {"OFF", "LOW", "MEDIUM", "HIGH"};
             return std::string(kLevels[std::clamp(g_keys.sharpen, 0, 3)]);
         }, command(Command::sharpen));
-    spin("Text and menus", "The filter of 2D art and text", [] {
+    spin("Text and menu filter", "How the game's texts and 2D art are smoothed", [] {
             static const char *const kSharp[] = {"SOFT", "SHARP", "SHARPEST"};
             return std::string(kSharp[std::clamp(g_sharp_next, 0, 2)]);
         }, command(Command::sharp_2d));
-    spin("Cutscene bars", "Black bars: how opaque", [] {
+    spin("Cutscene black bars", "How dark the black bars in cutscenes are", [] {
             const int b = std::clamp(g_keys.black_bars, 0, 100) / 10 * 10;
             return b == 0 ? std::string("OFF") : std::to_string(b) + " %";
         }, command(Command::black_bars));
     {
         const auto get = [] { return g_keys.wet_look ? 0 : 1; };
-        pick("Wet look", "The hero darkens when soaked", {"ON", "OFF"}, get, toggle_to(Command::wet_look, get));
+        pick("Wet clothes", "Clothes darken as they get soaked", {"ON", "OFF"}, get, toggle_to(Command::wet_look, get));
         // v0.10.29: the distance fog
-        spin("Distance fog", "The game's haze far away: as made, half or none", [] { return std::string(g_keys.fog == 2 ? "OFF" : g_keys.fog == 1 ? "LIGHT" : "GAME"); },
+        spin("Distance fog", "The game's haze in the distance: full, light or off", [] { return std::string(g_keys.fog == 2 ? "OFF" : g_keys.fog == 1 ? "LIGHT" : "GAME"); },
              [](int d) { set_fog_mode((g_keys.fog + (d < 0 ? 2 : 1)) % 3); });
         // v0.10.29: the wet sheen
-        spin("Wet sheen", "Soaked clothes glisten in the light", [] { return std::string(g_keys.wet_sheen ? "ON" : "OFF"); }, [](int) { set_wet_sheen(!g_keys.wet_sheen); });
+        spin("Wet shine", "Soaked clothes shine in the light", [] { return std::string(g_keys.wet_sheen ? "ON" : "OFF"); }, [](int) { set_wet_sheen(!g_keys.wet_sheen); });
         // v0.10.63: the hand lamps
         if (lens_rain::knows_when())
-            spin("Rain", "Improved: finer and denser, with rings on the ground; or the game's own streaks", [] { return std::string(g_keys.rain_look ? "IMPROVED" : "GAME"); },
+            spin("Rain", "Improved: finer, denser rain with rings on the ground. Game: the original streaks", [] { return std::string(g_keys.rain_look ? "IMPROVED" : "GAME"); },
                  [](int) { set_rain_look(!g_keys.rain_look); });
         if (ps2::hand_light_available())
-            spin("Hand light", "The flashlight and the lanterns: a soft light, or the game's flat patch", [] { return std::string(g_keys.hand_light ? "SOFT" : "GAME"); },
+            spin("Flashlight and lanterns", "Soft: a natural beam. Game: the original flat patch of light", [] { return std::string(g_keys.hand_light ? "SOFT" : "GAME"); },
                  [](int) { set_hand_light_mode(!g_keys.hand_light); });
         // v0.10.62: the crowd's cut-out people
         if (crowd_cards_available())
-            spin("Crowd cut-outs", "The far crowd's flat people: upright, or facing the camera as the game draws them", [] { return std::string(g_keys.crowd_cards ? "UPRIGHT" : "FACE CAMERA"); },
+            spin("Distant crowd", "The flat people far away: standing upright, or always facing the camera", [] { return std::string(g_keys.crowd_cards ? "UPRIGHT" : "FACE CAMERA"); },
                  [](int) { set_crowd_cards_mode(!g_keys.crowd_cards); });
     }
     {
-        spin("Lens rain", "Water on the camera when it rains: how much", [] { return nopt::upper(keymap::lens_rain_word(lens_rain::level())); }, command(Command::lens_rain));
-        spin("Lens: things near", "Water, steam, smoke, dust, blown snow and fire near the camera reach the lens", [] { return std::string(g_keys.lens_splash ? "ON" : "OFF"); }, command(Command::lens_splash));
-        spin("Lens drops", "How big the drops on the camera are", [] { return nopt::upper(keymap::lens_size_word(g_keys.lens_size)); }, command(Command::lens_size));
+        spin("Rain on the camera", "Drops and snow on the screen while he is out in them: how much", [] { return nopt::upper(keymap::lens_rain_word(lens_rain::level())); }, command(Command::lens_rain));
+        spin("Splashes on the camera", "Water, steam, dust, snow and fire close by reach the camera too", [] { return std::string(g_keys.lens_splash ? "ON" : "OFF"); }, command(Command::lens_splash));
+        spin("Weather on map and HUD", "The map's paper gets wet, snow settles on it and the compass, a fire dries them", [] { return std::string(g_keys.ui_weather ? "ON" : "OFF"); }, command(Command::ui_weather));
+        spin("Drop size", "The size of the drops on the camera", [] { return nopt::upper(keymap::lens_size_word(g_keys.lens_size)); }, command(Command::lens_size));
     }
     // Sound
     spin("Master volume", "The volume of the game", [] {
@@ -5078,22 +5084,22 @@ void native_option_rows() {
             return v == 0 ? std::string("MUTE") : std::to_string(v) + " %";
         }, command(Command::master_volume));
     {
-        spin("Reverb", "The place's: the echo of the room, street or tunnel he is in; the game's own; or none", [] { return std::string(g_keys.reverb == 2 ? "THE PLACE'S" : g_keys.reverb ? "THE GAME'S" : "OFF"); },
+        spin("Reverb", "Room: the echo of the place he is in. Game: the original. Or none", [] { return std::string(g_keys.reverb == 2 ? "ROOM" : g_keys.reverb ? "GAME" : "OFF"); },
              command(Command::reverb));
     }
     // v0.10.29: how the sound chip reads its voices between their samples
-    spin("Sound quality", "High: voices read on a curve (clearer, less harsh); Original: the PS2's straight line",
+    spin("Sound quality", "High: clearer voices. Original: as on the PS2",
          [] { return std::string(g_keys.sound_quality ? "HIGH" : "ORIGINAL"); }, [](int) {
              g_keys.sound_quality = !g_keys.sound_quality;
              ps2::set_sound_quality(g_keys.sound_quality);
              rewrite_keys_file([](const std::string &t) { return keymap::with_sound_quality(t, g_keys.sound_quality); }, "sound quality");
              set_notice(g_keys.sound_quality ? "Sound quality: high (cubic interpolation)" : "Sound quality: original (linear interpolation)");
          });
-    spin("3D sound", "Wide: wider for speakers; Headphones: the sound out of the head, with the room's echoes",   // v0.10.35
+    spin("3D sound", "Wide: for speakers. Headphones: the sound comes from around you",   // v0.10.35
          [] { return std::string(g_keys.sound_space == 2 ? "HEADPHONES" : g_keys.sound_space == 1 ? "WIDE" : "OFF"); }, command(Command::sound_space));
     if (ps2::subtitles_available() && subtitles_jp::loaded()) {
         const auto get = [] { return g_keys.subtitles_jp ? 1 : 0; };
-        pick("Subtitles", "The voiced lines' text", {"ENGLISH", "JAPANESE"}, get, toggle_to(Command::subtitles, get));
+        pick("Subtitles", "The language of the spoken lines' text", {"ENGLISH", "JAPANESE"}, get, toggle_to(Command::subtitles, get));
     }
     // Controls
     // rawdanger-recomp v0.10.28: the keys page (keyboard, mouse and controller buttons) from the game's own list
@@ -5110,61 +5116,65 @@ void native_option_rows() {
         pick("Mouse look", "The mouse turns the camera", {"ON", "OFF"}, get, toggle_to(Command::mouse_look, get));
         if (ps2::camera_orbit_available()) {
             const auto get_orbit = [] { return g_keys.camera_orbit ? 0 : 1; };
-            pick("Camera up/down", "Circles the hero, or tilts as on the PS2", {"ORBIT", "PS2"}, get_orbit, toggle_to(Command::camera_orbit, get_orbit));
+            pick("Camera up / down", "Orbit: the camera circles him. PS2: it tilts up and down", {"ORBIT", "PS2"}, get_orbit, toggle_to(Command::camera_orbit, get_orbit));
         }
         if (ps2::free_camera_available()) {
             const auto get_free = [] { return g_keys.free_camera ? 1 : 0; };
-            pick("Fixed cameras", "Off: your camera in every place", {"ON", "OFF"}, get_free, toggle_to(Command::free_camera, get_free));
+            pick("Fixed cameras", "On: the game's fixed shots. Off: your own camera everywhere", {"ON", "OFF"}, get_free, toggle_to(Command::free_camera, get_free));
         }
         if (ps2::first_view_available()) {   // v0.10.32 (v0.10.33: the camera's words are enough, the host call is not needed)
-            spin("First-person view", "How wide the view is while looking (Triangle / right mouse)", [] {
+            spin("First-person field of view", "How wide the view is while looking around (Triangle / right mouse)", [] {
                     const int game = keymap::game_field_of_view(ps2::g_options.widescreen);
                     return g_keys.first_person_fov <= 0 ? std::to_string(game) + "\xC2\xB0 (PS2)" : std::to_string(g_keys.first_person_fov) + "\xC2\xB0";
                 }, command(Command::first_person_fov));
             const auto get_body = [] { return g_keys.first_person_body ? 0 : 1; };
-            pick("Body in first person", "See the hero's own body and legs when looking down", {"ON", "OFF"}, get_body, toggle_to(Command::first_person_body, get_body));
+            pick("Body in first person", "See his body and legs when looking down", {"ON", "OFF"}, get_body, toggle_to(Command::first_person_body, get_body));
         }
         if (ps2::drive_steer_available()) {   // v0.10.33
             const auto get_steer = [] { return g_keys.drive_steer ? 0 : 1; };
-            pick("Car steering", "W drives where the car points, A / D turn it; off: the stick picks the way from the camera (PS2)", {"CAR", "CAMERA"}, get_steer, toggle_to(Command::drive_steer, get_steer));
+            pick("Car steering", "Car: W drives ahead, A / D turn. Camera: the stick points where to go, as on the PS2", {"CAR", "CAMERA"}, get_steer, toggle_to(Command::drive_steer, get_steer));
         }
         if (ps2::drive_back_available()) {   // v0.10.32
             const auto get_back = [] { return g_keys.drive_back ? 0 : 1; };
-            pick("Stick back reverses the car", "Pulling the stick back brakes and backs the car up (the game's Square); off: it turns the car round", {"ON", "OFF"}, get_back, toggle_to(Command::drive_back, get_back));
+            pick("Stick back reverses the car", "On: S brakes, then backs up. Off: it turns the car round, as on the PS2", {"ON", "OFF"}, get_back, toggle_to(Command::drive_back, get_back));
+        }
+        if (ps2::drive_steer_available()) {   // v0.10.68
+            const auto get_row = [] { return g_keys.boat_steer ? 0 : 1; };
+            pick("Rowing", "Hold: W keeps rowing, A / D turn, S backs up. PS2: one press of Cross is one stroke", {"HOLD", "PS2"}, get_row, toggle_to(Command::boat_steer, get_row));
         }
         if (ps2::head_follow_available()) {
             const auto get_head = [] { return g_keys.head_follow ? 0 : 1; };
-            pick("Head follows camera", "The hero looks where you look", {"ON", "OFF"}, get_head, toggle_to(Command::head_follow, get_head));
+            pick("Head follows camera", "His head turns to where you look", {"ON", "OFF"}, get_head, toggle_to(Command::head_follow, get_head));
             const auto get_anim = [] { return g_keys.anim_layers ? 0 : 1; };
-            pick("Body language", "Breath, shivers, leans, glances, coat sway, a bust's and long hair's swing", {"ON", "OFF"}, get_anim, toggle_to(Command::anim_layers, get_anim));
+            pick("Body language", "Breathing, shivering, leaning, glances, and the sway of clothes and hair", {"ON", "OFF"}, get_anim, toggle_to(Command::anim_layers, get_anim));
         }
-        spin("Mouse speed", "How far the camera turns", [] {
+        spin("Mouse speed", "How fast the mouse turns the camera", [] {
                 char t[16];
                 std::snprintf(t, sizeof t, "%.1f", std::clamp(std::round(g_keys.look_speed * 5.0) / 5.0, 0.2, 4.0));
                 return std::string(t);
             }, command(Command::mouse_speed));
         const auto get_x = [] { return (g_keys.mouse_invert & 1) ? 1 : 0; };
-        pick("Mouse left/right", "The mouse's left and right", {"NORMAL", "INVERTED"}, get_x, toggle_to(Command::mouse_invert_x, get_x));
-        spin("Mouse wheel", "What the wheel does: walk / run, camera zoom, field of view", [] { return std::string(g_keys.mouse_wheel == 1 ? "ZOOM" : g_keys.mouse_wheel == 2 ? "FOV" : "WALK / RUN"); },
+        pick("Mouse left / right", "Which way the camera turns with the mouse", {"NORMAL", "INVERTED"}, get_x, toggle_to(Command::mouse_invert_x, get_x));
+        spin("Mouse wheel", "What the wheel changes: his pace, the camera's distance or the field of view", [] { return std::string(g_keys.mouse_wheel == 1 ? "ZOOM" : g_keys.mouse_wheel == 2 ? "FOV" : "WALK / RUN"); },
              [](int d) { menu_command(Command::mouse_wheel, d); });
         const auto get_y = [] { return (g_keys.mouse_invert & 2) ? 1 : 0; };
-        pick("Mouse up/down", "The mouse's up and down", {"NORMAL", "INVERTED"}, get_y, toggle_to(Command::mouse_invert, get_y));
+        pick("Mouse up / down", "Which way the camera tilts with the mouse", {"NORMAL", "INVERTED"}, get_y, toggle_to(Command::mouse_invert, get_y));
     }
     if (std::getenv("PS2_PROMPT_FONT_KEY")) {
         const auto get = [] { return g_keys.key_prompts ? 0 : 1; };
-        pick("Key names in texts", "Your keys in the game's texts", {"ON", "OFF"}, get, toggle_to(Command::key_prompts, get));
+        pick("Your keys in texts", "The game's texts name your keys instead of PlayStation buttons", {"ON", "OFF"}, get, toggle_to(Command::key_prompts, get));
     }
     {
         const auto get = [] { return g_keys.keys_on_screen ? 0 : 1; };
-        pick("Keys on screen", "Your keys at the left (F10)", {"ON", "OFF"}, get, toggle_to(Command::keys_on_screen, get));
+        pick("Keys on screen", "A list of your keys at the left (F10)", {"ON", "OFF"}, get, toggle_to(Command::keys_on_screen, get));
 
     // v0.10.28: rows with no painted words (the window draws their words, layer_texts): the rest of the F1 settings, and the Debug tab
     {
-        spin("Overscan crop", "Trims the edges of the picture", [] {
+        spin("Overscan crop", "Cuts off the rough edges of the PS2's picture", [] {
                 static const char *const kCrop[] = {"OFF", "3%", "5%", "7%", "10%"};
                 return std::string(kCrop[std::clamp(g_overscan, 0, 4)]);
             }, command(Command::overscan));
-        spin("Ambient occlusion", "Shading in corners and under things", [] {
+        spin("Ambient occlusion", "Soft shading in corners and under things", [] {
                 static const char *const kLevels[] = {"OFF", "LIGHT", "STRONG", "HIGH"};
                 return std::string(kLevels[std::clamp(ps2::ambient_occlusion(), 0, 3)]);
             }, command(Command::ambient_occlusion));
@@ -5182,60 +5192,60 @@ void native_option_rows() {
                     }, command(kCommands[k]));
         }
         if (blur_section() >= 0)
-            spin("PS2 filter", "The game's own picture filter", [] { return std::string(post_filter_on() ? "ON" : "OFF"); }, command(Command::game_blur));
+            spin("PS2 picture filter", "The game's original glow, tint and haze", [] { return std::string(post_filter_on() ? "ON" : "OFF"); }, command(Command::game_blur));
         // v0.10.28: the live map
         // v0.10.29: softer character lighting
-        spin("Character light", "The game's lights, turning gently into the shade", [] { return std::string(g_keys.char_light ? "SOFT" : "GAME"); },
+        spin("Character lighting", "Soft: the light fades gently into shade. Game: as on the PS2", [] { return std::string(g_keys.char_light ? "SOFT" : "GAME"); },
              [](int) { set_char_light(!g_keys.char_light); });
         // v0.10.29: the rim light
-        spin("Rim light", "The characters' edges lit from behind and the side", [] { return std::string(g_keys.rim_light == 2 ? "STRONG" : g_keys.rim_light == 1 ? "SOFT" : "OFF"); },
+        spin("Rim light", "A thin light along the characters' edges", [] { return std::string(g_keys.rim_light == 2 ? "STRONG" : g_keys.rim_light == 1 ? "SOFT" : "OFF"); },
              [](int d) { set_rim_light((g_keys.rim_light + (d < 0 ? 2 : 1)) % 3); });
         // v0.10.29: the dynamic HUD
         if (ps2::hud_fade_known()) {
-            spin("HUD shows", "Always, while moving, only when it tells something (wet, cold, hurt), or never",
+            spin("Show the HUD", "Always, while he moves, only when he is wet, cold or hurt, or never",
                  [] { return nopt::upper(keymap::hud_word(g_keys.hud_show)); }, [](int d) { set_hud_show(g_keys.hud_show + d); });
-            spin("HUD stays", "Seconds it stays once he stops, or once nothing needs it", [] { return std::to_string(g_keys.hud_after) + " S"; },
+            spin("HUD stays for", "How long it stays once it is no longer needed", [] { return std::to_string(g_keys.hud_after) + " S"; },
                      [](int d) { set_hud_after(d); });
         }
         // v0.10.29: the HUD's shape in widescreen
         if (ps2::hud_fade_known())
-            spin("HUD shape", "In widescreen: as on a 4:3 screen, or stretched", [] { return std::string(g_keys.hud_shape ? "4:3" : "STRETCHED"); },
+            spin("HUD shape", "In widescreen: 4:3 keeps the round icons round", [] { return std::string(g_keys.hud_shape ? "4:3" : "STRETCHED"); },
                  [](int) { set_hud_shape(!g_keys.hud_shape); });
-        spin("Live map", "The map in a corner (M opens it)", [] { return nopt::upper(keymap::live_map_size_word(g_keys.live_map)); },
+        spin("Live map", "A small map in a corner (M opens it)", [] { return nopt::upper(keymap::live_map_size_word(g_keys.live_map)); },
              [](int d) { set_live_map(4, d); });
-        spin("Live map scale", "1:1 is the map screen's own", [] { return std::string(g_keys.live_map_zoom == 1 ? "1:1" : g_keys.live_map_zoom == 2 ? "3/4" : "1/2"); },
+        spin("Live map scale", "1:1 is the scale of the game's map screen", [] { return std::string(g_keys.live_map_zoom == 1 ? "1:1" : g_keys.live_map_zoom == 2 ? "3/4" : "1/2"); },
              [](int d) { set_live_map(1, d); });
-        spin("Live map shows", "While moving, or always", [] { return std::string(g_keys.live_map_show ? "MOVING" : "ALWAYS"); },
+        spin("Show the live map", "Only while he moves, or always", [] { return std::string(g_keys.live_map_show ? "MOVING" : "ALWAYS"); },
              [](int d) { set_live_map(6, d); });
-        spin("Live map stays", "Seconds it stays once he stops", [] { return std::to_string(g_keys.live_map_after) + " S"; },
+        spin("Live map stays for", "How long it stays once he stops", [] { return std::to_string(g_keys.live_map_after) + " S"; },
                  [](int d) { set_live_map(7, d); });
-        spin("Live map in scenes", "Also while the game plays a scene", [] { return std::string(g_keys.live_map_events ? "ON" : "OFF"); },
+        spin("Live map in cutscenes", "Show it in cutscenes too", [] { return std::string(g_keys.live_map_events ? "ON" : "OFF"); },
              [](int d) { set_live_map(8, d); });
-        spin("Live map driving", "Also while driving", [] { return std::string(g_keys.live_map_car ? "ON" : "OFF"); },
+        spin("Live map while driving", "Show it while driving too", [] { return std::string(g_keys.live_map_car ? "ON" : "OFF"); },
              [](int d) { set_live_map(9, d); });
-        spin("Live map turns", "With the hero, or north up", [] { return std::string(g_keys.live_map_turn ? "PLAYER" : "NORTH"); },
+        spin("Live map turns", "With the player, or north always up", [] { return std::string(g_keys.live_map_turn ? "PLAYER" : "NORTH"); },
              [](int d) { set_live_map(5, d); });
-        spin("Live map corner", "Where the live map is", [] { return nopt::upper(keymap::live_map_corner_word(g_keys.live_map_corner)); },
+        spin("Live map corner", "Where it is on the screen", [] { return nopt::upper(keymap::live_map_corner_word(g_keys.live_map_corner)); },
              [](int d) { set_live_map(2, d); });
         // v0.10.57: the rest of the live map's settings, out of Settings > Debug
-        spin("Live map opacity", "How see-through the live map is", [] { return std::to_string(g_keys.live_map_opacity) + " %"; },
+        spin("Live map opacity", "How solid it is", [] { return std::to_string(g_keys.live_map_opacity) + " %"; },
              [](int d) { set_live_map(3, d); });
-        spin("Live map name", "The floor's name in a bar along its top", [] { return std::string(g_keys.live_map_name ? "ON" : "OFF"); },
+        spin("Live map title", "The area's name along its top", [] { return std::string(g_keys.live_map_name ? "ON" : "OFF"); },
              [](int d) { set_live_map(10, d); });
-        spin("Live map notes", "Each point's name beside its note", [] { return std::string(g_keys.live_map_labels ? "NAMED" : "PLAIN"); },
+        spin("Live map place names", "Names beside the marked places", [] { return std::string(g_keys.live_map_labels ? "NAMED" : "PLAIN"); },
              [](int d) { set_live_map(11, d); });
-        spin("Live map paper", "The paper sheet behind the map, or the drawing alone", [] { return std::string(g_keys.live_map_paper ? "SHOWN" : "HIDDEN"); },
+        spin("Live map paper", "The sheet of paper behind the map, or the drawing alone", [] { return std::string(g_keys.live_map_paper ? "SHOWN" : "HIDDEN"); },
              [](int d) { set_live_map(16, d); });
-        spin("Live map note strips", "The strip of note paper at each note and point of interest", [] { return std::string(g_keys.live_map_notes ? "SHOWN" : "HIDDEN"); },
+        spin("Live map note slips", "The slip of paper at each marked place", [] { return std::string(g_keys.live_map_notes ? "SHOWN" : "HIDDEN"); },
              [](int d) { set_live_map(18, d); });
-        spin("Live map saves", "Survival points once he has been near them, or every one", [] { return std::string(g_keys.live_map_saves ? "ALL" : "FOUND"); },
+        spin("Live map save points", "Every save point, or only those he has been near", [] { return std::string(g_keys.live_map_saves ? "ALL" : "FOUND"); },
              [](int d) { set_live_map(17, d); });
         {   // v0.10.64 (v0.10.65: always there: the list is made once)
             static const char *const kLook[4][2] = {{"Names size", "How big the points' names are"}, {"Names colour", "The colour of the points' names"},
                                                     {"Names style", "On a dark band, outlined, or with a shadow"}, {"Names shown", "Every name on the sheet, or only those near the hero"}};
             for (int n = 0; n < 4; ++n) spin(kLook[n][0], kLook[n][1], [n] { return nopt::upper(live_map_label_text(n)); }, [n](int d) { set_live_map(12 + n, d); });
         }
-        spin("Live map floor parts", "Every part of the floor, or the parts found (as the game's map screen)", [] { return std::string(livemap::g_all ? "EVERY PART" : "FOUND"); },
+        spin("Live map rooms", "The whole floor, or only the parts he has found", [] { return std::string(livemap::g_all ? "EVERY PART" : "FOUND"); },
              [](int) {
                  livemap::g_all = !livemap::g_all;
                  set_notice(livemap::g_all ? "Live map: every part of each floor" : "Live map: the parts found, as the game's map screen");
@@ -5244,11 +5254,11 @@ void native_option_rows() {
         unsigned packs = 0, pictures = 0, dumped = 0, streamed = 0;
         if (g_gpu_present && ps2::texture_replacing()) ps2::texture_counts(packs, pictures, dumped, streamed);
         if (packs)
-            spin("Texture packs", "Replaced pictures (textures)", [] { return std::string(ps2::texture_packs() ? "ON" : "OFF"); },
+            spin("Texture packs", "Use replacement textures", [] { return std::string(ps2::texture_packs() ? "ON" : "OFF"); },
                  [](int) { set_texture_packs_saved(!ps2::texture_packs()); });
 #endif
         if (text_voice::available())
-            spin("Extra voices", "Voices for the silent lines", [] { return std::string(g_keys.ai_voices ? "ON" : "OFF"); },
+            spin("Extra voices", "Voices for the lines the game leaves silent", [] { return std::string(g_keys.ai_voices ? "ON" : "OFF"); },
                  command(Command::ai_voices));
         spin("Debug tools", "Test switches and logs", [] { return std::string("OPEN"); },
              [](int) {
@@ -5346,13 +5356,13 @@ void steady_speed_step(double pictures, double busy) {
 void set_steady_speed(bool on) {
     g_keys.steady_speed = on ? 1 : 0;
     rewrite_keys_file([](const std::string &t) { return keymap::with_steady_speed(t, g_keys.steady_speed); }, "hold full speed");
-    set_notice(on ? "Hold full speed: on (a lower resolution step when the card cannot keep up)" : "Hold full speed: off (always the resolution chosen)");
+    set_notice(on ? "Keep full speed: on" : "Keep full speed: off (always the resolution you chose)");
     if (!on) steady_speed_step(60.0, 0.0);
 }
 void set_rain_look(bool improved) {   // v0.10.65
     g_keys.rain_look = improved ? 1 : 0;
     rewrite_keys_file([](const std::string &t) { return keymap::with_rain_look(t, g_keys.rain_look); }, "rain");
-    set_notice(improved ? "Rain: improved" : "Rain: the game's own streaks alone");
+    set_notice(improved ? "Rain: improved" : "Rain: the game's");
 }
 void set_hand_light_mode(bool soft) {
     g_keys.hand_light = soft ? 1 : 0;
@@ -5378,7 +5388,7 @@ void set_char_light(bool soft) {
     g_keys.char_light = soft ? 1 : 0;
     ps2::set_char_light(g_keys.char_light);
     rewrite_keys_file([](const std::string &t) { return keymap::with_char_light(t, g_keys.char_light); }, "character light");
-    g_recomp_note = soft ? "Character light: soft (the game's lights, turning gently into the shade)" : "Character light: as the game lights them";
+    g_recomp_note = soft ? "Character lighting: soft" : "Character lighting: the game's";
     set_notice(g_recomp_note);
 }
 
@@ -5455,8 +5465,8 @@ void set_live_map(int what, int d) {
     g_recomp_note = std::string("Live map: ") + keymap::live_map_size_word(k.live_map) + ", zoom " + std::to_string(k.live_map_zoom) + ", " +
                     keymap::live_map_corner_word(k.live_map_corner) + ", " + std::to_string(k.live_map_opacity) + " %";
     if (what == 16) g_recomp_note = k.live_map_paper ? "Live map paper: shown" : "Live map paper: hidden, the drawing alone";
-    if (what == 18) g_recomp_note = k.live_map_notes ? "Live map note strips: shown" : "Live map note strips: hidden (the names stay)";
-    if (what == 17) g_recomp_note = k.live_map_saves ? "Live map survival points: every one" : "Live map survival points: once he has been near them";
+    if (what == 18) g_recomp_note = k.live_map_notes ? "Live map note slips: shown" : "Live map note slips: hidden (the names stay)";
+    if (what == 17) g_recomp_note = k.live_map_saves ? "Live map save points: all" : "Live map save points: only those he has been near";
     if (what >= 12 && what <= 15) g_recomp_note = std::string("Live map names: ") + live_map_label_text(what - 12);
 }
 
@@ -5586,7 +5596,7 @@ void menu_command(quickmenu::Command c, int step) {
         const int blur = blur_section();
         if (blur < 0) break;
         recomp::toggle(static_cast<std::size_t>(blur), g_recomp_note), sync_jp_textures();
-        set_notice(post_filter_on() ? "PS2 post-processing filter: on (as on the console)" : "PS2 post-processing filter: off");
+        set_notice(post_filter_on() ? "PS2 picture filter: on" : "PS2 picture filter: off");
         break;
     }
     case Command::mouse_look:
@@ -5601,7 +5611,7 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.free_camera = g_keys.free_camera ? 0 : 1;
         ps2::set_free_camera(g_keys.free_camera != 0);
         rewrite_keys_file([](const std::string &t) { return keymap::with_free_camera(t, g_keys.free_camera); }, "fixed cameras");
-        set_notice(g_keys.free_camera ? "Fixed cameras off: the follow camera in every place (from the next place that has one)" : "Fixed cameras on: as on the PS2");
+        set_notice(g_keys.free_camera ? "Fixed cameras: off (from the next place that has one)" : "Fixed cameras: on (as on the PS2)");
         break;
     case Command::anim_layers:
         if (!ps2::head_follow_available()) break;
@@ -5614,7 +5624,7 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.wet_look = g_keys.wet_look ? 0 : 1;
         ps2::set_wet_look_on(g_keys.wet_look != 0);
         rewrite_keys_file([](const std::string &t) { return keymap::with_wet_look(t, g_keys.wet_look); }, "wet look");
-        set_notice(g_keys.wet_look ? "Wet look: on (the hero darkens as the clothes get wet)" : "Wet look: off");
+        set_notice(g_keys.wet_look ? "Wet clothes: on" : "Wet clothes: off");
         break;
     case Command::head_follow:
         if (!ps2::head_follow_available()) break;
@@ -5628,7 +5638,7 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.camera_orbit = g_keys.camera_orbit ? 0 : 1;
         ps2::set_camera_orbit(g_keys.camera_orbit != 0);
         rewrite_keys_file([](const std::string &t) { return keymap::with_camera_orbit(t, g_keys.camera_orbit); }, "camera up / down");
-        set_notice(g_keys.camera_orbit ? "Camera up / down: the camera circles the hero" : "Camera up / down: as on the PS2 (the camera tilts)");
+        set_notice(g_keys.camera_orbit ? "Camera up / down: orbit" : "Camera up / down: PS2 (it tilts)");
         break;
     case Command::mouse_speed: {
         // 0.2 to 4 in steps of 0.2 (Left / Right), round at the ends
@@ -5672,7 +5682,7 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.key_prompts = g_keys.key_prompts ? 0 : 1;
         send_key_prompts();
         rewrite_keys_file([](const std::string &t) { return keymap::with_key_prompts(t, g_keys.key_prompts); }, "key pictures");
-        set_notice(g_keys.key_prompts ? "The game's texts show your keys" : "The game's texts show the PlayStation symbols");
+        set_notice(g_keys.key_prompts ? "Your keys in texts: on" : "Your keys in texts: off (PlayStation buttons)");
         break;
     case Command::subtitles:
         if (!ps2::subtitles_available() || !subtitles_jp::loaded()) break;
@@ -5692,7 +5702,7 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.reverb = (g_keys.reverb + (step < 0 ? 2 : 1)) % 3;
         ps2::set_reverb(g_keys.reverb != 0);
         rewrite_keys_file([](const std::string &t) { return keymap::with_reverb(t, g_keys.reverb); }, "reverb");
-        set_notice(g_keys.reverb == 2 ? "Reverb: the place's (measured round him: rooms, streets, tunnels)" : g_keys.reverb ? "Reverb: the game's own" : "Reverb: off (dry sound)");
+        set_notice(g_keys.reverb == 2 ? "Reverb: room (the echo of the place he is in)" : g_keys.reverb ? "Reverb: the game's" : "Reverb: off");
         break;
     case Command::menu_skin:
         // hazard -> Japanese -> the game's Options look -> the game's pause box (both when the game's font is there) -> hazard
@@ -5700,33 +5710,39 @@ void menu_command(quickmenu::Command c, int step) {
         quickmenu::set_skin(g_keys.menu_skin);
         g_skin_chosen = g_keys.menu_skin;
         rewrite_keys_file([](const std::string &t) { return keymap::with_menu_skin(t, g_keys.menu_skin); }, "menu look");
-        set_notice(g_keys.menu_skin == 3 ? "Menu look: Raw Danger's pause box" : g_keys.menu_skin == 2 ? "Menu look: Raw Danger's Options screen" : g_keys.menu_skin ? "Menu look: Japanese (blue on white)" : "Menu look: hazard (yellow on black)");
+        set_notice(g_keys.menu_skin == 3 ? "Menu style: Raw Danger's pause box" : g_keys.menu_skin == 2 ? "Menu look: Raw Danger's Options screen" : g_keys.menu_skin ? "Menu look: Japanese (blue on white)" : "Menu look: hazard (yellow on black)");
         break;
     case Command::integer_scale:
         g_keys.integer_scale = g_keys.integer_scale ? 0 : 1;
         apply_video_options();
         rewrite_keys_file([](const std::string &t) { return keymap::with_integer_scale(t, g_keys.integer_scale); }, "whole-number scaling");
-        set_notice(std::string("Whole-number scaling: ") + (g_keys.integer_scale ? "on (every console row the same height)" : "off (fills the window)"));
+        set_notice(std::string("Integer scaling: ") + (g_keys.integer_scale ? "on (every console row the same height)" : "off (fills the window)"));
         break;
     case Command::lens_rain: {
         const int level = (lens_rain::level() + (step < 0 ? 3 : 1)) % 4;
         lens_rain::set_level(level);
         g_keys.lens_rain = level;
         rewrite_keys_file([level](const std::string &t) { return keymap::with_lens_rain(t, level); }, "rain on the lens");
-        set_notice(std::string("Rain on the lens: ") + keymap::lens_rain_word(level) + (level ? " (it follows how hard it rains)" : ""));
+        set_notice(std::string("Rain on the camera: ") + keymap::lens_rain_word(level) + (level ? " (it follows how hard it rains)" : ""));
         break;
     }
+    case Command::ui_weather:   // v0.10.68
+        g_keys.ui_weather = !g_keys.ui_weather;
+        lens_rain::set_ui_weather(g_keys.ui_weather != 0);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_ui_weather(t, g_keys.ui_weather); }, "the weather on the map and HUD");
+        set_notice(g_keys.ui_weather ? "Weather on map and HUD: on" : "Weather on map and HUD: off");
+        break;
     case Command::lens_splash:
         g_keys.lens_splash = !g_keys.lens_splash;
         lens_rain::set_splashes(g_keys.lens_splash != 0);
         rewrite_keys_file([](const std::string &t) { return keymap::with_lens_splash(t, g_keys.lens_splash); }, "splashes on the lens");
-        set_notice(g_keys.lens_splash ? "What is near the camera reaches the lens: water, steam, dust, blown snow, a fire's hot air" : "Only the rain and the snow reach the lens");
+        set_notice(g_keys.lens_splash ? "Splashes on the camera: on" : "Splashes on the camera: off (only rain and snow)");
         break;
     case Command::lens_size:   // v0.10.66
         g_keys.lens_size = (g_keys.lens_size + (step < 0 ? 2 : 1)) % 3;
         lens_rain::set_size(g_keys.lens_size);
         rewrite_keys_file([](const std::string &t) { return keymap::with_lens_size(t, g_keys.lens_size); }, "drops on the lens");
-        set_notice(std::string("Drops on the lens: ") + keymap::lens_size_word(g_keys.lens_size));
+        set_notice(std::string("Drop size: ") + keymap::lens_size_word(g_keys.lens_size));
         break;
     case Command::master_volume: {
         // left / right (and Enter: up): 10 % steps
@@ -5741,8 +5757,8 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.first_person_fov = next_field_of_view(g_keys.first_person_fov, step, 1);
         rewrite_keys_file([](const std::string &t) { return keymap::with_first_person_fov(t, g_keys.first_person_fov); }, "first-person field of view");
         const int game = keymap::game_field_of_view(ps2::g_options.widescreen);
-        set_notice(g_keys.first_person_fov <= 0 ? "First-person view: " + std::to_string(game) + " degrees across (as on the PS2)"
-                                                : "First-person view: " + std::to_string(g_keys.first_person_fov) + " degrees across");
+        set_notice(g_keys.first_person_fov <= 0 ? "First-person field of view: " + std::to_string(game) + " degrees (as on the PS2)"
+                                                : "First-person field of view: " + std::to_string(g_keys.first_person_fov) + " degrees");
         break;
     }
     case Command::fog:   // v0.10.33: the F1 rows of the game's Options screen ones
@@ -5776,12 +5792,19 @@ void menu_command(quickmenu::Command c, int step) {
         rewrite_keys_file([](const std::string &t) { return keymap::with_sound_quality(t, g_keys.sound_quality); }, "sound quality");
         set_notice(g_keys.sound_quality ? "Sound quality: high (cubic interpolation)" : "Sound quality: original (linear interpolation)");
         break;
+    case Command::boat_steer:   // v0.10.68
+        if (!ps2::drive_steer_available()) break;
+        g_keys.boat_steer = g_keys.boat_steer ? 0 : 1;
+        ps2::set_boat_steer(g_keys.boat_steer != 0);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_boat_steer(t, g_keys.boat_steer); }, "rowing");
+        set_notice(g_keys.boat_steer ? "Rowing: hold (W rows, A / D turn, S backs up)" : "Rowing: PS2 (one press of Cross is one stroke)");
+        break;
     case Command::drive_steer:   // v0.10.33
         if (!ps2::drive_steer_available()) break;
         g_keys.drive_steer = g_keys.drive_steer ? 0 : 1;
         ps2::set_drive_steer(g_keys.drive_steer != 0);
         rewrite_keys_file([](const std::string &t) { return keymap::with_drive_steer(t, g_keys.drive_steer); }, "car steering");
-        set_notice(g_keys.drive_steer ? "Car steering: W drives where the car points, A / D turn it" : "Car steering: the stick picks the way from the camera (as on the PS2)");
+        set_notice(g_keys.drive_steer ? "Car steering: car (W drives ahead, A / D turn)" : "Car steering: camera (the stick points where to go, as on the PS2)");
         break;
     case Command::drive_back:   // v0.10.32
         if (!ps2::drive_back_available()) break;
@@ -5798,13 +5821,13 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(g_keys.first_person_body ? "Body in first person: on" : "Body in first person: off (as on the PS2)");
         break;
     case Command::field_of_view: {
-        // v0.10.4: degrees across (the game's own first, then 45 to 110 in fives), round at the ends; v0.10.51: 30 to 130 by one degree,
+        // v0.10.4: degrees (the game's own first, then 45 to 110 in fives), round at the ends; v0.10.51: 30 to 130 by one degree,
         // by five while the key is held (a step within a fifth of a second of the last, after the fourth), round at the ends
         g_keys.field_of_view = next_field_of_view(g_keys.field_of_view, step, 0);
         rewrite_keys_file([](const std::string &t) { return keymap::with_field_of_view(t, g_keys.field_of_view); }, "field of view");
         const int game = keymap::game_field_of_view(ps2::g_options.widescreen);
-        set_notice(g_keys.field_of_view <= 0 ? "Field of view: " + std::to_string(game) + " degrees across (as on the PS2)"
-                                             : "Field of view: " + std::to_string(g_keys.field_of_view) + " degrees across");
+        set_notice(g_keys.field_of_view <= 0 ? "Field of view: " + std::to_string(game) + " degrees (as on the PS2)"
+                                             : "Field of view: " + std::to_string(g_keys.field_of_view) + " degrees");
         break;
     }
     case Command::ambient_occlusion: {
@@ -5830,7 +5853,7 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.filter_pass = ps2::game_filter_pass() ? 0 : 1;
         ps2::set_game_filter_pass(g_keys.filter_pass);
         rewrite_keys_file([](const std::string &t) { return keymap::with_filter_pass(t, g_keys.filter_pass); }, "post processing");
-        set_notice(g_keys.filter_pass ? "Post processing: one GPU pass" : "Post processing: the game's own draws (slow; to compare)");
+        set_notice(g_keys.filter_pass ? "PS2 picture filter: one GPU pass" : "PS2 picture filter: the game's own draws (slow, to compare)");
         break;
     case Command::popup_size:
         g_keys.popup_size = (g_keys.popup_size + (step < 0 ? 3 : 1)) % 4;
@@ -5847,12 +5870,12 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::menu_game_runs:
         g_keys.menu_game_runs = g_keys.menu_game_runs ? 0 : 1;
         rewrite_keys_file([](const std::string &t) { return keymap::with_menu_game_runs(t, g_keys.menu_game_runs); }, "game runs behind the menu");
-        set_notice(std::string("Game runs behind the F1 menu: ") + (g_keys.menu_game_runs ? "on" : "off (it waits)"));
+        set_notice(std::string("Game runs behind this menu: ") + (g_keys.menu_game_runs ? "on" : "off (it waits)"));
         break;
     case Command::pause_unfocused:
         g_keys.pause_unfocused = g_keys.pause_unfocused ? 0 : 1;
         rewrite_keys_file([](const std::string &t) { return keymap::with_pause_unfocused(t, g_keys.pause_unfocused); }, "pause in the background");
-        set_notice(std::string("Pause in the background: ") + (g_keys.pause_unfocused ? "on (the menu opens when the window goes to the back)" : "off"));
+        set_notice(std::string("Pause in background: ") + (g_keys.pause_unfocused ? "on (the menu opens when the window goes to the back)" : "off"));
         break;
     case Command::achievements: g_recomp_note.clear(); break;
     case Command::achievement_toggle: achievements::toggle(static_cast<std::size_t>(g_menu.recomp_row()), g_recomp_note); break;
@@ -5917,7 +5940,7 @@ void menu_command(quickmenu::Command c, int step) {
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kFrameHudRow) {
             ps2::set_frame_generation_hud_mask(!ps2::frame_generation_hud_mask());
-            g_recomp_note = ps2::frame_generation_hud_mask() ? "Made pictures keep only the HUD's own pixels; the scene seen round its icons moves" : "Made pictures keep the HUD's boxes whole (to compare)";
+            g_recomp_note = ps2::frame_generation_hud_mask() ? "Generated frames: only the HUD's own pixels stay still" : "Generated frames: the HUD's whole boxes stay still (to compare)";
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kFrameObjectsListRow) {
@@ -5978,7 +6001,7 @@ void menu_command(quickmenu::Command c, int step) {
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kTextVoiceRow) {
             text_voice::set_on(!text_voice::on());
-            g_recomp_note = text_voice::on() ? "Unvoiced lines are spoken where the dub has them (dub\\final_text)" : "Unvoiced lines stay silent";
+            g_recomp_note = text_voice::on() ? "Extra voices: on" : "Extra voices: off";
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kTextVoiceLogRow) {
@@ -6141,7 +6164,7 @@ void menu_command(quickmenu::Command c, int step) {
             int k = now < 0.0f ? 0 : 1 + static_cast<int>(std::lround(now * 4.0f));
             k = (k + (step < 0 ? 5 : 1)) % 6;
             ps2::set_wet_force(k == 0 ? -1.0f : static_cast<float>(k - 1) / 4.0f);
-            g_recomp_note = k == 0 ? "Wet look: the game's wetness" : "Wet look: shown as " + std::to_string((k - 1) * 25) + " % wet (a test; the game's own wetness is unchanged)";
+            g_recomp_note = k == 0 ? "Wet clothes: the game's wetness" : "Wet clothes: shown as " + std::to_string((k - 1) * 25) + " % wet (a test; the game's own wetness is unchanged)";
             break;
         }
 #ifdef PS2_GPU
@@ -6283,7 +6306,7 @@ void menu_command(quickmenu::Command c, int step) {
             ps2::set_internal_scale(static_cast<unsigned>(use));
             g_steady_scale = 0;
             g_scale_now = g_scale_next;
-            set_notice("Internal resolution " + std::to_string(640 * use) + " x " + std::to_string(448 * use) + (g_scale_next == keymap::kScaleAuto ? " (auto)" : "") +
+            set_notice("Resolution " + std::to_string(640 * use) + " x " + std::to_string(448 * use) + (g_scale_next == keymap::kScaleAuto ? " (auto)" : "") +
                        (held ? std::string(" (the most ") + ps2::graphics_api() + " holds; Vulkan allows more)" : std::string()));
             std::fprintf(stderr, "[menu] resolution %dx, now\n", use);
         }
@@ -6315,7 +6338,7 @@ void menu_command(quickmenu::Command c, int step) {
         }
         rewrite_keys_file([](const std::string &t) { return keymap::with_fps_limit(t, g_keys.fps_limit); }, "pictures a second");
         const std::string n = g_keys.fps_limit <= 0 ? std::string("no limit") : std::to_string(g_keys.fps_limit);
-        set_notice("Pictures a second: " + n + (g_keys.frame_generation ? (g_keys.fps_limit == 60 ? " (as the console)" : " (made by frame generation)")
+        set_notice("Frame rate limit: " + n + (g_keys.frame_generation ? (g_keys.fps_limit == 60 ? " (as the console)" : " (made by frame generation)")
                                                                         : " (takes effect with frame generation on)"));
         break;
     }
@@ -6329,7 +6352,7 @@ void menu_command(quickmenu::Command c, int step) {
     }
     case Command::sharp_2d:
         if (g_sharp_locked) {
-            set_notice("Text and menus are set by PS2_SHARP_2D; remove it to choose here");
+            set_notice("The text and menu filter is set by PS2_SHARP_2D; remove it to choose here");
             break;
         }
         g_sharp_next = (g_sharp_next + step + 3) % 3;
@@ -6337,7 +6360,7 @@ void menu_command(quickmenu::Command c, int step) {
         rewrite_keys_file([](const std::string &t) { return keymap::with_sharp_2d(t, g_sharp_next); }, "2D art filter");
         ps2::set_sharp_2d(static_cast<unsigned>(g_sharp_next));   // at once (the programs are made again)
         g_sharp_now = g_sharp_next;
-        set_notice(std::string("Text and menus: ") + keymap::sharp_2d_word(g_sharp_next));
+        set_notice(std::string("Text and menu filter: ") + keymap::sharp_2d_word(g_sharp_next));
         std::fprintf(stderr, "[menu] 2D art %s, now\n", keymap::sharp_2d_word(g_sharp_next));
         break;
     case Command::overscan: {
@@ -6913,18 +6936,18 @@ void poll() {
                 if (g_keys.mouse_wheel == 1) {
                     if (ps2::first_view_now()) {
                         g_keys.first_person_fov = std::clamp((g_keys.first_person_fov > 0 ? g_keys.first_person_fov : 58) + (up ? -3 : 3), 30, 130);
-                        set_notice("First-person view: " + std::to_string(g_keys.first_person_fov) + " deg across (wheel)");
+                        set_notice("First-person field of view: " + std::to_string(g_keys.first_person_fov) + " degrees (wheel)");
                         g_fov_wheel_save = SDL_GetTicks() + 1500;
                     } else if (ps2::add_camera_zoom(up ? -0.12f : 0.12f)) {
                         set_notice(up ? "Camera: nearer (wheel)" : "Camera: farther (wheel)");
                     } else {
-                        set_notice("Camera zoom: with Settings > Camera > Camera up / down on \"circles the hero\"");
+                        set_notice("Camera zoom: with Settings > Camera > Camera up / down on \"orbit\"");
                     }
                 } else if (g_keys.mouse_wheel == 2) {
                     int &fov = ps2::first_view_now() ? g_keys.first_person_fov : g_keys.field_of_view;
                     const int from = fov > 0 ? fov : keymap::game_field_of_view(ps2::g_options.widescreen);
                     fov = std::clamp(from + (up ? -2 : 2), 30, 130);
-                    set_notice(std::string(&fov == &g_keys.first_person_fov ? "First-person view: " : "Field of view: ") + std::to_string(fov) + " deg across (wheel)");
+                    set_notice(std::string(&fov == &g_keys.first_person_fov ? "First-person field of view: " : "Field of view: ") + std::to_string(fov) + " degrees (wheel)");
                     g_fov_wheel_save = SDL_GetTicks() + 1500;   // written to keys.ini once the wheel rests
                 } else {
                     g_walk_step = std::clamp(g_walk_step + (up ? 1 : -1), 1, kWalkSteps);
@@ -7019,7 +7042,7 @@ void poll() {
         }
         if (set) {
             const auto get = [](std::uint32_t a) { const std::uint32_t w = ps2::ld32(a); float f; std::memcpy(&f, &w, 4); return f; };
-            // v0.10.4: degrees across. The game's half-width at the screen distance: 320 / 768 at 4:3, 320 / 576 with the 16:9 patch
+            // v0.10.4: degrees. The game's half-width at the screen distance: 320 / 768 at 4:3, 320 / 576 with the 16:9 patch
             const float game_tan = ps2::g_options.widescreen ? 320.0f / 576.0f : 320.0f / 768.0f;
             const float want = g_keys.field_of_view <= 0 ? 1.0f
                                                          : game_tan / std::tan(static_cast<float>(std::clamp(g_keys.field_of_view, 30, 130)) * 0.5f * 0.0174533f);
@@ -7033,7 +7056,7 @@ void poll() {
             };
             apply(block, want, written);
             // v0.10.32: the first-person view's own (keys.ini first_person_fov): its block is the next one (mode 1, 0x490 bytes on),
-            // with the same zoom factor (1.0: the same 58 degrees across as the follow camera)
+            // with the same zoom factor (1.0: the same 58 degrees as the follow camera)
             static float written_first = 1.0f;
             const float want_first = g_keys.first_person_fov <= 0 ? 1.0f
                                      : game_tan / std::tan(static_cast<float>(std::clamp(g_keys.first_person_fov, 30, 130)) * 0.5f * 0.0174533f);

@@ -1354,6 +1354,11 @@ int g_n = 0;
 std::mutex g_mutex;
 float g_out[kMax * 4];
 unsigned g_out_n = 0;
+bool g_before = false;   // the picture before this one's 2D was kept (gpu.cpp hud_picture)
+std::uint32_t g_before_fbp = 0, g_before_psm = 0, g_box_fbp = 0x1180u;
+int g_copy_seen = 0;        // blanks for which the copy of the finished picture is still expected
+bool g_3d_seen = false;     // something of the 3D has been drawn since
+bool g_2d_next = false;     // the colour passes are done: what comes is 2D
 std::atomic<bool> g_on{false};
 std::atomic<bool> g_for_frames{[] { const char *v = std::getenv("PS2_FRAME_GEN"); return v && std::atoi(v) > 0; }()};   // v0.10.5: frame generation keeps the HUD's boxes where they are
 
@@ -1413,7 +1418,23 @@ void push(int x0, int y0, int x1, int y1) {
     const Vertex &last = s.queue[needed - 1];
     // a strip of a full-screen pass (the game's colour and blur passes): the 3D under it is done, its 2D comes next
     if ((s.prim & 7u) == 6u && y0 <= 0 && y1 >= 440) {
-        if (g_held_n && !g_n) {
+        // v0.10.68: the finished picture's copy to the screen's buffer (every bit, from the buffer the 2D was drawn in) says that all of
+        // the 2D is there, whatever blanks fell in the middle of it (the upper half of the compass had no box when one did)
+        const std::uint32_t fbp = static_cast<std::uint32_t>(c.frame & 0x1FFu) << 5, mask = static_cast<std::uint32_t>(c.frame >> 32);
+        const bool copy_out = mask == 0 && (attr & 0x10u) && fbp != g_box_fbp && static_cast<std::uint32_t>(c.tex0 & 0x3FFFu) == g_box_fbp;
+        if (copy_out) g_copy_seen = 60;
+        else if (g_2d_next && g_n && last.z >= 0xFFFF0000u) return;   // (a fade laid over the finished 2D: not the end of it)
+        else if (g_copy_seen > 0 && g_3d_seen) g_2d_next = true;   // (a pass over the finished 3D; not the clearing before it)
+        const bool done = g_copy_seen > 0 ? copy_out && x0 <= 0 : g_held_n && !g_n;   // (the copy is ten strips: at the first)
+        if (done) {
+            for (int k = 0; k < g_n && g_held_n < kMax; ++k) std::memcpy(g_held[g_held_n++], g_box[k], sizeof(int) * 4);
+            g_n = 0;
+        }
+#ifdef PS2_GPU
+        if (g_before && done && g_held_n && gpu_on()) gpu::hud_picture(1, g_before_fbp, 10u, g_before_psm);
+        g_before = false;
+#endif
+        if (done) {
             std::lock_guard<std::mutex> lock(g_mutex);
             for (int i = 0; i < g_held_n; ++i) {
                 g_out[i * 4 + 0] = g_held[i][0] / 640.0f, g_out[i * 4 + 1] = g_held[i][1] / 448.0f;
@@ -1421,12 +1442,16 @@ void push(int x0, int y0, int x1, int y1) {
             }
             g_out_n = static_cast<unsigned>(g_held_n);
         }
+        if (copy_out) g_2d_next = g_3d_seen = false;
         g_held_n = 0;
         g_n = 0;
         g_after_post = true;
         g_blanks_without_strips = 0;
         return;
     }
+    g_3d_seen = true;
+    if (g_copy_seen > 0 && !g_2d_next) return;   // (the 3D before the colour passes)
+    if (static_cast<std::uint32_t>(c.frame >> 32) != 0) return;   // (a shadow's volume counted in some of the bits, not a picture)
     x0 = std::max(x0, 0), y0 = std::max(y0, 0), x1 = std::min(x1, 640), y1 = std::min(y1, 448);
     if (x1 <= x0 || y1 <= y0) return;
     if (y1 - y0 > 240 || (x1 - x0) * (y1 - y0) > 640 * 448 / 4) return;   // a full-screen fade, not a piece of the HUD
@@ -1434,14 +1459,22 @@ void push(int x0, int y0, int x1, int y1) {
     // after the full-screen passes everything is 2D (the compass is a small 3D model); before them only the front of the depth
     // range is (the HUD of pictures without those passes)
     if (!g_after_post && last.z < 0xFFFF0000u) return;
+#ifdef PS2_GPU
+    if (g_after_post && (g_2d_next || g_copy_seen <= 0) && !g_before && !g_n && gpu_on() && gpu::hud_picture_wanted()) {   // v0.10.68: the picture just before its 2D
+        g_before = true, g_before_fbp = static_cast<std::uint32_t>(c.frame & 0x1FFu) << 5, g_before_psm = static_cast<std::uint32_t>((c.frame >> 24) & 0x3Fu);
+        gpu::hud_picture(0, g_before_fbp, 10u, g_before_psm);
+    }
+#endif
     push(x0, y0, x1, y1);
+    g_box_fbp = static_cast<std::uint32_t>(c.frame & 0x1FFu) << 5;
 }
 
 void vblank() {
+    if (g_copy_seen > 0) --g_copy_seen;
     if (g_after_post && ++g_blanks_without_strips < 8) {
         if (g_n) {
-            std::memcpy(g_held, g_box, sizeof(int) * 4 * static_cast<std::size_t>(g_n));
-            g_held_n = g_n;
+            if (g_copy_seen <= 0) g_held_n = 0;   // (else: with those before it, v0.10.68)
+            for (int k = 0; k < g_n && g_held_n < kMax; ++k) std::memcpy(g_held[g_held_n++], g_box[k], sizeof(int) * 4);
             g_n = 0;
         }
         return;
@@ -3213,6 +3246,22 @@ void write_packed(std::uint32_t reg, const Reg128 &q) {
 // Keeps g_state (st, q, rgbaq, queue, count), g_writes, and g_primitives bit-identical to running packed_one() on
 // each qword, while eliminating per-qword register decode, switch dispatch, wrap checks, rgbaq/st pack-then-unpack,
 // per-vertex 80-byte triangle-strip queue shifts, and 4x8-bit -> 32-bit store-forwarding stalls on Vertex::r..a.
+#ifdef PS2_GPU
+// v0.10.68: a run of a strip that is part of the game's 2D (the upper half of its compass): its boxes too, which the quick path never gave
+[[gnu::noinline]] static void ui_strip(State &s, const Vertex *strip, std::uint64_t mask) {
+    Vertex was[3];
+    std::memcpy(was, s.queue, sizeof was);
+    for (int i = 0; mask; ++i, mask >>= 1)
+        if (mask & 1u) {
+            std::memcpy(s.queue, strip + i, sizeof was);
+            ui::add(s, 3);
+        }
+    std::memcpy(s.queue, was, sizeof was);
+}
+[[gnu::always_inline]] static inline bool ui_strip_wanted() {
+    return ui::g_2d_next && (ui::g_on.load(std::memory_order_relaxed) || ui::g_for_frames.load(std::memory_order_relaxed));
+}
+#endif
 template <bool Xyzf>
 [[gnu::always_inline]] static inline std::uint32_t packed_run_st_rgbaq_xyz(const std::uint8_t *data, std::uint32_t count) {
     State &s = g_state;
@@ -3241,6 +3290,7 @@ template <bool Xyzf>
         for (std::uint32_t t = 0; t < triplets; ++t, p += 48) {
             if (t + 4u < triplets) __builtin_prefetch(p + 192, 0, 1);
             if (n == kChunk + 2u) [[unlikely]] {
+                if (draw_mask && ui_strip_wanted()) [[unlikely]] ui_strip(s, strip, draw_mask);
                 if (draw_mask) gpu::draw_strip(s, strip, static_cast<int>(n), draw_mask);
                 draw_mask = 0;
                 strip[0] = strip[kChunk];
@@ -3273,7 +3323,8 @@ template <bool Xyzf>
                 ++prims_drawn;
             }
         }
-        if (draw_mask) gpu::draw_strip(s, strip, static_cast<int>(n), draw_mask);
+        if (draw_mask && ui_strip_wanted()) [[unlikely]] ui_strip(s, strip, draw_mask);
+                if (draw_mask) gpu::draw_strip(s, strip, static_cast<int>(n), draw_mask);
         s.st = last_st;
         std::memcpy(&s.q, &last_qbits, 4);
         s.rgbaq = static_cast<std::uint64_t>(last_rgba) | (static_cast<std::uint64_t>(last_qbits) << 32);

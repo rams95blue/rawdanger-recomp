@@ -112,7 +112,8 @@ float g_next = 0.0f;
 std::string g_text = "not measured yet", g_said;
 }  // namespace
 
-float g_inside = 0.0f;
+float g_inside = 0.0f, g_cover = 0.0f;
+float cover() { return g_cover; }   // v0.10.68: how much of the picture's top is nearer than 24 m
 float inside() { return g_inside; }
 std::mutex g_text_lock;   // v0.10.67: measured on the emulation's thread, read by the settings on the window's
 std::string text() { std::lock_guard<std::mutex> hold(g_text_lock); return g_text; }
@@ -142,6 +143,7 @@ void frame(float seconds, bool on, const std::string &floor, bool driving) {
     }
     if (sum < 2000.0f) { ps2::env_reverb::set({}); say("nothing to measure"); return; }
     const float walls = std::exp(mean / sum), open = far_ / sum, cover = high > 1000.0f ? roof / high : 0.0f;
+    g_cover = cover;
     const int sky = space_sound::g_sky.load(std::memory_order_relaxed);
     float inside = std::clamp((cover - 0.35f) / 0.4f, 0.0f, 1.0f) * std::clamp(1.35f - open * 1.6f, 0.0f, 1.0f);
     if (sky == 1) inside = 0.0f;                              // rained on: no roof, whatever the picture says

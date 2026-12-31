@@ -15,6 +15,7 @@ std::uint32_t video_options();
 // rawdanger-recomp: rain on the lens (host/lens_rain.cpp): count drops of 8 floats (x, y, radius, opacity, trail, stretch, seed,
 // 0), how misted the lens is (0 ... 1) and a clock in seconds
 void set_lens_drops(const float *drops, unsigned count, float mist, float clock, float beads, float bead_size, float frost);   // (up to 256; beads: how thick the fine ones lie, 0 ... 1)
+void set_lens_ui(float wet, float snow, float warm);   // v0.10.68: how wet the game's HUD looks, the snow on it, a fire's warm light (0 ... 1)
 void set_lens_air(float dust, const float heat[12]);   // v0.10.66: dust on it (0 ... 1); three fires' hot air (x, y, reach, strength; 0 none, the first ones first)
 // rawdanger-recomp: the sound chip's reverb (the game's echo of rooms and tunnels), on unless the player switches it off
 void set_reverb(bool on);

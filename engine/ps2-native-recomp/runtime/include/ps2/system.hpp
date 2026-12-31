@@ -200,6 +200,7 @@ void set_first_person_body(bool on);
 void set_drive_back(bool on);
 bool drive_back_available();
 // v0.10.33: W drives where the car points, A / D turn it (keys.ini drive_steer, PS2_DRIVE_CAR; system.cpp latch_pads)
+void set_boat_steer(bool on);   // v0.10.68: the boat rows where it points
 void set_drive_steer(bool on);
 // v0.10.33: noclip's camera while a scene plays: the sticks (-1..1), rise (-1, 0, 1), metres a second (system.cpp fly_camera)
 void set_fly_camera(bool on, float lx, float ly, float rise, float speed, float rx, float ry);

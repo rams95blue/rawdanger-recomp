@@ -45,6 +45,7 @@ enum class Command {
     first_person_fov,    // v0.10.32: Settings > Controls: the first-person view's field of view
     first_person_body,   // v0.10.32: Settings > Controls: the hero's body in the first-person view
     drive_back,          // v0.10.32: Settings > Controls: the stick pulled back reverses the car
+    boat_steer,          // v0.10.68: Settings > Controls: rowing
     drive_steer,         // v0.10.33: Settings > Controls: car steering
     fog,                 // v0.10.33: Settings > Picture: the distance fog (game / light / off)
     wet_sheen,           // v0.10.33: Settings > Picture: soaked clothes glisten
@@ -61,6 +62,7 @@ enum class Command {
     pause_unfocused,  // Graphics page: the game waits (this menu opens) when the window goes to the background
     integer_scale, // Graphics and sound page: whole-number enlargement only (even pixel rows)
     antialias,     // Graphics and sound page: off / smooth edges / SMAA
+    ui_weather,    // v0.10.68: rain, snow and warmth on the map's paper and the HUD
     lens_splash,   // v0.10.66: water near the camera splashes onto it
     lens_size,     // v0.10.66: how big the drops on the lens are
     lens_rain,     // Graphics and sound page: rain drops on the lens while playing (on / off; how hard follows the map)
@@ -111,7 +113,7 @@ struct Values {
     int ambient_occlusion = 1;     // 0 off, 1 light, 2 strong
     // v0.10.33: rows the F1 menu lacked (they were on the game's Options screen only); -1: not in this game
     int first_person_fov = -1;     // degrees across, 0 the game's
-    int first_person_body = -1, drive_steer = -1, drive_back = -1, wet_sheen = -1, fog = -1, crowd_cards = -1, hand_light = -1, rain_look = -1, steady_speed = 1, steady_scale = 0;   // fog: 0 game, 1 light, 2 off
+    int first_person_body = -1, drive_steer = -1, boat_steer = -1, drive_back = -1, wet_sheen = -1, fog = -1, crowd_cards = -1, hand_light = -1, rain_look = -1, steady_speed = 1, steady_scale = 0;   // fog: 0 game, 1 light, 2 off
     int sound_quality = 1;         // 1 high, 0 original
     int sound_space = 0;           // v0.10.35: 0 off, 1 wide, 2 headphones
     int post[6] = {};              // v0.10.36: bloom, depth of field, motion blur, colour grade, contact shadows, (v0.10.38) the hero's shadow
@@ -124,7 +126,7 @@ struct Values {
     bool integer_scale = false;
     int antialias = 0;             // 0 off, 1 smooth edges, 2 SMAA
     std::string filter;            // the upscale filter's name (raw pixels, soft, sharp, FSR 1)
-    int lens_size = 1, lens_splash = 1;
+    int lens_size = 1, lens_splash = 1, ui_weather = 1;
     int lens_rain = 2;             // 0 off, 1 on
     bool lens_rain_known = true;   // the game says when it is playing (PS2_LENS_WHEN); false: the drops would also fall on menus
     std::string title;             // the game's name for the panel's title ("Raw Danger! Enhanced Edition")
@@ -278,6 +280,7 @@ public:
         // v0.10.64: how the names look and from how far they show (keys.ini live_map_label_*)
         int label_size = 1, label_colour = 0, label_style = 0;   // small..huge; paper, white, yellow, orange, green, cyan; band, outline, shadow
         bool dots = false;               // v0.10.65: the notes' strips are left out: a dot at each named place
+        float wet = 0, was = 0, snow = 0;   // v0.10.68: the weather on the sheet (lens_rain::ui_feel)
         bool hide_paper = false;         // v0.10.65: the drawing alone, without the note paper
         float label_range = 0;           // in the page's units; 0: every name on the sheet
     };

@@ -138,6 +138,7 @@ struct Config {
     int wet_look = 1;          // rawdanger-recomp: the hero looks wet when the clothes are (PS2_HERO_WET, the GPU); 0 off
     int subtitles_jp = 0;      // rawdanger-recomp v0.10.15: the voiced lines' subtitles in Japanese (PS2_SUBTITLES_JP; keys.ini subtitles)
     int first_person_fov = 90; // rawdanger-recomp v0.10.32: the first-person view's field of view in degrees across (0: the game's, as the follow camera's at the PS2's; v0.10.37: 90 by default)
+    int boat_steer = 1;        // v0.10.68: keys.ini boat_steer = on / off: forward rows on by itself, sideways turns the boat; off: a tap a stroke, as on the PS2
     int drive_steer = 1;       // v0.10.33: W drives where the car points, A / D turn it; 0: the stick picks the way to go from the camera, as on the PS2
     int drive_back = 1;        // v0.10.32: the stick pulled back reverses the car (Square, the game's brake and reverse); 0: it turns the car round, as on the PS2
     int first_person_body = 1; // v0.10.33: on by default (players looked for it); v0.10.32: the hero's body seen in the first-person view (his head hidden); 0: none, as on the PS2
@@ -146,6 +147,7 @@ struct Config {
     double look_speed = 1.0;   // rawdanger-recomp: how far the mouse look turns (0.2 to 4; 1.0 by default since v0.8.3)
     int window_w = 0, window_h = 0;  // rawdanger-recomp: the window's size from the menu's presets (0: the default)
     int integer_scale = 0;     // rawdanger-recomp: the picture is enlarged by whole numbers only (every console pixel row the same height)
+    int ui_weather = 1;        // v0.10.68: keys.ini ui_weather = on / off: rain, snow and warmth show on the live map's paper and the HUD
     int lens_splash = 1;       // v0.10.66: keys.ini lens_splashes = on / off: water near the camera splashes onto the lens
     int lens_size = 1;         // v0.10.66: keys.ini rain_drop_size = small / normal / large
     int lens_rain = 2;         // (v0.10.66: off, light, normal, heavy)
@@ -250,6 +252,7 @@ std::string with_head_follow(const std::string &file_text, int on);
 std::string with_first_person_fov(const std::string &file_text, int degrees);   // v0.10.32: "first_person_fov = 90 deg" or "ps2"
 std::string with_first_person_body(const std::string &file_text, int on);
 std::string with_drive_back(const std::string &file_text, int on);
+std::string with_boat_steer(const std::string &file_text, int on);
 std::string with_drive_steer(const std::string &file_text, int on);   // v0.10.33   // v0.10.32: "drive_back = on" / "off"       // v0.10.32: "first_person_body = on" / "off"
 std::string with_subtitles(const std::string &file_text, int japanese);   // the 'subtitles' line (english / japanese)
 std::string with_free_camera(const std::string &file_text, int on);    // the 'free_camera' line  // the 'camera_orbit' line
@@ -261,6 +264,7 @@ const char *mouse_wheel_word(int mode);                                 // "pace
 std::string short_input_name(int input);
 std::string with_window_size(const std::string &file_text, int w, int h);   // the 'menu_skin' line: hazard / japanese
 std::string with_lens_rain(const std::string &file_text, int level);
+std::string with_ui_weather(const std::string &file_text, int on);
 std::string with_lens_splash(const std::string &file_text, int on);
 std::string with_lens_size(const std::string &file_text, int size);
 const char *lens_rain_word(int level);

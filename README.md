@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/rams95blue/rawdanger-recomp/releases"><img alt="release" src="https://img.shields.io/github/v/release/rams95blue/rawdanger-recomp?style=flat-square&color=ffcc00&labelColor=141210&label=release"></a>
-  <img alt="version" src="https://img.shields.io/badge/build-v0.10.67-ffcc00?style=flat-square&labelColor=141210">
+  <img alt="version" src="https://img.shields.io/badge/build-v0.10.68-ffcc00?style=flat-square&labelColor=141210">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-ffcc00?style=flat-square&labelColor=141210">
   <img alt="engine" src="https://img.shields.io/badge/engine-ps2--native--recomp%20fork-ffcc00?style=flat-square&labelColor=141210">
   <img alt="game data" src="https://img.shields.io/badge/game%20data-not%20included-d6281c?style=flat-square&labelColor=141210">
@@ -107,7 +107,7 @@ tools...** lists them with their links and where they are found (docs/BUILD_TOOL
   tools/title_art_us.png` (or `title_art_jp.png`) cuts the words out of Photoshop's own picture (layer effects included),
   and the next build uses them. The PSDs of the current words are in `launcher\art\rawdanger-title-art`.
 - **Recomp options**: every patch as an option, in the launcher and in the game (F1 -> Recomp options, or F3). They
-  switch while you play: widescreen, intro logos, the PS2 post-processing filter, and in the Enhanced Edition **Japanese / English
+  switch while you play: widescreen, intro logos, the PS2 picture filter, and in the Enhanced Edition **Japanese / English
   voices**, **Japanese faces and hair** and **Japanese signs** (the 151 textures the US release redrew, from the JP disc).
   The Enhanced Edition has no build options: everything is in it and switched in the game.
 - **Achievements** (US, Japanese and Enhanced): offline, unlock pop-up with the badge in the game, list on F1 ->
@@ -124,7 +124,7 @@ tools...** lists them with their links and where they are found (docs/BUILD_TOOL
   the background, menu look), **Picture** (upscale filter: raw pixels, soft, sharp or FSR 1; anti-aliasing: smooth edges,
   SMAA low to ultra, FXAA, or **supersampling** (the game drawn at twice your screen's height and reduced: the only one that
   smooths every edge, at a cost in GPU time); **sharpen the picture** (off,
-  low, medium, high; off by default: the picture is crisp by itself); text and menus; **field of view** (45 to 110 degrees across, 90 by default; the game's is 58 at 16:9); the **PS2 post-processing filter** (the
+  low, medium, high; off by default: the picture is crisp by itself); text and menus; **field of view** (45 to 110 degrees across, 90 by default; the game's is 58 at 16:9); the **PS2 picture filter** (the
   game's own glow, tint and haze; on by default: now one GPU-friendly pass, as cheap as off, and without the blurry picture
   it used to bring); **cutscene black bars** by opacity, 0 (removed: the picture fills the screen; the default since v0.10.29) up to 100 % (as
   the game draws them); rain on the lens (on by default, as hard as it rains, in gusts, heavier when the camera looks up),

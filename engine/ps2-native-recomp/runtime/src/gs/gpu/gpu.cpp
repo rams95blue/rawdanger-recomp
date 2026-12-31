@@ -130,11 +130,20 @@ WGPUBindGroup g_blit_group = nullptr;
 WGPUBuffer g_blit_params = nullptr;
 // rawdanger-recomp: rain drops on the lens (ps2::set_lens_drops, host/lens_rain.cpp), drawn by blit.wgsl over the picture
 WGPUBuffer g_lens_params = nullptr;
-constexpr std::uint32_t kLensDrops = 256, kLensUi = 32, kLensTiles = 16 * 9 * 8, kLensBytes = 16 + kLensDrops * 32 + kLensUi * 16 + kLensTiles * 4 + 16 + 48;
+// v0.10.68 (a recording: "the UI cut off the shaders on screen, for example the wet level is creating a square in the texture"): which
+// pixels the game's 2D really covers. The picture at the game's own size just before its first piece of 2D and again when it is done
+// (gs.cpp, ui), two pairs in turn; blit.wgsl keeps the water off the pixels that changed between the two, not off the whole boxes.
+constexpr std::uint32_t kHudW = 640, kHudH = 448;
+WGPUBuffer g_hud_pictures = nullptr;
+std::atomic<std::uint32_t> g_hud_pair{0};   // bit 8: there is a pair, bit 9: which
+std::atomic<std::uint64_t> g_hud_pair_frame{0};
+std::atomic<bool> g_lens_live{false};
+const bool g_hud_exact = [] { const char *v = std::getenv("PS2_LENS_HUD"); return !(v && *v == '0'); }();
+constexpr std::uint32_t kLensDrops = 256, kLensUi = 32, kLensTiles = 16 * 9 * 8, kLensBytes = 16 + kLensDrops * 32 + kLensUi * 16 + kLensTiles * 4 + 16 + 48 + 16;
 std::mutex g_lens_mutex;
 float g_lens[kLensBytes / 4] = {};
-constexpr std::uint32_t kLensTilesAt = 4 + kLensDrops * 8 + kLensUi * 4, kLensMoreAt = kLensTilesAt + kLensTiles, kLensHeatAt = kLensMoreAt + 4;   // (in words)
-inline bool lens_any() { return g_lens[1] > 0.01f || g_lens[kLensMoreAt] > 0.01f || g_lens[kLensMoreAt + 2] > 0.01f || g_lens[kLensMoreAt + 3] > 0.01f || g_lens[kLensHeatAt + 3] > 0.0f; }
+constexpr std::uint32_t kLensTilesAt = 4 + kLensDrops * 8 + kLensUi * 4, kLensMoreAt = kLensTilesAt + kLensTiles, kLensHeatAt = kLensMoreAt + 4, kLensFeelAt = kLensHeatAt + 12;   // (in words)
+inline bool lens_any() { return g_lens[1] > 0.01f || g_lens[kLensMoreAt] > 0.01f || g_lens[kLensMoreAt + 2] > 0.01f || g_lens[kLensMoreAt + 3] > 0.01f || g_lens[kLensHeatAt + 3] > 0.0f || g_lens[kLensFeelAt] > 0.02f || g_lens[kLensFeelAt + 1] > 0.02f || g_lens[kLensFeelAt + 2] > 0.02f; }
 std::uint32_t g_view_rows = 448;  // the console picture's rows (both fields), for whole-number scaling
 // rawdanger-recomp: SMAA 1x on the console picture (video option bit 4; smaa.wgsl), run in the same submit as the picture,
 // before it is enlarged to the window
@@ -282,6 +291,10 @@ void write_lens() {
     std::uint32_t drops = 0;
     std::memcpy(&drops, &g_lens[0], 4);
     if (drops || lens_any()) boxes = ps2::gs::ui_boxes(&g_lens[4 + kLensDrops * 8]);
+    g_lens_live.store(drops || lens_any(), std::memory_order_relaxed);
+    if (const std::uint32_t pair = g_hud_pair.load(std::memory_order_acquire); pair && ps2::frame_count() - g_hud_pair_frame.load(std::memory_order_relaxed) < 12) boxes |= pair;
+    static const bool show = [] { const char *v = std::getenv("PS2_LENS_HUD"); return v && *v == '2'; }();   // (tests: the kept places in red)
+    if (show) boxes |= 1024u;
     std::memcpy(&g_lens[3], &boxes, 4);
     wgpuQueueWriteBuffer(g_queue, g_lens_params, 0, g_lens, kLensBytes);
 }
@@ -8285,7 +8298,7 @@ void draw(const State &st, const Vertex *v, int count) {
     // For 1:1 self-reading triangles when kSelfTex cannot be used (card path, offline replay, depth aliasing, texture
     // overrides, or an external shader without self_tex), reconstruct exact u = x + 0.5/SCALE, v = y + 0.5/SCALE at all
     // three vertices so even EDGE_CLAMP extrapolation outside the triangle lands strictly on each pixel's own texel (x, y).
-    // v0.10.57: the game's shadow picture (the shadow block's pictures at blocks 0x34C0 and 0x38C0, 32-bit, read bilinear by the floor
+    // v0.10.57: the game's shadow picture (the shadow block's picture at block 0x38C0, 32-bit, read bilinear by the floor
     // pieces drawn again under the characters; docs/GRAPHICS.md) read softly while Characters' shadows is "improved"
     // v0.10.65: how far away what is on screen is, for the place's echo (host/surroundings.cpp): the area of the bigger triangles by their
     // distance, half an octave a step from 1 metre (131072 / z), all of them and those in the picture's top third apart
@@ -8300,16 +8313,17 @@ void draw(const State &st, const Vertex *v, int count) {
     // depth at every pixel (up to 40 units apart, a centimetre), so part of a piece lost its shadow along a slanted line that jumped as he or the
     // camera moved. Its pieces are lifted by a fifth of a percent of their distance now (one to three centimetres).
     static const std::uint32_t shadow_lift = [] { const char *v = std::getenv("PS2_SHADOW_LIFT"); return v && *v ? static_cast<std::uint32_t>(std::atoi(v)) : ~0u; }();
-    if ((flags & 2u) && setup[14] == 0u && (setup[12] == 0x34C0u || setup[12] == 0x38C0u) && (rec[1] & kKindMask) == 0 &&
-        (setup[15] & 0xFFFFu) == (setup[12] == 0x34C0u ? 0x0809u : 0x0708u) && rec[24] < 0xFFFF00u) [[unlikely]]
+    // v0.10.68 (a recording: the river black round the boat): only the shadow's own picture (256 x 128 at 0x38C0, drawn without writing
+    // the depth). The 512 x 256 one at 0x34C0 is what water and puddles mirror, the first of their layers, and it writes the depth: lifted, it hid
+    // the water's colour and shine, drawn over it at the same depth.
+    if ((flags & 2u) && setup[14] == 0u && setup[12] == 0x38C0u && (rec[1] & kKindMask) == 0 && (setup[15] & 0xFFFFu) == 0x0708u && rec[24] < 0xFFFF00u) [[unlikely]]
         rec[24] += shadow_lift != ~0u ? shadow_lift : 32u + rec[24] / 512u;
     static const std::uint32_t soft_only = [] { const char *v = std::getenv("PS2_SHADOW_SOFT_ONLY"); return v ? static_cast<std::uint32_t>(std::strtoul(v, nullptr, 16)) : 0u; }();   // (tests)
-    if ((flags & 2u) && (flags & 16384u) && setup[14] == 0u && (setup[12] == 0x34C0u || setup[12] == 0x38C0u) && (!soft_only || setup[12] == soft_only) &&
+    if ((flags & 2u) && (flags & 16384u) && setup[14] == 0u && setup[12] == 0x38C0u && (!soft_only || setup[12] == soft_only) &&
         // v0.10.64 (a recording: "character shadow changing more lighting in the scene"): the game keeps its blurred copies of the picture
         // in those blocks too, laid over the screen: read softly they changed every edge in the room. The shadow is the 256 x 128
         // picture on triangles (the floor's pieces).
-        // (the first floor pass declares it 512 x 256)
-        (rec[1] & kKindMask) == 0 && (setup[15] & 0xFFFFu) == (setup[12] == 0x34C0u ? 0x0809u : 0x0708u) && ps2::post_effect(5) == 1) [[unlikely]] {
+        (rec[1] & kKindMask) == 0 && (setup[15] & 0xFFFFu) == 0x0708u && ps2::post_effect(5) == 1) [[unlikely]] {
         rec[1] |= kSoftShadow;
         if (static const bool log = std::getenv("PS2_SHADOW_SOFT_LOG") != nullptr; log) {
             static std::map<std::array<std::uint32_t, 4>, int> seen;
@@ -8767,6 +8781,31 @@ void interp_copy_depth() {
     copy_buffer(g_scratch, 0, b, 0, static_cast<std::uint64_t>(w) * h * 4 * (g_cap_colour ? 2 : 1));
     if (log_on()) std::fprintf(stderr, "[frame gen] depth copied (%ux%u)\n", w, h);
 }
+}
+
+// v0.10.68: the picture before (stage 0) and after (stage 1) the game's 2D, one value a game pixel (g_hud_pictures above)
+bool hud_picture_wanted() { return g_hud_exact && g_hud_pictures && g_lens_live.load(std::memory_order_relaxed); }
+void hud_picture(int stage, std::uint32_t fbp, std::uint32_t bw, std::uint32_t psm) {
+    static bool before = false;
+    if (!g_hud_pictures || !g_scratch || (stage == 1 && !before)) return;
+    before = stage == 0;
+    const std::uint32_t next = ((g_hud_pair.load(std::memory_order_relaxed) >> 9) & 1u) ^ 1u;
+    flush_all();
+    if (g_live) {
+        const Range colour = pages(fbp, bw, psm, 0, 0, static_cast<int>(kHudW) - 1, static_cast<int>(kHudH) - 1);
+        hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+        hw::live_reader(colour.lo, colour.hi);
+    }
+    std::array<std::uint32_t, kParamStride / 4> record{};
+    record[0] = fbp, record[1] = bw, record[2] = kHudW, record[3] = kHudH, record[4] = psm, record[5] = 0;
+    g_param_records.push_back(record);
+    dispatch_linear(kInterpDepth, kHudW * kHudH, static_cast<std::uint32_t>(g_param_records.size() - 1));
+    constexpr std::uint64_t kOne = kHudW * kHudH * 4ull;
+    copy_buffer(g_scratch, 0, g_hud_pictures, (next * 2u + static_cast<std::uint32_t>(stage)) * kOne, kOne);
+    if (stage == 1) {
+        g_hud_pair_frame.store(ps2::frame_count(), std::memory_order_relaxed);
+        g_hud_pair.store(256u | next << 9, std::memory_order_release);
+    }
 }
 
 void interp_capture(std::uint32_t zbp, std::uint32_t zpsm, std::uint32_t bw, std::uint32_t w, std::uint32_t h, float ofx, float ofy, std::uint32_t draws,
@@ -9523,13 +9562,14 @@ void apply_scale_request() {
     if (g_blit && g_blit_group) {
         // the picture shown on the screen is read from the scratch buffer: its group, with the new one
         WGPUBindGroupLayout layout = wgpuRenderPipelineGetBindGroupLayout(g_blit, 0);
-        WGPUBindGroupEntry be[3] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+        WGPUBindGroupEntry be[4] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+        be[3].binding = 3; be[3].buffer = g_hud_pictures; be[3].size = WGPU_WHOLE_SIZE;
         be[0].binding = 0; be[0].buffer = g_scratch; be[0].size = WGPU_WHOLE_SIZE;
         be[1].binding = 1; be[1].buffer = g_blit_params; be[1].size = 32;
         be[2].binding = 2; be[2].buffer = g_lens_params; be[2].size = kLensBytes;
         WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
         bd.layout = layout;
-        bd.entryCount = 3;
+        bd.entryCount = 4;
         bd.entries = be;
         wgpuBindGroupRelease(g_blit_group);
         g_blit_group = wgpuDeviceCreateBindGroup(g_device, &bd);
@@ -9695,7 +9735,10 @@ bool attach_surface(const SurfaceTarget &target) {
         return wgpuDeviceCreateShaderModule(g_device, &md);
     };
     WGPUShaderModule module = make_module(blit_text.empty() ? view(kBlitShader) : WGPUStringView{blit_text.data(), blit_text.size()});
-    WGPUBindGroupLayoutEntry le[3] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    WGPUBindGroupLayoutEntry le[4] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    le[3].binding = 3;
+    le[3].visibility = WGPUShaderStage_Fragment;
+    le[3].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
     le[0].binding = 0;
     le[0].visibility = WGPUShaderStage_Fragment;
     le[0].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
@@ -9706,7 +9749,7 @@ bool attach_surface(const SurfaceTarget &target) {
     le[2].visibility = WGPUShaderStage_Fragment;
     le[2].buffer.type = WGPUBufferBindingType_Uniform;
     WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount = 3;
+    ld.entryCount = 4;
     ld.entries = le;
     WGPUBindGroupLayout layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
     if (g_blit_layout) wgpuBindGroupLayoutRelease(g_blit_layout);
@@ -9748,9 +9791,13 @@ bool attach_surface(const SurfaceTarget &target) {
     wgpuPipelineLayoutRelease(pipeline_layout);
     g_blit_params = make_buffer(32, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
     g_lens_params = make_buffer(kLensBytes, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    g_hud_pictures = make_buffer(kHudW * kHudH * 4ull * 4ull, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     make_smaa();
     make_interp();
-    WGPUBindGroupEntry be[3] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+    WGPUBindGroupEntry be[4] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+    be[3].binding = 3;
+    be[3].buffer = g_hud_pictures;
+    be[3].size = WGPU_WHOLE_SIZE;
     be[0].binding = 0;
     be[0].buffer = g_scratch;
     be[0].size = WGPU_WHOLE_SIZE;
@@ -9762,7 +9809,7 @@ bool attach_surface(const SurfaceTarget &target) {
     be[2].size = kLensBytes;
     WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     bd.layout = layout;
-    bd.entryCount = 3;
+    bd.entryCount = 4;
     bd.entries = be;
     g_blit_group = wgpuDeviceCreateBindGroup(g_device, &bd);
     return g_blit != nullptr;
@@ -10621,6 +10668,11 @@ void set_lens_drops(const float *drops, unsigned count, float mist, float clock,
     }
     std::memcpy(&ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensTilesAt], tiles, sizeof tiles);
     ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensMoreAt] = beads, ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensMoreAt + 1] = bead_size, ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensMoreAt + 2] = frost;
+}
+void set_lens_ui(float wet, float snow, float warm) {   // v0.10.68
+    std::lock_guard<std::mutex> lock(ps2::gs::gpu::g_lens_mutex);
+    float *f = &ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensFeelAt];
+    f[0] = wet, f[1] = snow, f[2] = warm;
 }
 void set_lens_air(float dust, const float heat[12]) {   // v0.10.66
     std::lock_guard<std::mutex> lock(ps2::gs::gpu::g_lens_mutex);

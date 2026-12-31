@@ -124,14 +124,14 @@ constexpr int kAchievementRows = 7;   // rawdanger-recomp: achievements lines sh
 constexpr Command kDisplay[] = {Command::scale, Command::steady_speed, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::popup_size, Command::back};
 constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "", "F11", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
 // v0.10.33: grouped by use: the picture's look, the sound, the camera (both views and the mouse), then the controls (keys, driving)
-constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::hand_light, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::lens_splash, Command::lens_size, Command::back};
-constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::hand_light, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::lens_splash, Command::lens_size, Command::ui_weather, Command::back};
+constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::sound_space, Command::subtitles, Command::ai_voices, Command::back};
 constexpr const char *kSoundKeys[] = {"", "", "", "", "", "", "Esc"};
 constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::mouse_wheel, Command::back};
 constexpr const char *kCameraKeys[] = {"", "", "", "", "", "", "", "", "", "", "", "Esc"};
-constexpr Command kControls[] = {Command::change_keys, Command::keys_on_screen, Command::drive_steer, Command::drive_back, Command::key_prompts, Command::back};
-constexpr const char *kControlsKeys[] = {"", "F10", "", "", "", "Esc"};
+constexpr Command kControls[] = {Command::change_keys, Command::keys_on_screen, Command::drive_steer, Command::drive_back, Command::boat_steer, Command::key_prompts, Command::back};
+constexpr const char *kControlsKeys[] = {"", "F10", "", "", "", "", "Esc"};
 // rawdanger-recomp (v0.10.29): each page's labels line up with its rows (the upstream merge shifted the Display page's by one)
 static_assert(std::size(kDisplay) == std::size(kDisplayKeys), "kDisplay: a key label for each row");
 static_assert(std::size(kPicture) == std::size(kPictureKeys), "kPicture: a key label for each row");
@@ -418,52 +418,54 @@ namespace {
 // v0.10.33: what the highlighted Settings row does, on the line under the list (the labels stay short so their values show)
 const char *entry_hint(Command c) {
     switch (c) {
-    case Command::scale: return "How sharp the 3D picture is drawn (used at the next start)";
-    case Command::frame_generation: return "Pictures made between the game's own, for a smoother picture";
-    case Command::fps_limit: return "How many pictures a second, with frame generation";
-    case Command::menu_game_runs: return "Off: the game waits while this menu is open";
-    case Command::pause_unfocused: return "The game waits while its window is in the background";
-    case Command::popup_size: return "Achievements, notes and the keys on screen";
+    case Command::scale: return "How sharp the 3D picture is drawn (from the next start)";
+    case Command::frame_generation: return "Adds pictures between the game's own, for smoother motion";
+    case Command::fps_limit: return "The most pictures a second with frame generation on";
+    case Command::menu_game_runs: return "The game goes on while this menu is open";
+    case Command::pause_unfocused: return "The game waits while another window is in front";
+    case Command::popup_size: return "The size of achievements, notes and key hints";
     case Command::look: return "How the picture is enlarged to the window (F2)";
-    case Command::sharp_2d: return "The filter of the game's 2D art and text";
-    case Command::game_blur: return "The game's own glow, tint and haze, as on the console";
-    case Command::filter_pass: return "How the PS2 filter is drawn: one fast pass, or the game's own draws to compare";
-    case Command::ambient_occlusion: return "Soft shading in creases and corners (high: finer, costs more)";
-    case Command::bloom: return "Bright lights and skies glow into what is round them";
-    case Command::depth_of_field: return "Near and far go soft round what the camera looks at";
+    case Command::sharp_2d: return "How the game's texts and 2D art are smoothed";
+    case Command::game_blur: return "The game's original glow, tint and haze";
+    case Command::filter_pass: return "One GPU pass is fast; the game's own draws are slow, to compare";
+    case Command::ambient_occlusion: return "Soft shading in corners and under things (high: finer, costs more)";
+    case Command::bloom: return "Bright lights glow into what is around them";
+    case Command::depth_of_field: return "What is near and far goes soft; what the camera looks at stays sharp";
     case Command::motion_blur: return "The picture smears as the camera turns";
-    case Command::colour_grade: return "A film look laid over the whole picture";
-    case Command::contact_shadows: return "Dark contact where feet and legs meet floors and walls";
-    case Command::hero_shadow: return "The game's own shadow under each character; improved: the same shadow with soft edges instead of stair-stepped ones";
-    case Command::fog: return "The game's haze far away: as made, half, or none";
-    case Command::wet_look: return "The hero darkens when his clothes are soaked";
-    case Command::wet_sheen: return "Soaked clothes glisten in the light";
-    case Command::steady_speed: return "While the graphics card cannot hold full speed at the resolution chosen, one step lower (never higher than chosen); back up when there is room";
-    case Command::rain_look: return "The rain: improved (finer, denser streaks near and far, behind what stands before them, and rings where the drops meet the ground) or the game's own streaks alone";
-    case Command::hand_light: return "The flashlight's and the lanterns' light: soft (it fades with distance and angle and lights each surface as it is turned) or the game's (one flat patch with a hard edge)";
-    case Command::crowd_cards: return "The far crowd's flat cut-out people: standing upright (they turn only round themselves) or facing the camera as the game draws them (from above they lie on the floor)";
-    case Command::anim_layers: return "Breath, shivers, leans, glances and a softer swing on the hero";
-    case Command::black_bars: return "The cutscenes' black bars: how opaque";
-    case Command::lens_rain: return "Water on the camera when it rains: how much of it (it follows how hard the map's rain is)";
-    case Command::lens_splash: return "Near the camera: water splashes it, steam fogs it, dust settles, blown snow sticks, hot air over a fire shimmers";
-    case Command::lens_size: return "How big the drops on the lens are";
-    case Command::reverb: return "The echo of the place he is in, measured round him (rooms, streets, tunnels), the game's own, or none";
-    case Command::sound_quality: return "High: voices read on a curve (clearer); original: the PS2's straight line";
-    case Command::sound_space: return "Wide: wider for speakers; headphones: out of the head, with the room's echoes";
-    case Command::subtitles: return "The voiced lines' text (the Japanese ones come with the Enhanced Edition)";
-    case Command::ai_voices: return "Lines the game leaves silent (the launcher gets them with the Enhanced Edition)";
-    case Command::field_of_view: return "How wide the follow camera sees, in degrees across";
-    case Command::first_person_fov: return "How wide the first-person view is (Triangle / right mouse held)";
-    case Command::first_person_body: return "See the hero's own body and legs when looking down in first person";
-    case Command::free_camera: return "On: the game's fixed cameras in their places; off: your camera everywhere";
-    case Command::camera_orbit: return "Up / down circles the hero, or tilts as on the PS2";
-    case Command::head_follow: return "The hero's head turns toward where the camera looks";
-    case Command::mouse_look: return "The mouse turns the camera while playing";
-    case Command::mouse_wheel: return "The wheel: walk / run pace, the camera nearer or farther (orbit camera), or the field of view";
-    case Command::drive_steer: return "Car: W is the gas, A / D turn from where the car points; PS2: the stick picks the way";
-    case Command::drive_back: return "While driving, the stick pulled back (S) brakes and backs the car up";
-    case Command::keys_on_screen: return "Your keys at the left of the screen while playing (F10)";
-    case Command::key_prompts: return "The game's texts show your keys or the PlayStation symbols";
+    case Command::colour_grade: return "A film look over the whole picture";
+    case Command::contact_shadows: return "Small shadows where feet touch the ground";
+    case Command::hero_shadow: return "Improved: the game's shadows with soft edges. The game's: stair-stepped, as on the PS2";
+    case Command::fog: return "The game's haze in the distance: full, light or off";
+    case Command::wet_look: return "Clothes darken as they get soaked";
+    case Command::wet_sheen: return "Soaked clothes shine in the light";
+    case Command::steady_speed: return "Lowers the resolution one step while the graphics card cannot keep up";
+    case Command::rain_look: return "Improved: finer, denser rain with rings on the ground. The game's: the original streaks";
+    case Command::hand_light: return "Soft: a natural beam. The game's: the original flat patch of light";
+    case Command::crowd_cards: return "The flat people far away: standing upright, or always facing the camera";
+    case Command::anim_layers: return "Breathing, shivering, leaning, glances, and the sway of clothes and hair";
+    case Command::black_bars: return "How dark the black bars in cutscenes are";
+    case Command::lens_rain: return "Drops and snow on the screen while he is out in them: how much";
+    case Command::lens_splash: return "Water, steam, dust, snow and fire close by reach the camera too";
+    case Command::ui_weather: return "The map's paper gets wet, snow settles on it and the compass, a fire dries them";
+    case Command::lens_size: return "The size of the drops on the camera";
+    case Command::reverb: return "Room: the echo of the place he is in. The game's: the original. Or none";
+    case Command::sound_quality: return "High: clearer voices. Original: as on the PS2";
+    case Command::sound_space: return "Wide: for speakers. Headphones: the sound comes from around you";
+    case Command::subtitles: return "The language of the spoken lines' text (Japanese comes with the Enhanced Edition)";
+    case Command::ai_voices: return "Voices for the lines the game leaves silent (from the launcher, Enhanced Edition)";
+    case Command::field_of_view: return "How wide the camera sees, in degrees";
+    case Command::first_person_fov: return "How wide the view is while looking around (Triangle / right mouse)";
+    case Command::first_person_body: return "See his body and legs when looking down";
+    case Command::free_camera: return "On: the game's fixed shots. Off: your own camera everywhere";
+    case Command::camera_orbit: return "Orbit: the camera circles him. PS2: it tilts up and down";
+    case Command::head_follow: return "His head turns to where you look";
+    case Command::mouse_look: return "The mouse turns the camera";
+    case Command::mouse_wheel: return "What the wheel changes: his pace, the camera's distance or the field of view";
+    case Command::boat_steer: return "Hold: W keeps rowing, A / D turn, S backs up. PS2: one press of Cross is one stroke";
+    case Command::drive_steer: return "Car: W drives ahead, A / D turn. Camera: the stick points where to go, as on the PS2";
+    case Command::drive_back: return "On: S brakes, then backs up. Off: it turns the car round, as on the PS2";
+    case Command::keys_on_screen: return "A list of your keys at the left (F10)";
+    case Command::key_prompts: return "The game's texts name your keys instead of PlayStation buttons";
     default: return "";
     }
 }
@@ -477,8 +479,8 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::graphics: return "Settings";
     case Command::window_size: return "Window size:  < " + (v.window_size.empty() ? std::string("?") : v.window_size) + " >";
     case Command::game_blur:
-        if (v.game_blur < 0) return "PS2 post-processing filter: as built";
-        return std::string("PS2 post-processing filter:  < ") + (v.game_blur ? "on" : "off") + " >";
+        if (v.game_blur < 0) return "PS2 picture filter: as built";
+        return std::string("PS2 picture filter:  < ") + (v.game_blur ? "on" : "off") + " >";
     case Command::mouse_look:
         if (v.mouse_look < 0) return "Mouse look: not in this game";
         return std::string("Mouse look:  < ") + (v.mouse_look ? "on" : "off") + " >";
@@ -488,30 +490,30 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::anim_layers:
         if (v.anim_layers < 0) return "Body language: not in this game";
         return std::string("Body language:  < ") + (v.anim_layers ? "on" : "off") + " >";
-    case Command::wet_look: return std::string("Wet look:  < ") + (v.wet_look ? "on" : "off") + " >";
+    case Command::wet_look: return std::string("Wet clothes:  < ") + (v.wet_look ? "on" : "off") + " >";
     case Command::head_follow:
         if (v.head_follow < 0) return "Head follows camera: not in this game";
         return std::string("Head follows camera:  < ") + (v.head_follow ? "on" : "off") + " >";
     case Command::camera_orbit:
         if (v.camera_orbit < 0) return "Camera up / down: not in this game";
-        return std::string("Camera up / down:  < ") + (v.camera_orbit ? "circles the hero" : "as on the PS2") + " >";
+        return std::string("Camera up / down:  < ") + (v.camera_orbit ? "orbit" : "PS2") + " >";
     case Command::mouse_speed: {
         char text[64];
         std::snprintf(text, sizeof text, "Mouse speed:  < %.1f >", v.mouse_speed);
         return text;
     }
-    case Command::mouse_invert_x: return std::string("Mouse left and right:  < ") + (v.mouse_invert_x ? "inverted" : "normal") + " >";
-    case Command::mouse_invert: return std::string("Mouse up and down:  < ") + (v.mouse_invert_y ? "inverted" : "normal") + " >";
+    case Command::mouse_invert_x: return std::string("Mouse left / right:  < ") + (v.mouse_invert_x ? "inverted" : "normal") + " >";
+    case Command::mouse_invert: return std::string("Mouse up / down:  < ") + (v.mouse_invert_y ? "inverted" : "normal") + " >";
     case Command::mouse_wheel: return std::string("Mouse wheel:  < ") + (v.mouse_wheel == 1 ? "camera zoom" : v.mouse_wheel == 2 ? "field of view" : "walk / run") + " >";
     case Command::key_prompts:
-        if (v.key_prompts < 0) return "Buttons in texts: PlayStation";
-        return std::string("Buttons in texts:  < ") + (v.key_prompts ? "your keys" : "PlayStation symbols") + " >";
+        if (v.key_prompts < 0) return "Your keys in texts: PlayStation";
+        return std::string("Your keys in texts:  < ") + (v.key_prompts ? "on" : "off") + " >";
     case Command::sharpen: {
         static const char *const kLevels[] = {"off", "low", "medium", "high"};
-        return std::string("Sharpen the picture:  < ") + kLevels[std::clamp(v.sharpen, 0, 3)] + " >";
+        return std::string("Sharpen:  < ") + kLevels[std::clamp(v.sharpen, 0, 3)] + " >";
     }
     case Command::black_bars: return "Cutscene black bars:  < " + (v.black_bars <= 0 ? std::string("removed") : std::to_string(v.black_bars) + " % opaque") + " >";
-    case Command::reverb: return std::string("Reverb:  < ") + (v.reverb == 2 ? "the place's" : v.reverb ? "the game's" : "off") + " >";
+    case Command::reverb: return std::string("Reverb:  < ") + (v.reverb == 2 ? "room" : v.reverb ? "the game's" : "off") + " >";
     case Command::ai_voices:
         if (v.ai_voices < 0) return "Extra voices: not installed";
         return std::string("Extra voices:  < ") + (v.ai_voices ? "on" : "off") + " >";
@@ -520,7 +522,7 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
         return std::string("Subtitles:  < ") + (v.subtitles ? "Japanese" : "English") + " >";
     case Command::widescreen: return v.widescreen < 0 ? "Widescreen: not in this game" : std::string("Widescreen 16:9:  < ") + (v.widescreen ? "on" : "off") + " >";
     case Command::field_of_view:
-        return std::string("Field of view:  < ") + (v.field_of_view <= 0 ? std::string("game's (") + std::to_string(v.game_fov) + ")" : std::to_string(v.field_of_view) + " deg across") + " >";
+        return std::string("Field of view:  < ") + (v.field_of_view <= 0 ? std::string("game's (") + std::to_string(v.game_fov) + ")" : std::to_string(v.field_of_view) + " degrees") + " >";
     case Command::ambient_occlusion: {
         static const char *const kLevels[] = {"off", "light", "strong", "high"};
         return std::string("Ambient occlusion:  < ") + kLevels[std::clamp(v.ambient_occlusion, 0, 3)] + " >";
@@ -536,23 +538,26 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
         static const char *const kSizes[] = {"small", "normal", "large", "huge"};
         return std::string("Pop-up size:  < ") + kSizes[std::clamp(v.popup_size, 0, 3)] + " >";
     }
-    case Command::keys_on_screen: return std::string("Keys on screen while playing:  < ") + (v.keys_on_screen ? "on" : "off") + " >";
+    case Command::keys_on_screen: return std::string("Keys on screen:  < ") + (v.keys_on_screen ? "on" : "off") + " >";
     case Command::menu_game_runs: return std::string("Game runs behind this menu:  < ") + (v.menu_game_runs ? "on" : "off") + " >";
-    case Command::pause_unfocused: return std::string("Pause in the background:  < ") + (v.pause_unfocused ? "on" : "off") + " >";
+    case Command::pause_unfocused: return std::string("Pause in background:  < ") + (v.pause_unfocused ? "on" : "off") + " >";
     case Command::master_volume: {
         const int pct = std::clamp(v.master_volume, 0, 100);
         return "Master volume:  < " + (pct == 0 ? std::string("muted") : std::to_string(pct) + "%") + " >  " + std::string(static_cast<std::size_t>(pct / 10), '|') +
                std::string(static_cast<std::size_t>(10 - pct / 10), '.');
     }
     case Command::first_person_fov:   // v0.10.33
-        if (v.first_person_fov < 0) return "First-person view: not in this game";
-        return "First-person view:  < " + (v.first_person_fov == 0 ? "game's (" + std::to_string(v.game_fov) + ")" : std::to_string(v.first_person_fov) + " deg across") + " >";
+        if (v.first_person_fov < 0) return "First-person field of view: not in this game";
+        return "First-person field of view:  < " + (v.first_person_fov == 0 ? "game's (" + std::to_string(v.game_fov) + ")" : std::to_string(v.first_person_fov) + " degrees") + " >";
     case Command::first_person_body:
         if (v.first_person_body < 0) return "Body in first person: not in this game";
         return std::string("Body in first person:  < ") + (v.first_person_body ? "on" : "off") + " >";
+    case Command::boat_steer:
+        if (v.boat_steer < 0) return "Rowing: not in this game";
+        return std::string("Rowing:  < ") + (v.boat_steer ? "hold" : "PS2") + " >";
     case Command::drive_steer:
         if (v.drive_steer < 0) return "Car steering: not in this game";
-        return std::string("Car steering:  < ") + (v.drive_steer ? "car (A / D turn)" : "PS2 (from the camera)") + " >";
+        return std::string("Car steering:  < ") + (v.drive_steer ? "car" : "camera (PS2)") + " >";
     case Command::drive_back:
         if (v.drive_back < 0) return "Stick back reverses the car: not in this game";
         return std::string("Stick back reverses the car:  < ") + (v.drive_back ? "on" : "off") + " >";
@@ -560,19 +565,19 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
         if (v.fog < 0) return "Distance fog: not in this game";
         return std::string("Distance fog:  < ") + (v.fog == 2 ? "off" : v.fog == 1 ? "light" : "as made") + " >";
     case Command::steady_speed:
-        return std::string("Hold full speed:  < ") + (v.steady_speed ? "on" : "off") + " >" + (v.steady_speed && v.steady_scale ? "  (" + std::to_string(v.steady_scale) + "x now)" : "");
+        return std::string("Keep full speed:  < ") + (v.steady_speed ? "on" : "off") + " >" + (v.steady_speed && v.steady_scale ? "  (" + std::to_string(v.steady_scale) + "x now)" : "");
     case Command::rain_look:
         if (v.rain_look < 0) return "Rain: not in this game";
         return std::string("Rain:  < ") + (v.rain_look ? "improved" : "the game's") + " >";
     case Command::hand_light:
-        if (v.hand_light < 0) return "Hand light: not in this game";
-        return std::string("Hand light:  < ") + (v.hand_light ? "soft" : "the game's") + " >";
+        if (v.hand_light < 0) return "Flashlight and lanterns: not in this game";
+        return std::string("Flashlight and lanterns:  < ") + (v.hand_light ? "soft" : "the game's") + " >";
     case Command::crowd_cards:
-        if (v.crowd_cards < 0) return "Crowd cut-outs: not in this game";
-        return std::string("Crowd cut-outs:  < ") + (v.crowd_cards ? "upright" : "face the camera") + " >";
+        if (v.crowd_cards < 0) return "Distant crowd: not in this game";
+        return std::string("Distant crowd:  < ") + (v.crowd_cards ? "upright" : "face the camera") + " >";
     case Command::wet_sheen:
-        if (v.wet_sheen < 0) return "Wet sheen: not in this game";
-        return std::string("Wet sheen:  < ") + (v.wet_sheen ? "on" : "off") + " >";
+        if (v.wet_sheen < 0) return "Wet shine: not in this game";
+        return std::string("Wet shine:  < ") + (v.wet_sheen ? "on" : "off") + " >";
     case Command::sound_quality: return std::string("Sound quality:  < ") + (v.sound_quality ? "high" : "original") + " >";
     case Command::sound_space: return std::string("3D sound:  < ") + (v.sound_space == 2 ? "headphones" : v.sound_space == 1 ? "wide (speakers)" : "off") + " >";
     case Command::back: return "Back";
@@ -582,22 +587,24 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
         static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA", "supersampling"};
         return std::string("Anti-aliasing:  < ") + kAa[std::clamp(v.antialias, 0, 7)] + " >";
     }
-    case Command::integer_scale: return std::string("Whole-number scaling:  < ") + (v.integer_scale ? "on" : "off") + " >";
-    case Command::menu_skin: return std::string("Menu look:  < ") + (v.menu_skin == 3 ? "the game's pause box" : v.menu_skin == 2 ? "the game's Options screen" : v.menu_skin == 1 ? "Japanese (blue on white)" : "hazard (yellow on black)") + " >";
+    case Command::integer_scale: return std::string("Integer scaling:  < ") + (v.integer_scale ? "on" : "off") + " >";
+    case Command::menu_skin: return std::string("Menu style:  < ") + (v.menu_skin == 3 ? "the game's pause box" : v.menu_skin == 2 ? "the game's Options screen" : v.menu_skin == 1 ? "Japanese (blue on white)" : "hazard (yellow on black)") + " >";
+    case Command::ui_weather:
+        return std::string("Weather on map and HUD:  < ") + (v.ui_weather ? "on" : "off") + " >";
     case Command::lens_splash:
-        return std::string("Things near reach the lens:  < ") + (v.lens_splash ? "on" : "off") + " >";
+        return std::string("Splashes on the camera:  < ") + (v.lens_splash ? "on" : "off") + " >";
     case Command::lens_size:
-        return std::string("Drops on the lens:  < ") + keymap::lens_size_word(v.lens_size) + " >";
+        return std::string("Drop size:  < ") + keymap::lens_size_word(v.lens_size) + " >";
     case Command::lens_rain:
-        return std::string("Rain on the lens:  < ") + keymap::lens_rain_word(v.lens_rain) + " >" + (v.lens_rain && !v.lens_rain_known ? "  (also on menus)" : "");
+        return std::string("Rain on the camera:  < ") + keymap::lens_rain_word(v.lens_rain) + " >" + (v.lens_rain && !v.lens_rain_known ? "  (also on menus)" : "");
     case Command::scale: {
         // the inner resolution: the console's 640 x 448 times 1 to 8, or auto (the one at least as tall as the screen)
         const auto name = [](int n) {
             if (n == 9) return std::string("auto");
             return std::to_string(640 * n) + " x " + std::to_string(448 * n) + " (" + std::to_string(n) + "x)";
         };
-        if (v.scale_locked) return "Internal resolution: " + name(v.scale_now) + " (set by PS2_SCALE)";
-        return "Internal resolution:  < " + name(v.scale_next) + " >" + (v.scale_max < 8 ? "  (up to " + std::to_string(v.scale_max) + "x here)" : std::string());
+        if (v.scale_locked) return "Resolution: " + name(v.scale_now) + " (set by PS2_SCALE)";
+        return "Resolution:  < " + name(v.scale_next) + " >" + (v.scale_max < 8 ? "  (up to " + std::to_string(v.scale_max) + "x here)" : std::string());
     }
     case Command::frame_generation: {
         static const char *const kNames[] = {"off", "smooth", "predict", "follow"};
@@ -605,7 +612,7 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     }
     case Command::fps_limit: {
         const std::string n = v.fps_limit <= 0 ? std::string("no limit") : v.fps_limit == 60 ? std::string("60 (the console's)") : std::to_string(v.fps_limit);
-        return "Pictures a second:  < " + n + " >" + (v.frame_generation ? std::string() : std::string("  (with frame generation)"));
+        return "Frame rate limit:  < " + n + " >" + (v.frame_generation ? std::string() : std::string("  (with frame generation)"));
     }
     case Command::graphics_api: {
         static const char *const kNames[] = {"auto", "Vulkan", "Direct3D 12"};
@@ -615,8 +622,8 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::sharp_2d: {
         static const char *const kNames[] = {"soft", "sharp", "sharpest"};
         const auto name = [](int n) { return kNames[n >= 0 && n <= 2 ? n : 1]; };
-        if (v.sharp_locked) return std::string("Text and menus: ") + name(v.sharp_now) + " (set by PS2_SHARP_2D)";
-        return std::string("Text and menus:  < ") + name(v.sharp_next) + " >";
+        if (v.sharp_locked) return std::string("Text and menu filter: ") + name(v.sharp_now) + " (set by PS2_SHARP_2D)";
+        return std::string("Text and menu filter:  < ") + name(v.sharp_next) + " >";
     }
     case Command::fullscreen: return std::string("Full screen:  < ") + (v.fullscreen ? "on" : "off") + " >";
     case Command::keys: return "Key card (all keys at a glance)";
@@ -898,10 +905,10 @@ Command Menu::side() const {
     if (page_ != Page::graphics || tab_ >= kGameTab) return Command::none;
     const Command c = kTabLists[tab_].commands[selected_];
     return c == Command::look || c == Command::scale || c == Command::graphics_api || c == Command::frame_generation || c == Command::fps_limit || c == Command::sharp_2d || c == Command::fullscreen || c == Command::widescreen || c == Command::pause_unfocused || c == Command::menu_game_runs ||
-                   c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::lens_size || c == Command::lens_splash || c == Command::antialias || c == Command::menu_skin ||
+                   c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::lens_size || c == Command::lens_splash || c == Command::ui_weather || c == Command::antialias || c == Command::menu_skin ||
                    c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
                    c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::mouse_wheel || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
-                   c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::rain_look || c == Command::steady_speed || c == Command::crowd_cards || c == Command::hand_light || c == Command::sound_quality || c == Command::sound_space ||
+                   c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::boat_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::rain_look || c == Command::steady_speed || c == Command::crowd_cards || c == Command::hand_light || c == Command::sound_quality || c == Command::sound_space ||
                    c == Command::bloom || c == Command::depth_of_field || c == Command::motion_blur || c == Command::colour_grade || c == Command::contact_shadows ||
                    c == Command::hero_shadow
                ? c : Command::none;
@@ -1272,7 +1279,7 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
                               (commands[i] == Command::mouse_look && values.mouse_look < 0) || (commands[i] == Command::camera_orbit && values.camera_orbit < 0) ||
                               (commands[i] == Command::free_camera && values.free_camera < 0) || (commands[i] == Command::subtitles && values.subtitles < 0) || (commands[i] == Command::ai_voices && values.ai_voices < 0) || (commands[i] == Command::head_follow && values.head_follow < 0) || (commands[i] == Command::anim_layers && values.anim_layers < 0) ||
                               (commands[i] == Command::first_person_fov && values.first_person_fov < 0) || (commands[i] == Command::first_person_body && values.first_person_body < 0) ||
-                              (commands[i] == Command::drive_steer && values.drive_steer < 0) || (commands[i] == Command::drive_back && values.drive_back < 0) ||
+                              (commands[i] == Command::drive_steer && values.drive_steer < 0) || (commands[i] == Command::boat_steer && values.boat_steer < 0) || (commands[i] == Command::drive_back && values.drive_back < 0) ||
                               (commands[i] == Command::fog && values.fog < 0) || (commands[i] == Command::rain_look && values.rain_look < 0) || (commands[i] == Command::wet_sheen && values.wet_sheen < 0) || (commands[i] == Command::crowd_cards && values.crowd_cards < 0) || (commands[i] == Command::hand_light && values.hand_light < 0);
         c.text((pad + bar_pad) * s, y + 3 * s, s, lines[i], lit ? (quit ? kText : kBarText) : unusable ? kDim : kText);
         const std::string key = keys[i];
@@ -1538,9 +1545,36 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
             out4[0] += a * (p & 0xFF), out4[1] += a * ((p >> 8) & 0xFF), out4[2] += a * ((p >> 16) & 0xFF), out4[3] += a * 255.0f;
         }
     };
+    // v0.10.68 (asked: "the minimap paper becomes wet with increments when the player is on the rain or in a wet context"): the sheet is out in
+    // the weather. Water comes in from its edges and in spots, darkens it, makes it wavy and lets the pencil run a little; the edge of each stain
+    // stays as a pale brown line when it dries; beads stand on it, and snow lies along its top. The hero, the names and the title are drawn after.
+    const float wet = m.hide_paper ? 0.0f : std::clamp(m.wet, 0.0f, 1.0f), was = m.hide_paper ? 0.0f : std::clamp(std::max(m.was, m.wet), 0.0f, 1.0f), snow = std::clamp(m.snow, 0.0f, 1.0f);
+    const auto hash = [](int x, int y, int k) {
+        std::uint32_t h = static_cast<std::uint32_t>(x) * 374761393u + static_cast<std::uint32_t>(y) * 668265263u + static_cast<std::uint32_t>(k) * 2147483647u;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        return static_cast<float>((h ^ (h >> 16)) & 0xFFFFu) / 65535.0f;
+    };
+    const auto noise = [&](float x, float y, int k) {
+        const float fx = std::floor(x), fy = std::floor(y);
+        const int xi = static_cast<int>(fx), yi = static_cast<int>(fy);
+        float u = x - fx, v = y - fy;
+        u = u * u * (3 - 2 * u), v = v * v * (3 - 2 * v);
+        return (hash(xi, yi, k) * (1 - u) + hash(xi + 1, yi, k) * u) * (1 - v) + (hash(xi, yi + 1, k) * (1 - u) + hash(xi + 1, yi + 1, k) * u) * v;
+    };
+    const auto step01 = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3 - 2 * t); };
+    struct Soak { float wet, rim, old, wave; };
+    const auto soak_at = [&](float u, float v) {   // (u, v: 0 ... 1 over the sheet)
+        const float edge = std::min(std::min(u, 1 - u), std::min(v, 1 - v));
+        const float f = 0.04f + 0.50f * noise(u * 4.2f, v * 4.2f, 1) + 0.28f * noise(u * 10.0f, v * 10.0f, 2) + 0.16f * noise(u * 27.0f, v * 27.0f, 3) - 0.30f * std::exp(-edge * 11.0f);
+        const float in = wet * 1.08f - f, then = was * 1.08f - f;
+        const float wave = noise(u * 5.0f + 0.35f, v * 3.0f + 0.2f, 4) - noise(u * 5.0f, v * 3.0f, 4) + 0.5f * (noise(u * 11.0f + 0.3f, v * 9.0f + 0.3f, 5) - noise(u * 11.0f, v * 9.0f, 5));
+        return Soak{step01(-0.015f, 0.05f, in), std::exp(-in * in / 0.0007f) * (wet > 0.01f ? 1.0f : 0.0f), was > wet + 0.01f ? std::exp(-then * then / 0.0006f) : 0.0f, wave};
+    };
     for (int j = 0; j < ph; ++j)
         for (int i = 0; i < pw; ++i) {
             float base[4];
+            Soak soak{};
+            if (was > 0.01f) soak = soak_at((i + 0.5f) / pw, (j + 0.5f) / ph);
             if (have_paper) {
                 sample(*m.paper, m.paper_w, m.paper_h, (i + 0.5f) / sc, (j + 0.5f) / sc, base);
             } else {
@@ -1568,16 +1602,55 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
             }
             if (base[3] < 1.0f) continue;
             float col[3] = {base[0], base[1], base[2]};   // premultiplied by the sheet's alpha
+            if (was > 0.01f) {
+                const float dark = 1.0f - 0.34f * soak.wet - 0.16f * soak.rim, wavy = 1.0f + soak.wave * (0.85f * soak.wet + 0.35f * was);
+                const float tint[3] = {1.0f - 0.05f * soak.wet - 0.02f * soak.old, 1.0f - 0.01f * soak.wet - 0.09f * soak.old, 1.0f + 0.03f * soak.wet - 0.22f * soak.old};
+                for (int c = 0; c < 3; ++c) col[c] = std::clamp(col[c] * dark * wavy * tint[c] * (1.0f - 0.10f * soak.old), 0.0f, base[3]);
+            }
             if (base[3] > 250.0f) {
                 // the drawing, turned around the hero: screen (dx, dy) from his place is page hero + R(angle) (dx, dy) / k
                 const float dx = (i + 0.5f - ax) / k, dy = (j + 0.5f - ay) / k;
                 const float u = m.hero_x + dx * cs - dy * sn, v = m.hero_y + dx * sn + dy * cs;
                 float ink[4];
                 sample(art, 640, 448, u, v, ink);
+                if (soak.wet > 0.05f) {   // the pencil runs a little where it is soaked
+                    float ran[4];
+                    const float r = 1.6f * soak.wet, a1 = 6.28f * noise(i * 0.09f, j * 0.09f, 6);
+                    sample(art, 640, 448, u + r * std::cos(a1), v + r * std::sin(a1), ran);
+                    for (int c = 0; c < 4; ++c) ink[c] += (std::max(ink[c] * 0.80f, ran[c] * 0.55f) - ink[c]) * soak.wet * (ink[3] >= ran[3] ? 0.6f : 1.0f);
+                }
                 const float ia = ink[3] / 255.0f;
                 for (int c = 0; c < 3; ++c) col[c] = ink[c] + col[c] * (1.0f - ia);
             }
-            const float a = base[3] / 255.0f;
+            if (base[3] > 250.0f && wet > 0.02f) {   // beads standing on it
+                const float cell = ph / 15.0f, gx = (i + 0.5f) / cell, gy = (j + 0.5f) / cell;
+                const int cx = static_cast<int>(gx), cy = static_cast<int>(gy);
+                if (hash(cx, cy, 11) < wet * 0.60f) {
+                    const float r = (0.09f + 0.20f * hash(cx, cy, 12) * hash(cx, cy, 13)) * std::min(1.0f, wet * 2.5f);
+                    const float qx = (gx - cx - 0.32f - 0.36f * hash(cx, cy, 14)) / r, qy = (gy - cy - 0.32f - 0.36f * hash(cx, cy, 15)) / r, d = std::sqrt(qx * qx + qy * qy);
+                    const float body = 1.0f - step01(0.78f, 1.08f, d), glint = 1.0f - step01(0.05f, 0.42f, std::hypot(qx + 0.36f, qy + 0.42f)), under = step01(0.95f, 1.12f, d) * (1.0f - step01(1.12f, 1.5f, d)) * step01(-0.2f, 0.8f, qy);
+                    for (int c = 0; c < 3; ++c) col[c] = std::clamp(col[c] * (1.0f + body * (0.34f * qy * d - 0.06f) - 0.22f * under) + glint * body * (c == 2 ? 120.0f : 108.0f), 0.0f, base[3]);
+                }
+            }
+            if (base[3] > 250.0f && snow > 0.02f) {   // snow along its top edge and in the corners, a few flakes elsewhere
+                const float su = (i + 0.5f) / pw, sv = (j + 0.5f) / ph, lump = noise(su * 6.0f, 0.5f, 16) * 0.55f + noise(su * 15.0f, 0.5f, 17) * 0.30f + noise(su * 41.0f, sv * 41.0f, 21) * 0.15f;
+                const float deep = snow * (0.004f + 0.115f * lump * lump * 1.6f + 0.07f * std::exp(-std::min(su, 1 - su) * 14.0f));
+                float white = 1.0f - step01(deep - 0.010f, deep + 0.012f, sv);
+                const float foot = 1.0f - sv - 0.09f;   // (the torn lower edge holds none; the sides a little)
+                white = std::max(white, (1.0f - step01(0.0f, 0.016f, std::min(su, 1 - su) - snow * 0.018f * lump)) * snow * (foot > 0.0f ? 1.0f : 0.0f));
+                const float cell = ph / 11.0f, gx = (i + 0.5f) / cell, gy = (j + 0.5f) / cell;
+                const int cx = static_cast<int>(gx), cy = static_cast<int>(gy);
+                if (hash(cx, cy, 18) < snow * 0.42f) {   // (flakes and small clumps, each its own size, anywhere in its square)
+                    const float big = hash(cx, cy, 22), r = 0.05f + 0.17f * big * big;
+                    const float d = std::hypot(gx - cx - 0.22f - 0.56f * hash(cx, cy, 23), gy - cy - 0.22f - 0.56f * hash(cx, cy, 24)) / r + 1.1f * (noise(gx * 9, gy * 9, 19) - 0.5f);
+                    white = std::max(white, 0.80f * (1.0f - step01(0.35f, 1.05f, d)));
+                }
+                const float shade = 0.80f + 0.20f * noise(i * 0.35f, j * 0.35f, 20) - 0.18f * step01(deep - 0.02f, deep + 0.01f, sv);
+                const float tone[3] = {222.0f, 231.0f, 243.0f};
+                for (int c = 0; c < 3; ++c) col[c] += (std::min(tone[c] * shade, 255.0f) - col[c]) * white * 0.94f;
+            }
+            const float a = base[3] / 255.0f * (1.0f - 0.10f * soak.wet);
+            for (float &c : col) c *= base[3] > 0.0f ? a / (base[3] / 255.0f) : 0.0f;
             const int oa = static_cast<int>(alpha * a);
             out.rgba[static_cast<std::size_t>(j) * pw + i] =
                 rgba(static_cast<int>(col[0] / std::max(a, 1e-3f)), static_cast<int>(col[1] / std::max(a, 1e-3f)),

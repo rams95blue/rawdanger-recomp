@@ -23,6 +23,7 @@ void process(std::int16_t *samples, std::size_t frames);
 #include <string>
 namespace surroundings {
 void frame(float seconds, bool on, const std::string &floor, bool driving);   // once a video frame, the window's thread
+float cover();
 float inside();       // v0.10.66: how much of a roof there is over him, 0 ... 1 (from the picture)
 std::string text();   // what it made of the place, for Settings > Debug
 }

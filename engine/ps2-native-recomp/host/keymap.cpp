@@ -170,6 +170,7 @@ std::string with_subtitles(const std::string &file_text, int japanese) { return 
 std::string with_first_person_fov(const std::string &file_text, int degrees) {
     return with_line(file_text, "firstpersonfov", degrees <= 0 ? std::string("first_person_fov = ps2") : "first_person_fov = " + std::to_string(std::clamp(degrees, 30, 130)) + " deg");
 }
+std::string with_boat_steer(const std::string &file_text, int on) { return with_line(file_text, "boatsteer", std::string("boat_steer = ") + (on ? "on" : "off")); }
 std::string with_drive_steer(const std::string &file_text, int on) { return with_line(file_text, "drivesteer", std::string("drive_steer = ") + (on ? "on" : "off")); }
 std::string with_drive_back(const std::string &file_text, int on) { return with_line(file_text, "driveback", std::string("drive_back = ") + (on ? "on" : "off")); }
 std::string with_first_person_body(const std::string &file_text, int on) { return with_line(file_text, "firstpersonbody", std::string("first_person_body = ") + (on ? "on" : "off")); }
@@ -433,6 +434,7 @@ std::string with_integer_scale(const std::string &file_text, int on) { return wi
 const char *lens_rain_word(int level) { static const char *const k[] = {"off", "light", "normal", "heavy"}; return k[level < 0 ? 0 : level > 3 ? 3 : level]; }
 const char *lens_size_word(int size) { static const char *const k[] = {"small", "normal", "large"}; return k[size < 0 ? 0 : size > 2 ? 2 : size]; }
 std::string with_lens_rain(const std::string &file_text, int level) { return with_line(file_text, "rainonlens", std::string("rain_on_lens = ") + lens_rain_word(level)); }
+std::string with_ui_weather(const std::string &file_text, int on) { return with_line(file_text, "uiweather", std::string("ui_weather = ") + (on ? "on" : "off")); }
 std::string with_lens_splash(const std::string &file_text, int on) { return with_line(file_text, "lenssplashes", std::string("lens_splashes = ") + (on ? "on" : "off")); }
 std::string with_lens_size(const std::string &file_text, int size) { return with_line(file_text, "raindropsize", std::string("rain_drop_size = ") + lens_size_word(size)); }
 const int kFpsLimits[] = {60, 120, 144, 165, 240, 0};
@@ -1199,6 +1201,20 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             continue;
         }
         if (name == "lensrain") continue;   // rawdanger-recomp: the old off / light / heavy line (rain_on_lens took its place, on by default)
+        if (name == "boatsteer") {   // v0.10.68
+            const std::string v = squash(value);
+            if (v == "on" || v == "1") config.boat_steer = 1;
+            else if (v == "off" || v == "0") config.boat_steer = 0;
+            else bad("boat_steer is on or off, ignored");
+            continue;
+        }
+        if (name == "uiweather") {   // v0.10.68
+            const std::string v = squash(value);
+            if (v == "on" || v == "1") config.ui_weather = 1;
+            else if (v == "off" || v == "0") config.ui_weather = 0;
+            else bad("ui_weather is on or off, ignored");
+            continue;
+        }
         if (name == "lenssplashes") {   // v0.10.66
             const std::string v = squash(value);
             if (v == "on" || v == "1") config.lens_splash = 1;

@@ -741,7 +741,7 @@ std::atomic<std::uint64_t> g_sheened{0};
         std::int32_t *out = ints(first + 2 + 3 * i);
         for (int a = 0; a < 3; ++a) {
             const float c = C0[a] * f[0] + C1[a] * f[1] + C2[a] * f[2] + C3[a] + r * rim_col[a] + C0[a] * s[0] + C1[a] * s[1] + C2[a] * s[2];
-            out[a] = std::clamp(static_cast<int>(c * v.m[a] + emi[a]), 0, 255);
+            out[a] = static_cast<int>(std::clamp(c * v.m[a] + emi[a], 0.0f, 255.0f));   // (v0.10.68: as numbers first: a light too bright for an int came out black)
         }
     }
     (rigid ? g_lit_rigid : g_lit).fetch_add(1, std::memory_order_relaxed);

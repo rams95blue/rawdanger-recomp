@@ -274,6 +274,7 @@ void pad_init() {
 }
 
 std::atomic<bool> g_drive_back{true};   // v0.10.32: keys.ini drive_back (latch_pads)
+std::atomic<bool> g_boat_steer{[] { const char *v = std::getenv("PS2_BOAT_STEER"); return !(v && *v == '0'); }()};   // v0.10.68: keys.ini boat_steer (latch_pads)
 std::atomic<bool> g_drive_steer{true};  // v0.10.33: keys.ini drive_steer (latch_pads)
 // v0.10.42 (asked: "a warp map selection for quick navigation"): Settings > Debug "Warp". Reverse engineered: the game's map table
 // is 7 pointers at 0x3BD7F0 (areas 0 to 6; area 0 is empty), each to 32-byte records until a zero word: +0 the map's data,
@@ -362,6 +363,24 @@ void latch_pads() {
         g_pad_dirty = 0;
     }
     quick::pads_hook(pads, apply);
+    static const bool pad_log = std::getenv("PS2_PAD_TEST_LOG") != nullptr;
+    if (pad_log && g_frames % 10 == 0) {
+        const int x = static_cast<int>(pads[0].axes[2]) - 128, y = static_cast<int>(pads[0].axes[3]) - 128;
+            const std::uint32_t v = ld32(0x48FC3Cu);
+        const auto f = [](std::uint32_t a) { const std::uint32_t w = ld32(a); float q; std::memcpy(&q, &w, 4); return q; };
+        if (v >= 0x100000u && v < 0x1FF0000u) std::fprintf(stderr, "[boat] f%llu stick %d,%d: at %.2f %.2f, heading %.1f, speed %.3f, turn %.4f, mode %u\n", static_cast<unsigned long long>(g_frames), x, y, f(v + 0xC0), f(v + 0xC8), f(v + 0x1D0C) * 57.29578f, f(v + 0x1D44), f(v + 0x1D1C), ld32(ld32(0x48F4E0u) + 0x3ECu));
+    }
+    // (tests: PS2_PAD_TEST="FRAME,X,Y;...": the left stick from that frame on, -127 ... 127, right and down positive)
+    if (static const char *t = std::getenv("PS2_PAD_TEST"); t && *t) {
+        int x = 0, y = 0;
+        for (const char *p = t; p && *p; p = std::strchr(p, ';') ? std::strchr(p, ';') + 1 : nullptr) {
+            unsigned long long at = 0;
+            int px = 0, py = 0;
+            if (std::sscanf(p, "%llu,%d,%d", &at, &px, &py) == 3 && g_frames >= at) x = px, y = py;
+        }
+        pads[0].axes[2] = static_cast<std::uint8_t>(128 + std::clamp(x, -128, 127)), pads[0].axes[3] = static_cast<std::uint8_t>(128 + std::clamp(y, -128, 127));
+        apply |= 1u;
+    }
     // rawdanger-recomp: the memory-card check at start answers itself. PS2_AUTO_CROSS="ADDRESS=VALUE" (Raw Danger: the scene word
     // 0x48F488 = 3, MCCHECK): while the game is there, Cross is down for 6 frames in every 12, counted in the game's own frames, so
     // the "Starting the game without using System data" notice of a card with no system data goes on by itself, however fast the
@@ -464,6 +483,55 @@ void latch_pads() {
                     steer = true;
                 }
             }
+        }
+        // v0.10.68 (a recording: "it's possible to improve the boat controls?"). The rowing boat (t_boat.c; the same vehicle word; the camera's
+        // mode 19, 20 while a scene moves it; its settings at +0xFC0): one tap of Cross is one stroke of the oars, about a second of push, a held Cross is only one, and
+        // the stick does nothing but aim: the bow swings to the heading it gives from the camera. In the recording he taps Cross some fifteen
+        // times and drifts between. Here forward on the stick rows on by itself, stroke after stroke, where the boat points; sideways turns
+        // it; back rows it backwards. Cross still gives a stroke of its own.
+        bool boat = false;
+        {
+            static bool was_boat = false;
+            static float turned = 0.0f;
+            static std::uint64_t since = 0;   // the frame the rowing began (the strokes are counted from it)
+            const std::uint32_t cam = spec[0] ? ld32(spec[0]) : 0u, v = car[0] ? ld32(car[0]) : 0u;
+            const std::uint32_t mode = cam >= 0x100000u && cam < 0x2000000u ? ld32(cam + spec[1]) : 0u;
+            const auto f = [](std::uint32_t a) { const std::uint32_t w = ld32(a); float x; std::memcpy(&x, &w, 4); return x; };
+            const std::uint32_t how = !driving && mode == 19u && v >= 0x100000u && v < 0x1FF0000u ? ld32(v + 0xFC0u) : 0u;
+            const bool his = how >= 0x100000u && how < 0x2000000u && f(how + 0x74u) == 240.0f && f(how + 0x78u) == 120.0f;
+            if (his && g_boat_steer.load(std::memory_order_relaxed)) {
+                float zx = f(v + 0x50), zz = f(v + 0x58), fx = f(car[1] + 12), fz = f(car[1] + 44);
+                const float zl = std::hypot(zx, zz), fl = std::hypot(fx, fz);
+                const float side = std::abs(sx) > 24 ? sx / 127.0f : 0.0f, ahead_ = std::abs(sy) > 24 ? -sy / 127.0f : 0.0f;
+                turned += ((side != 0.0f ? 1.0f : 0.0f) - turned) * 0.06f;   // (a turn begins softly: a quarter of a second)
+                if (zl > 0.5f && fl > 1e-4f && (side != 0.0f || ahead_ != 0.0f)) {
+                    zx /= zl, zz /= zl, fx /= fl, fz /= fl;
+                    float rx = fz, rz = -fx;                                   // the camera's right on the ground
+                    if (rx * f(car[1]) + rz * f(car[1] + 32) < 0.0f) rx = -rx, rz = -rz;
+                    const bool astern = ahead_ < -0.3f && -ahead_ >= std::fabs(side) * 0.5f, rowing = astern || ahead_ > 0.3f;
+                    // backwards: the stick straight behind the bow and Cross; else the stick at rest. The turn goes into the boat's heading itself
+                    // (+0x1D0C, radians): the game drops small angles of the stick and swings at 115 degrees a second past them.
+                    pads[0].axes[2] = static_cast<std::uint8_t>(astern ? std::clamp(128.0f - (zx * rx + zz * rz) * 127.0f, 0.0f, 255.0f) : 128.0f);
+                    pads[0].axes[3] = static_cast<std::uint8_t>(astern ? std::clamp(128.0f + (zx * fx + zz * fz) * 127.0f, 0.0f, 255.0f) : 128.0f);
+                    // (mostly back: straight back, or the game turns him against it)
+                    if (astern && std::abs(static_cast<int>(pads[0].axes[2]) - 128) < 105 && pads[0].axes[3] > 128) pads[0].axes[2] = 128, pads[0].axes[3] = 255;
+                    if (side != 0.0f && ld32(0x48F488u) == 21u) {
+                        const float a = f(v + 0x1D0Cu) + side * turned * (rowing ? 0.80f : 0.95f) * (astern ? -0.7f : 1.0f) / 60.0f;   // (46 and 54 degrees a second)
+                        std::uint32_t w;
+                        std::memcpy(&w, &a, 4);
+                        if (std::isfinite(a) && std::fabs(a) < 7.0f) st32(v + 0x1D0Cu, w);
+                    }
+                    if (!rowing) since = 0;
+                    else {
+                        if (!since) since = g_frames;
+                        if ((g_frames - since) % 24 < 6) pads[0].buttons = static_cast<std::uint16_t>(pads[0].buttons | (1u << 14));
+                    }
+                    boat = true;
+                } else since = 0;
+            } else turned = 0.0f, since = 0;
+            if (pad_log && boat && g_frames % 10 == 0) std::fprintf(stderr, "[boat] f%llu aim %d,%d, heading %.1f, bow %.2f %.2f, view %.2f %.2f\n", static_cast<unsigned long long>(g_frames), pads[0].axes[2] - 128, pads[0].axes[3] - 128, f(v + 0x1D0C) * 57.29578f, f(v + 0x50), f(v + 0x58), f(car[1] + 12), f(car[1] + 44));
+            if (boat || boat != was_boat) apply |= 1u;
+            was_boat = boat;
         }
         if (back || back != was_back || steer || steer != was_steer) apply |= 1u;
         was_back = back;
@@ -6740,6 +6808,7 @@ void add_camera_orbit_turn(float radians) {
 // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
 void latch_pads_now() { latch_pads(); }
 void set_drive_back(bool on) { g_drive_back = on; }   // v0.10.32 (latch_pads)
+void set_boat_steer(bool on) { g_boat_steer = on; }   // v0.10.68
 void set_drive_steer(bool on) { g_drive_steer = on; }   // v0.10.33
 bool drive_steer_available() { const char *v = std::getenv("PS2_DRIVE_CAR"); return v && *v; }
 bool drive_back_available() { const char *v = std::getenv("PS2_DRIVE_BACK"); return v && *v; }

@@ -1188,6 +1188,25 @@ part: the same place recorded at 20 and at 60 steps, with the same presses, show
 - The frame-rate tables have 351 more words (docs/FRAMERATE.md). A recording made before them parts ways when played back: use
   `--replay-continue`.
 
+## v0.10.68: the December 30 evening recordings
+
+| Recording | What it was |
+| --- | --- |
+| the river black round the boat (f025408) | v0.10.65's shadow lift took the water's reflection layer for a shadow (docs/GRAPHICS.md, "The lens") |
+| "the UI cut off the shaders on screen" (f028757) | the lens kept off whole rectangles; now off the HUD's own pixels |
+| "when there is snow mixed with water" (f042127) | wet snow and slush; frost redone |
+| "when the player heat his body in the save point" (f051756) | the lens, the map and the HUD react to his temperature going up |
+| dark spots on the floor away from his feet (the video) | the game's own: water dripping off him. Not touched |
+| snow falling inside the circus tent (the video) | he was soaked, so his clothes did not tell of the roof; the picture does now |
+| "it's possible to improve the boat controls?" (f025408) | *Rowing*, docs/CONTROLS.md |
+| "audit on the wording of features in menus" | one name per option in both menus and in the messages; descriptions say what one gets. keys.ini names are unchanged |
+
+New in Settings > Debug: *Weather on map and HUD* (how wet, snowed on and stained they are, and how lately he warmed himself).
+
+Tests: `PS2_LENS_HUD=0 / 2`, `PS2_UI_WET=WET,SNOW,WARM`, `PS2_BOAT_STEER=0`, `PS2_PAD_TEST="FRAME,X,Y;..."` (the left stick from that frame on),
+`PS2_PAD_TEST_LOG=1` (the boat's place, heading and speed). The compass he wears: the byte at +0x12 of the block the word 0x490548 points to (0 to 64),
+read when a map loads.
+
 ## v0.10.67: the Windows build, and an audit
 
 - **v0.10.65 and v0.10.66 did not build on Windows**: `env_reverb.hpp` used `std::max` without `<algorithm>`; Linux's C++ library brings it

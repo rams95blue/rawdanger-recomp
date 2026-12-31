@@ -13,7 +13,7 @@ folder). The older rows below still name the page they were on when they were ad
 | Game runs behind the F1 menu | **On** (default): the game goes on while the F1 menu is open (its input is held back); off: it waits, as before. With *Pause in background* on, leaving the window still makes it wait. |
 | Anti-aliasing | Off, *smooth edges* (an edge-direction blend along jagged stairs, FXAA-like, done while enlarging) or **SMAA 1x** (on the console picture before it is enlarged: finds edges by brightness, measures each edge's length and shape, and blends just enough across it; a port of the MIT reference implementation, HIGH preset). |
 | Upscale filter | How a smaller picture is enlarged to the window. **Raw pixels** (the default now): every console pixel stays a hard square, only the border between two pixels is blended over one screen pixel, so a window of any size shows clean, even pixels without a blur. Soft (TV): a plain blend. Sharp: a cubic enlargement with light contrast-adaptive sharpening. **FSR 1**: AMD's edge-adaptive enlargement (EASU): finds the direction and length of the edge under each screen pixel and stretches a sharp lobe along it, clamped to the nearest source pixels, so slanted edges and text grow clean without blur or halos; best for a 1x picture on a big screen. Each also with *smooth edges* (an edge-direction blend along jagged stairs, FXAA-like). |
-| Whole-number scaling | The picture is enlarged by a whole number only (1x, 2x, 3x of the console's rows), so every row has the same height; black borders take the rest of the window. |
+| Integer scaling | The picture is enlarged by a whole number only (1x, 2x, 3x of the console's rows), so every row has the same height; black borders take the rest of the window. |
 | Rain on the lens | **On** (default) / off: as hard as the map's rain (light, steady, heavy: the game's weather word, eased in and out), with random gusts and lulls; drops land on the camera while playing (not in menus or films: the launcher passes Raw Danger's scene word, `PS2_LENS_WHEN=0x48F488=21`), cling, run down and fade; each one shows the picture behind it flipped and drawn in, like a water bead. Our own effect, written for this project (see below). |
 | Master volume | 0-100 %, 10 % steps. |
 | Sound quality (v0.10.29) | **High** (default): the sound chip reads its voices between their samples on a curve (Catmull-Rom through the same four samples the chip uses): clearer highs, less metallic on pitched-up sounds. **Original**: the chip's own four-point filter, sample for sample as PCSX2 (v0.10.31, upstream's new sound chip; before, a straight line). keys.ini `sound_quality = high | original`, `PS2_SPU2_CUBIC=0 / 1`. |
@@ -130,7 +130,7 @@ where surfaces meet: feet on the floor, under tables, corners, folds. It is work
 touched. The game's depth is about 1 / distance, which is linear across the screen on a flat surface: for pairs of points on
 opposite sides of a pixel, a floor or a wall gives exactly the pixel's own depth on average, while a crease gives a nearer one.
 Only that difference darkens, so flat surfaces stay clean, and points much nearer (a person far in front of a wall) do not count,
-which keeps the dark halos of a plain screen-space AO away. The GPU renderer only, and it needs the PS2 post-processing filter
+which keeps the dark halos of a plain screen-space AO away. The GPU renderer only, and it needs the PS2 picture filter
 on (it runs where the filter starts: with the filter off there is no point where the 3D picture is done and the HUD not yet drawn).
 
 v0.10.1 (engine patch 0045): the tutorial had no AO at all. Its filter is not the depth-based one (a glow made from the picture:
@@ -176,7 +176,7 @@ version darkens the hero as the clothes get wet.
   highlight stays) and 40 % darker: wet hair goes dark, the sweater deep red.
 - **What it misses**: a shoe or a raised hand can fall just outside the capsules.
 - **The sheen** (v0.10.29): the soaked clothes glisten: a highlight of each of the room's lights on the player's own batches, as
-  strong as the clothes are wet (docs/MODELS.md, "Wet sheen"). Settings > Picture > Wet sheen (keys.ini `wet_sheen`, on).
+  strong as the clothes are wet (docs/MODELS.md, "Wet shine"). Settings > Picture > Wet shine (keys.ini `wet_sheen`, on).
 - Settings > Picture > Wet look (keys.ini `wet_look`, on); Settings > Debug: a forced wetness and the capsules drawn in blue.
 
 ## Debug views (v0.9.6)
@@ -535,7 +535,7 @@ others in the hall).
   people stood up towards the camera and looked like whole figures lying on the floor ("2D sprites following the camera", recording
   f046138). Found with the draw trace (constant depth on the card's three vertices), `PS2_TRACE_DMA1=2` (the matrix in the packet
   right after the card's TEX0) and a RAM dump (the rows' other copies: 0x60B020, 0x60BF60, 0x60BFA0).
-- **Upright (Settings > Picture > Crowd cut-outs, keys.ini `crowd_cards = upright`, the default).** The engine looks at every
+- **Upright (Settings > Picture > Distant crowd, keys.ini `crowd_cards = upright`, the default).** The engine looks at every
   four-quadword V4-32 UNPACK into VU1 (vif.cpp `crowdcards`); one whose three rows are the camera's rotation of one of the last
   four frames (the emulation thread notes it each frame, `PS2_CROWD_CAMERA=60BF60` from the launcher) is a card, and its rows are
   turned round the camera's right axis: the card's down becomes the world's down, leaning back towards the camera by at most 15
@@ -569,7 +569,7 @@ it keeps the top bit; the depth is turned back; then one flat sprite over the wh
 that bit is set. So everything inside gets the same light at any distance and any angle, with a hard edge: the pale disc on the water
 round a lantern, the cut ellipse in front of a flashlight.
 
-**The soft light** (Settings > Picture > **Hand light**, keys.ini `hand_light = soft | game`, soft by default). The flat sprite is left
+**The soft light** (Settings > Picture > **Flashlight and lanterns**, keys.ini `hand_light = soft | game`, soft by default). The flat sprite is left
 out and a pass of the engine runs in its place, when the depth has just been turned back (gs.cpp `handlamp`, gs.wgsl `hand_light`).
 For every sample: its place in the world from its depth and the inverse of the game's world-to-screen matrix (0x5FD690), measured from
 the lamp; the way its surface is turned, from its neighbours' depth; then a light that falls with distance, angle and that turn. The
@@ -612,6 +612,31 @@ distance, +0x14 how many, +0x18 how many used; an object: +0x60 its place, +0x18
 
 Left alone: blood, sparks and electricity (they would hide the picture in a fight for one's life), the three winds (not placed anywhere).
 
-Settings > Picture: rain on the lens (off / light / normal / heavy), the drops' size, things near reach the lens. Settings > Debug: *Water at
-the lens* and *Effects at the lens* say what is found. Tests: `PS2_LENS_TEST`, `PS2_SNOW_TEST` (0 ... 1), `PS2_LENS_WARM=seconds`,
+### v0.10.68: under the UI, wet snow, the stove, and the UI's own weather
+
+**The UI is on top.** The picture at the game's own size (640 x 448) is copied just before the first piece of the game's 2D and again when it is
+finished (gs.cpp `ui`, gpu.cpp `hud_picture`); the pixels that changed between the two are the HUD, and the water stays off them alone. Until
+v0.10.67 it stayed off whole rectangles. It follows whatever is drawn, so any of the game's 65 compasses, tall or flat, works. The end of the 2D
+is the copy of the finished picture to the screen's buffer; its beginning, the last full-screen pass over the 3D. What a drop shows is the
+picture without the HUD. `PS2_LENS_HUD=2` paints what is kept in red, `0` goes back to the rectangles.
+
+**Frost** is a body of milky, fibrous ice, closed at the rim, breaking up inwards (v0.10.66's thin feathers read as the lines of a map).
+**Wet snow**: a drop that meets a flake soaks into it and is held back by it; where the two overlap there is grey, see-through slush.
+
+**The stove at a save point** is no fire among the game's effects, so his own temperature tells (+0x370 of +0x374 in his record): it goes up by
+itself only by a heat source. Slowly (he stands by it) or at once (Warm up): the wet glass steams up for some seconds and dries, snow and frost
+melt, a warm unsteady light comes from below, for some 20 seconds.
+
+**Weather on the map and the HUD** (Settings > Picture, keys.ini `ui_weather`): what he has on him gets wet in the rain and in water, snow settles
+on it, a roof dries it slowly, a fire quickly. The live map's sheet soaks from its edges and in spots, darkens, goes wavy, its pencil runs a
+little; pale brown edges stay for minutes when it has dried. Beads stand on the compass and the clothes icon, snow lies on their upper edges.
+Names, texts and windows are never touched.
+
+**A roof** when the clothes say nothing (already soaked): how much of the picture's top is nearer than 24 m. The circus tent has 40 %, the river 19 %.
+
+**Water went black** round the boat from v0.10.65 to v0.10.67: the lift against flickering shadows also took the 512 x 256 picture at block 0x34C0,
+which is not a shadow but the reflection under water and puddles, the first of their layers. Only the shadow's own picture (256 x 128 at 0x38C0) is lifted now.
+
+Settings > Picture: Rain on the camera (off / light / normal / heavy), Drop size, Splashes on the camera, Weather on map and HUD. Settings > Debug:
+*Water at the camera*, *Effects at the camera* and *Weather on map and HUD* say what is found. `PS2_UI_WET=WET,SNOW,WARM` (0 ... 1) sets the last. Tests: `PS2_LENS_TEST`, `PS2_SNOW_TEST` (0 ... 1), `PS2_LENS_WARM=seconds`,
 `PS2_LENS_POOL=metres`, `PS2_LENS_NEAR=SPRAY,STEAM,DUST,FIRE`, `PS2_LENS_LOG=1`.

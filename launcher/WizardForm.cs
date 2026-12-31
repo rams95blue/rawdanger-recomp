@@ -544,7 +544,7 @@ namespace RawDangerLauncher
         {
             Heading(options, Lang.L("Options", "オプション"));
             wideBox = new CheckBox(); wideBox.Text = Lang.L("Widescreen 16:9 (the game is drawn for wide monitors; can be switched in the game)", "ワイド画面 16:9（ワイドモニター向けに描画します。ゲーム内でも切替可）"); wideBox.Checked = true;
-            filterBox = new CheckBox(); filterBox.Text = Lang.L("PS2 post-processing filter (the console's glow, tint and haze, drawn in one fast GPU pass; can be switched in the game)", "オリジナルPS2ポストプロセスフィルター（本体と同じ光彩・色調・霞。高速なGPU処理。ゲーム内でも切替可）"); filterBox.Checked = true;
+            filterBox = new CheckBox(); filterBox.Text = Lang.L("PS2 picture filter (the game's original glow, tint and haze; can be switched in the game)", "オリジナルPS2ポストプロセスフィルター（本体と同じ光彩・色調・霞。高速なGPU処理。ゲーム内でも切替可）"); filterBox.Checked = true;
             fixBox = new CheckBox(); fixBox.Text = Lang.L("Fast-loading fix (always on: without it, the game hangs on its first loading screen)", "高速ロード修正（常に有効：これがないと最初のロード画面で止まります）"); fixBox.Checked = true; fixBox.AutoCheck = false; fixBox.Cursor = Cursors.No;   // always on, but drawn normally so it stays readable
             logosBox = new CheckBox(); logosBox.Text = Lang.L("Skip the intro logos (Irem, Agetec): straight to the opening movie (can be switched in the game)", "起動時のロゴ（Irem、Agetec）を飛ばしてオープニングムービーへ（ゲーム内でも切替可）"); logosBox.Checked = false;
             shortcutBox = new CheckBox(); shortcutBox.Text = Lang.L("Add a desktop shortcut for each game", "各ゲームのショートカットをデスクトップに作成する"); shortcutBox.Checked = true;

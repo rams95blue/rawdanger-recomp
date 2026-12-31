@@ -26,6 +26,7 @@
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 
+#include <atomic>
 #include <mutex>
 #include <algorithm>
 #include <cmath>
@@ -202,12 +203,21 @@ float snow() {
     return w == 4 ? 0.4f : w == 5 ? 0.7f : w == 6 ? 1.0f : 0.0f;
 }
 float g_snow = 0.0f, g_frost = 0.0f;
+// v0.10.68 (a video: it snowed inside the circus tent): soaked clothes say nothing of a roof, so the picture does: the tent has something near over
+// 40 % of its top, the river and the park 19 %; between the two it stays as it was
+bool under_sky() {
+    static bool sky = true;
+    const float over = surroundings::cover();
+    if (surroundings::inside() >= 0.35f || over > 0.34f) sky = false;
+    else if (over < 0.27f) sky = true;
+    return sky;
+}
 // under the open sky while it snows: snow hardly wets the clothes, so what the picture shows overhead decides where they say nothing
 float snow_now() {
     static const char *test = std::getenv("PS2_SNOW_TEST");   // 0 ... 1: that hard whatever the map says
     if (test) return static_cast<float>(std::atof(test));
     const float s = snow();
-    return s > 0.0f && (g_exposed == 1 || surroundings::inside() < 0.35f) ? s : 0.0f;
+    return s > 0.0f && (g_exposed == 1 || (g_exposed != 0 && under_sky())) ? s : 0.0f;
 }
 // a slow wander, -1 ... 1, its own for each seed
 float wander(float t, float seed) { return 0.6f * std::sin(t * 1.9f + seed * 97.0f) + 0.4f * std::sin(t * 4.3f + seed * 41.0f); }
@@ -218,9 +228,10 @@ float wander(float t, float seed) { return 0.6f * std::sin(t * 1.9f + seed * 97.
 bool g_air = true;
 float g_air_fx = 320.0f, g_air_fy = 398.0f, g_air_strength = 0.0f, g_air_time = 0.0f, g_air_wind = 0.08f;
 void set_air(bool on, float focal_x, float focal_y) { g_air = on, g_air_fx = focal_x, g_air_fy = focal_y; }
+bool g_ui_on = true;
 void set_level(int level) {
     g_level = std::clamp(level, 0, 3);
-    ps2::set_ui_boxes(g_level > 0);   // the drops stay under the game's HUD and texts
+    ps2::set_ui_boxes(g_level > 0 || g_ui_on);   // the drops stay under the game's HUD and texts
 }
 int level() { return g_level; }
 void set_size(int size) { g_size = size <= 0 ? 0.7f : size == 1 ? 1.0f : 1.45f; }
@@ -501,9 +512,12 @@ Near effect_kind(std::uint32_t id) {
     }();
     return id >= 2000 && id < 2200 ? static_cast<Near>(table[id - 2000]) : kNothing;
 }
+float g_ui_wet = 0.0f, g_ui_snow = 0.0f, g_ui_was = 0.0f, g_hearth = 0.0f;
+void feel(float seconds);
 float g_dust = 0.0f, g_steam = 0.0f, g_warm = 0.0f, g_blown = 0.0f, g_cold_glass = 0.0f;
 float g_heat[12] = {};
 std::string g_near_said = "nothing near";
+int g_seen[200] = {};   // (PS2_LENS_LOG: the effects' models in use, by number from 2000)
 void effects_near(float seconds) {
     float spray = 0.0f, steam = 0.0f, dust = 0.0f, snow = 0.0f, warm = 0.0f;
     struct Fire { float p[3], n; };
@@ -535,6 +549,7 @@ void effects_near(float seconds) {
                     id = it != files.begin() && at - std::prev(it)->first < 0x10000u ? std::prev(it)->second : 0u;
                 }
                 const Near kind = effect_kind(id);
+                if (static const bool log = std::getenv("PS2_LENS_LOG") != nullptr; log && id >= 2000 && id < 2200) ++g_seen[id - 2000];
                 if (kind == kNothing) continue;
                 float p[3], d2 = 0.0f;
                 for (int i = 0; i < 3; ++i) p[i] = read_float(o + 0x60u + 4u * i), d2 += (p[i] - cam[i]) * (p[i] - cam[i]);
@@ -569,8 +584,10 @@ void effects_near(float seconds) {
     const float amount = g_level == 1 ? 0.5f : g_level == 3 ? 1.7f : 1.0f;
     if (spray > 0.05f) splash(amount * seconds * std::min(spray, 6.0f) * 3.0f, 0.3f, false);
     const auto ease = [&](float &v, float to, float up, float down) { v += (to - v) * std::min(1.0f, seconds * (to > v ? up : down)); if (to == 0.0f && v < 0.005f) v = 0.0f; };
-    ease(g_steam, std::min(0.85f, steam * 0.30f), 0.5f, 0.12f);
-    ease(g_warm, std::min(1.0f, warm * 0.6f), 1.0f, 0.5f);
+    // (v0.10.68: he has just warmed himself: the wet glass steams up for some seconds, then it is dry)
+    const float steaming = g_hearth > 0.45f ? (g_hearth - 0.45f) * 1.2f * std::min(1.0f, 0.35f + 0.02f * static_cast<float>(g_drops.size()) + g_ui_wet) : 0.0f;
+    ease(g_steam, std::min(0.85f, steam * 0.30f + steaming), 0.5f, 0.12f);
+    ease(g_warm, std::min(1.0f, warm * 0.6f + g_hearth), 1.0f, 0.5f);
     ease(g_blown, std::min(1.0f, snow * 0.35f), 2.0f, 0.7f);
     if (!playing()) g_dust = 0.0f;
     g_dust = std::clamp(g_dust + seconds * (std::min(dust, 5.0f) * 0.045f * amount - 0.004f - 0.10f * g_strength - 0.05f * std::min(spray, 2.0f)), 0.0f, 0.9f);
@@ -604,7 +621,72 @@ void effects_near(float seconds) {
     if (static const bool log = std::getenv("PS2_LENS_LOG") != nullptr; log) {
         static float next = 0.0f;
         if ((next -= seconds) <= 0.0f) next = 1.0f, std::fprintf(stderr, "[lens] %s; %d fire(s) in the picture at %.2f %.2f\n", line, n, heat[0], heat[1]);
+        if (next >= 1.0f) {
+            std::string all;
+            for (int i = 0; i < 200; ++i) if (g_seen[i]) all += " " + std::to_string(2000 + i) + "x" + std::to_string(g_seen[i]), g_seen[i] = 0;
+            std::fprintf(stderr, "[lens] effect models:%s\n", all.c_str());
+        }
     }
+}
+
+// v0.10.68 (asked: "the ui ... also interact with the shader effects on screen, for example the minimap paper becomes wet with increments when
+// the player is on the rain or in a wet context"; and "when the player heat his body in the save point the shader effects react to it").
+// What the weather does to the player's things: how wet they are, the snow lying on them, how wet they have been (a paper keeps its
+// stains), and the warmth of a fire he has just warmed himself at. The live map's sheet (quickmenu.cpp) and the game's HUD (blit.wgsl) show it.
+std::atomic<float> g_feel[4] = {};
+void set_ui_weather(bool on) { g_ui_on = on; ps2::set_ui_boxes(g_level > 0 || on); }
+UiFeel ui_feel() { return {g_feel[0].load(std::memory_order_relaxed), g_feel[1].load(std::memory_order_relaxed), g_feel[2].load(std::memory_order_relaxed), g_feel[3].load(std::memory_order_relaxed)}; }
+void feel(float seconds) {
+    static float warm_was = -1.0f, clock = 0.0f, rising = 0.0f, near_heat = 0.0f;
+    if (playing()) {
+        // he warms himself (a stove, a camp fire, the save point's "warm up"): the body's temperature, +0x370 of its most at +0x374, goes up
+        // far quicker than it ever does by itself
+        const std::uint32_t who = ps2::ld32(0x48F3E4u), hero = who < 235u ? ps2::ld32(0x5EAC80u + 4u * who) : 0u;
+        if (hero >= 0x100000u && hero < 0x2000000u && (clock += seconds) >= 0.25f) {
+            const float now = read_float(hero + 0x370u), most = read_float(hero + 0x374u);
+            if (std::isfinite(now) && std::isfinite(most) && most > 1.0f) {
+                const float share = std::clamp(now / most, 0.0f, 1.0f), up = warm_was >= 0.0f ? share - warm_was : 0.0f;
+                near_heat = up > 0.00005f ? std::min(1.0f, near_heat + 0.12f) : std::max(0.0f, near_heat - 0.08f);   // (standing by a stove: slowly up)
+                rising = up > 0.004f ? rising + up : std::max(0.0f, rising - 0.01f);
+                if (rising > 0.03f) {
+                    if (g_hearth < 0.05f) std::fprintf(stderr, "[lens] he warms himself (%.0f%% to %.0f%%): the glass dries\n", 100.0f * warm_was, 100.0f * share);
+                    g_hearth = std::min(1.0f, std::max(g_hearth, 0.35f + rising * 4.0f));
+                }
+                warm_was = share;
+            }
+            clock = 0.0f;
+        }
+        const bool open = g_exposed == 1 || (g_exposed == -2 && surroundings::inside() < 0.35f);
+        const float wetting = (open ? rain() : 0.0f) * 0.035f + g_spray * 0.030f;
+        const float falling = snow_now(), heat = std::min(1.5f, g_warm + g_hearth);
+        // snow settles where it is cold, and goes to water under a roof, by a fire or in the rain
+        const float melt = (falling > 0.0f ? 0.004f : 0.05f) + 0.35f * heat + wetting * 2.0f, gone = std::min(g_ui_snow, melt * seconds);
+        g_ui_snow = std::clamp(g_ui_snow - gone + falling * 0.018f * seconds, 0.0f, 1.0f);
+        const float cloth = ps2::hero_wetness();   // (what he carries on him is no drier than half of what he wears)
+        float up = wetting + falling * 0.004f + (cloth > 0.0f && g_ui_wet < 0.5f * std::min(cloth, 1.0f) ? 0.04f : 0.0f);
+        if (g_under) up = 1.5f;
+        g_ui_wet = std::clamp(g_ui_wet + up * seconds + gone * 0.6f - (up < 0.002f ? 0.007f : 0.0f) * seconds - 0.14f * heat * seconds, 0.0f, 1.0f);
+        g_ui_was = g_ui_wet > g_ui_was ? g_ui_wet : std::max(g_ui_wet, g_ui_was - seconds / 400.0f);   // (the stains stay for minutes)
+        g_hearth = std::max(0.0f, g_hearth - seconds / 22.0f);
+        if (g_hearth < 0.40f * near_heat) g_hearth = std::min(0.40f * near_heat, g_hearth + seconds * 0.15f);
+    }
+    if (static const bool log = std::getenv("PS2_LENS_LOG") != nullptr; log) {
+        static float next = 0.0f;
+        if ((next -= seconds) <= 0.0f) next = 1.0f, std::fprintf(stderr, "[lens] the map and HUD: wet %.2f snow %.2f stains %.2f hearth %.2f (near heat %.2f, body %.4f), under the sky %d, inside %.2f, snowing %.2f\n", g_ui_wet, g_ui_snow, g_ui_was, g_hearth, near_heat, warm_was, g_exposed, surroundings::inside(), snow_now());
+    }
+    static const char *test = std::getenv("PS2_UI_WET");   // "WET,SNOW,WARM" (tests): that much, whatever the weather
+    float v[4] = {g_ui_wet, g_ui_snow, g_hearth, g_ui_was};
+    if (test && std::sscanf(test, "%f,%f,%f", &v[0], &v[1], &v[2]) >= 1) v[3] = std::max(v[0], v[3]);
+    if (!g_ui_on) v[0] = v[1] = v[3] = 0.0f;
+    for (int i = 0; i < 4; ++i) g_feel[i].store(v[i], std::memory_order_relaxed);
+    if (!playing()) v[0] = v[1] = v[2] = 0.0f;
+    ps2::set_lens_ui(v[0], v[1], g_level > 0 ? v[2] : 0.0f);
+}
+std::string ui_text() {
+    const UiFeel f = ui_feel();
+    char line[120];
+    std::snprintf(line, sizeof line, "wet %.0f%%, snow %.0f%%, stains %.0f%%; warmed at a fire %.0f%%", 100.0f * f.wet, 100.0f * f.snow, 100.0f * f.was, 100.0f * f.warm);
+    return line;
 }
 std::string near_text() { std::lock_guard<std::mutex> hold(g_said_lock); return g_near_said; }
 void air(float seconds);
@@ -650,6 +732,7 @@ void frame(float seconds) {
     const float heavy = 0.0112f * g_size;
     if (g_under) g_mist = 0.0f;
     water_near(seconds);
+    feel(seconds);
     effects_near(seconds);
     const bool stays = playing() && g_level > 0;
     bool snowing = false;
@@ -744,6 +827,14 @@ void frame(float seconds) {
         if (d.life <= d.age || d.age < 0.16f) continue;
         for (std::size_t b = 0; b < g_drops.size(); ++b) {
             Drop &o = g_drops[b];
+            if (d.ice <= 0.0f && o.ice > 0.3f && a != b) {   // v0.10.68: a drop that meets snow soaks into it: it softens at once, and holds the drop back
+                const float ex = (o.x - d.x) * 1.78f, ey = o.y - d.y, near_ = d.full + o.full * 0.8f;
+                if (ex * ex + ey * ey < near_ * near_) {
+                    const float soak = seconds * std::min(2.0f, d.full / std::max(o.full, 0.001f));
+                    o.stuck = std::min(o.stuck, 0.0f), o.ice = std::max(0.02f, o.ice - 0.55f * soak), o.melt = std::max(o.melt, 0.22f);
+                    if (d.runs) d.vel *= std::max(0.0f, 1.0f - 5.0f * seconds);
+                }
+            }
             if (d.ice > 0.0f || o.ice > 0.3f || (o.ice > 0.0f && o.fate != 0)) continue;   // (flakes lie on each other; a drop takes in only the melted)
             if (a == b || o.life <= o.age || o.full > d.full || (o.full == d.full && b < a) || (!d.runs && !o.runs && o.age < 0.16f)) continue;
             const float dx = (o.x - d.x) * 1.78f, dy = o.y - d.y, touch = (d.full + o.full) * 0.82f;
