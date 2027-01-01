@@ -101,6 +101,13 @@ void set_ui_boxes(bool on);
 void set_frame_generation(int mode);
 int frame_generation();
 void frame_step(const float *data, int n);
+// v0.10.73: temporal anti-aliasing: the 3D of each step drawn a fraction of a sample aside and brought together with the pictures before
+// (gpu.cpp taa). Settings > Debug: view (0 the picture, 1 how many pictures are in each pixel, 2 the moves), the most mixed, drawn aside at all
+void set_temporal_aa(bool on);
+bool temporal_aa();
+bool motion_wanted();   // that or frame generation: the steps are told (frame_step)
+void set_temporal_aa_debug(int view, int hold, bool aside);
+void temporal_aa_debug(int &view, int &hold, bool &aside);
 // Settings > Debug: what frame generation draws (0 the picture, 1 the places nothing landed on in magenta, 2 the depth moved, 3 the
 // pixels moved with a bone, a colour each), its log
 // lines, and the next presents saved as the window gets them (base.0.ppm, base.1.ppm, ...: after SMAA and frame generation, with

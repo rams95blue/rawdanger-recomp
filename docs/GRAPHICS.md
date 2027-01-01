@@ -11,7 +11,7 @@ folder). The older rows below still name the page they were on when they were ad
 | Pictures a second (v0.10.7) | With frame generation on: **60** (the console's, default), 120, 144, 165, 240 or no limit. Above 60 the window makes and shows pictures at that pace, each with the camera and the characters' bones of the moment it is shown; the game itself still steps 20 (or 30) times a second. Set it to your screen's refresh rate. keys.ini `fps_limit`. |
 | Graphics API (v0.10.4) | **Auto** (Direct3D 12 on Windows, the faster painter on the PCs measured, but Vulkan first when the resolution asked for is above 4x), **Vulkan** or **Direct3D 12**; from the next start (keys.ini `graphics_api`). The one asked for is tried first and the other one when it cannot start, so a PC without a Vulkan driver still gets a picture. The log names the API used (`[gpu] graphics API: ...`). Which is faster depends on the card and driver: try both (Settings > Debug > Stats shows the frame time). |
 | Game runs behind the F1 menu | **On** (default): the game goes on while the F1 menu is open (its input is held back); off: it waits, as before. With *Pause in background* on, leaving the window still makes it wait. |
-| Anti-aliasing | Off, *smooth edges* (an edge-direction blend along jagged stairs, FXAA-like, done while enlarging) or **SMAA 1x** (on the console picture before it is enlarged: finds edges by brightness, measures each edge's length and shape, and blends just enough across it; a port of the MIT reference implementation, HIGH preset). |
+| Anti-aliasing | Off, *smooth edges* (an edge-direction blend along jagged stairs, FXAA-like, done while enlarging) or **SMAA 1x** (on the console picture before it is enlarged: finds edges by brightness, measures each edge's length and shape, and blends just enough across it; a port of the MIT reference implementation, HIGH preset). **Temporal** (v0.10.73): over several pictures, see Temporal anti-aliasing below. |
 | Upscale filter | How a smaller picture is enlarged to the window. **Raw pixels** (the default now): every console pixel stays a hard square, only the border between two pixels is blended over one screen pixel, so a window of any size shows clean, even pixels without a blur. Soft (TV): a plain blend. Sharp: a cubic enlargement with light contrast-adaptive sharpening. **FSR 1**: AMD's edge-adaptive enlargement (EASU): finds the direction and length of the edge under each screen pixel and stretches a sharp lobe along it, clamped to the nearest source pixels, so slanted edges and text grow clean without blur or halos; best for a 1x picture on a big screen. Each also with *smooth edges* (an edge-direction blend along jagged stairs, FXAA-like). |
 | Integer scaling | The picture is enlarged by a whole number only (1x, 2x, 3x of the console's rows), so every row has the same height; black borders take the rest of the window. |
 | Rain on the lens | **On** (default) / off: as hard as the map's rain (light, steady, heavy: the game's weather word, eased in and out), with random gusts and lulls; drops land on the camera while playing (not in menus or films: the launcher passes Raw Danger's scene word, `PS2_LENS_WHEN=0x48F488=21`), cling, run down and fade; each one shows the picture behind it flipped and drawn in, like a water bead. Our own effect, written for this project (see below). |
@@ -546,6 +546,25 @@ others in the hall).
 - **What it cannot do.** The cards are still flat: they turn round the vertical to face the camera, so circling the crowd still
   shows the same side of each person. Making them real people would mean new characters in the scene (docs/ROADMAP.md, "High-detail
   people").
+
+## Temporal anti-aliasing (v0.10.73)
+
+What DLAA does, without the library: every pixel made of many places inside it, gathered over several pictures in place of drawing them all at once.
+
+1. **Drawn aside.** The 3D of each step is drawn a part of an inner pixel to the side, sixteen places in turn (Halton 2, 3). Only triangles tested against the 3D picture's
+   depth; the texts, windows, shadows' pictures and the screen's own steps stay where they are (gpu.cpp `taa_draws_aside`).
+2. **Brought together.** When the picture is shown, each pixel looks for itself in the pictures before: by its depth and the two cameras (one matrix made in double precision:
+   in floats by way of the world a still picture blurred within sixteen steps), by the bones on a character, by the move of a car or a door (all as frame generation has them).
+   The kept picture has 16 bits a colour and is read between pixels with Catmull-Rom (interp.wgsl `taa`).
+3. **What does not belong goes.** What was hidden a step before (the depths disagree) starts anew; what is further from its surroundings than they spread is drawn back to them;
+   a cut starts all anew; the 2D is taken as it is, known from the picture just before and just after it was drawn.
+4. **Rain.** A streak is in one picture only, and as one of sixteen it would be gone: something thin that was not there lately is shown at once. A wire comes back at its place
+   and is known by that.
+
+The game lays its 2D over a picture and copies it out when the next step has begun, so the picture on the screen is one step behind the newest depth: `taa::g_out`.
+
+At 3x it comes close to drawing at 5x and reducing, for one more pass over the picture (at 3x about 60 MB of the card's memory). On the move it is a little softer than a still
+picture; the shown picture is sharpened a little for that, and *Sharpen* goes on top. With frame generation it runs first.
 
 ## The hand lamps (v0.10.63, reverse engineered)
 

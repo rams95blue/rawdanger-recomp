@@ -445,7 +445,7 @@ const char *entry_hint(Command c) {
     case Command::water_drips: return "The drops that fall off wet people: clear drops, the game's, or none";
     case Command::deband: return "Smooths the bands of slow fades of light, on dark walls and skies";
     case Command::lamp_shadows: return "People and things throw shadows in the light of flashlights, lanterns and headlights";
-    case Command::map_dirt: return "How soon stains, dust and soot go off the map. Rain, a run and a fire help. Never: they stay";
+    case Command::map_dirt: return "How soon stains, dust and soot go off the map. Rain and a run help, a fire does not. Never: they stay";
     case Command::drip_size: return "How wide the drops off wet people are";
     case Command::drip_length: return "How long the drops off wet people are";
     case Command::drip_light: return "How bright the drops off wet people are";
@@ -631,8 +631,8 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::achievements: return "Achievements";
     case Command::look: return "Upscale filter:  < " + (v.filter.empty() ? v.look : v.filter) + " >";
     case Command::antialias: {
-        static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA", "supersampling"};
-        return std::string("Anti-aliasing:  < ") + kAa[std::clamp(v.antialias, 0, 7)] + " >";
+        static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA", "supersampling", "temporal"};
+        return std::string("Anti-aliasing:  < ") + kAa[std::clamp(v.antialias, 0, 8)] + " >";
     }
     case Command::integer_scale: return std::string("Integer scaling:  < ") + (v.integer_scale ? "on" : "off") + " >";
     case Command::menu_skin: return std::string("Menu style:  < ") + (v.menu_skin == 3 ? "the game's pause box" : v.menu_skin == 2 ? "the game's Options screen" : v.menu_skin == 1 ? "Japanese (blue on white)" : "hazard (yellow on black)") + " >";

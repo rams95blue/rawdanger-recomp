@@ -1423,6 +1423,9 @@ void push(int x0, int y0, int x1, int y1) {
         const std::uint32_t fbp = static_cast<std::uint32_t>(c.frame & 0x1FFu) << 5, mask = static_cast<std::uint32_t>(c.frame >> 32);
         const bool copy_out = mask == 0 && (attr & 0x10u) && fbp != g_box_fbp && static_cast<std::uint32_t>(c.tex0 & 0x3FFFu) == g_box_fbp;
         if (copy_out) g_copy_seen = 60;
+#ifdef PS2_GPU
+        if (copy_out && x0 <= 0 && gpu_on()) gpu::picture_out();
+#endif
         else if (g_2d_next && g_n && last.z >= 0xFFFF0000u) return;   // (a fade laid over the finished 2D: not the end of it)
         else if (g_copy_seen > 0 && g_3d_seen) g_2d_next = true;   // (a pass over the finished 3D; not the clearing before it)
         const bool done = g_copy_seen > 0 ? copy_out && x0 <= 0 : g_held_n && !g_n;   // (the copy is ten strips: at the first)
@@ -1811,7 +1814,11 @@ void decide(Walk &w) {
 // false: a draw of the walk, left out
 // ambient occlusion (and the wet look) on the 3D picture: before the game's colour filter tints it, or, in the places that have no
 // filter (the tutorial), when the finished 3D picture is first read (v0.10.1, below). Only with the GPU.
+std::uint64_t scene_offset(std::uint32_t fbp);   // (below)
 void run_ao(std::uint32_t zbp, std::uint32_t zpsm) {
+    // v0.10.73: the 3D's own window offset, from the last shape drawn with the depth test: a flat piece laid over the picture after it (offset 0, 0: where
+    // one drives the car) took its place, and frame generation's moves and the wet look's bodies were off by it
+    if (const std::uint64_t o = scene_offset(g_scene_bp)) g_scene_xyoffset = o;
     // v0.10.32: PS2_GS_DUMP_AO=FRAME,FILE: the GS memory where the AO runs (the 3D finished, its depth whole), like PS2_GS_DUMP
     if (static const char *dump = std::getenv("PS2_GS_DUMP_AO"); dump && std::strchr(dump, ',') && !snapshot::speculating() &&
         trace::g_frame == std::strtoull(dump, nullptr, 10)) {
@@ -1829,7 +1836,7 @@ void run_ao(std::uint32_t zbp, std::uint32_t zpsm) {
     }
 #ifdef PS2_GPU
     // v0.10.5: frame generation takes the finished 3D's depth here (gpu.cpp interp_capture)
-    if (gpu_on() && g_scene_bp && g_scene_bw >= 8 && g_scene_bw <= 16 && gpu::frame_generation()) {
+    if (gpu_on() && g_scene_bp && g_scene_bw >= 8 && g_scene_bw <= 16 && gpu::motion_wanted()) {
         gpu::interp_capture(zbp, zpsm, g_scene_bw, g_scene_bw * 64u, 448u, static_cast<float>(g_scene_xyoffset & 0xFFFFu) / 16.0f,
                             static_cast<float>((g_scene_xyoffset >> 32) & 0xFFFFu) / 16.0f, g_ao_draws, g_scene_bp, 0u);   // (32-bit: PSMCT32)
     }
@@ -1948,6 +1955,7 @@ void note_depth_draw(const Context &c, std::uint32_t fbp, std::uint32_t fbw) {  
     ++n.zdraws;
     n.zbp = static_cast<std::uint32_t>(c.zbuf & 0x1FFu) * 32u, n.zpsm = 0x30u | (static_cast<std::uint32_t>(c.zbuf >> 24) & 0xFu);
 }
+std::uint64_t scene_offset(std::uint32_t fbp) { return g_nofilter.fbp == fbp ? g_nofilter.xyoffset : 0u; }
 void note_picture_read(std::uint32_t fbp, std::uint32_t tbp, std::uint32_t) {   // a textured sprite: does it read the finished 3D picture?
     NoFilter &n = g_nofilter;
     if (tbp == n.fbp && fbp != n.fbp) {   // v0.10.36: the buffers the 3D picture is copied into (the water's distortion)
@@ -1967,7 +1975,7 @@ void note_picture_read(std::uint32_t fbp, std::uint32_t tbp, std::uint32_t) {   
         --n.walk_seen;
 #ifdef PS2_GPU
         // v0.10.5: frame generation does not wait for the AO's 60 pictures (it would be off for 3 s after every load)
-        if (gpu_on() && gpu::frame_generation() && n.fbw >= 8 && n.fbw <= 16)
+        if (gpu_on() && gpu::motion_wanted() && n.fbw >= 8 && n.fbw <= 16)
             gpu::interp_capture(n.zbp, n.zpsm, n.fbw, n.fbw * 64u, 448u, static_cast<float>(n.xyoffset & 0xFFFFu) / 16.0f,
                                 static_cast<float>((n.xyoffset >> 32) & 0xFFFFu) / 16.0f, draws, n.fbp, 0u);
 #endif
@@ -5045,7 +5053,7 @@ void set_ui_boxes(bool on) { ps2::gs::ui::g_on.store(on, std::memory_order_relax
 // which world-to-screen matrix the pictures before it were drawn with.
 void frame_step(const float *data, int n) {
 #ifdef PS2_GPU
-    if (!ps2::gs::gpu::frame_generation() || n < 16) return;
+    if (!ps2::gs::gpu::motion_wanted() || n < 16) return;
     if (ps2::gs::queue::active()) ps2::gs::queue::post(ps2::gs::queue::kInterpMark, static_cast<std::uint32_t>(n), 0, data, static_cast<std::uint32_t>(n) * 4u);
     else ps2::gs::interp_step(data, n);
 #else
@@ -5056,7 +5064,41 @@ void set_frame_generation(int mode) {
 #ifdef PS2_GPU
     ps2::gs::gpu::set_frame_generation(mode);
 #endif
-    ps2::gs::ui::g_for_frames.store(mode > 0, std::memory_order_relaxed);
+    ps2::gs::ui::g_for_frames.store(mode > 0 || temporal_aa(), std::memory_order_relaxed);
+}
+// v0.10.73: temporal anti-aliasing (gpu.cpp taa)
+void set_temporal_aa(bool on) {
+#ifdef PS2_GPU
+    ps2::gs::gpu::set_temporal_aa(on);
+#endif
+    ps2::gs::ui::g_for_frames.store(on || frame_generation() > 0, std::memory_order_relaxed);
+}
+bool temporal_aa() {
+#ifdef PS2_GPU
+    return ps2::gs::gpu::temporal_aa();
+#else
+    return false;
+#endif
+}
+bool motion_wanted() {
+#ifdef PS2_GPU
+    return ps2::gs::gpu::motion_wanted();
+#else
+    return false;
+#endif
+}
+void set_temporal_aa_debug(int view, int hold, bool aside) {
+#ifdef PS2_GPU
+    ps2::gs::gpu::set_temporal_aa_debug(view, hold, aside);
+#else
+    (void)view, (void)hold, (void)aside;
+#endif
+}
+void temporal_aa_debug(int &view, int &hold, bool &aside) {
+    view = 0, hold = 16, aside = true;
+#ifdef PS2_GPU
+    ps2::gs::gpu::temporal_aa_debug(view, hold, aside);
+#endif
 }
 int frame_generation() {
 #ifdef PS2_GPU

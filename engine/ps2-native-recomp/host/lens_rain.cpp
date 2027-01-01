@@ -37,6 +37,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include "ps2/os.hpp"
 #include <vector>
 
 namespace lens_rain {
@@ -661,6 +662,72 @@ void set_dirt(int pace) { static const float k[] = {0.0f, 1.0f, 3.0f, 10.0f}; g_
 void wipe() { g_wipe = true; }
 void set_ui_weather(bool on) { g_ui_on = on; ps2::set_ui_boxes(g_level > 0 || on); }
 UiFeel ui_feel() { return {g_feel[0].load(std::memory_order_relaxed), g_feel[1].load(std::memory_order_relaxed), g_feel[2].load(std::memory_order_relaxed), g_feel[3].load(std::memory_order_relaxed), g_ui_ice.load(std::memory_order_relaxed), g_ui_grime.load(std::memory_order_relaxed)}; }
+// v0.10.73 (asked: "the minimap state follows the hero story, if you switch to another hero, it's another minimap state"): each hero's things are their own.
+// The player's number (0x48F3E4: 0 Joshua, 1 Amber, 2 Isaac ...) says whose they are; on a change the one's map is put away as it is and the other's
+// taken out, and all are kept in the game's folder (map_state.bin) for the next time
+struct Things {
+    std::uint32_t used = 0;
+    float wet = 0, snow = 0, was = 0, ice = 0, cold = 0, grime = 0;
+    std::uint8_t paper[ui_water::kPaper] = {};
+};
+constexpr std::uint32_t kHeroes = 16u, kThingsMark = 0x3150414Du;   // "MAP1"
+std::vector<Things> g_things;   // (one a hero, made when first needed)
+std::uint32_t g_whose = ~0u;
+void things_read() {
+    if (!g_things.empty()) return;
+    g_things.resize(kHeroes);
+    if (std::FILE *f = ps2::os::open(ps2::quick_folder("map_state.bin"), "rb")) {
+        std::uint32_t head[2] = {};
+        std::vector<Things> in(kHeroes);
+        if (std::fread(head, 4, 2, f) == 2 && head[0] == kThingsMark && head[1] == sizeof(Things) && std::fread(in.data(), sizeof(Things), kHeroes, f) == kHeroes) {
+            bool fine = true;   // (a damaged file is no map)
+            for (Things &t : in)
+                for (float *v : {&t.wet, &t.snow, &t.was, &t.ice, &t.cold, &t.grime}) fine = fine && std::isfinite(*v), *v = std::clamp(*v, 0.0f, 1.0f);
+            if (fine) g_things = std::move(in);
+        }
+        std::fclose(f);
+    }
+}
+void things_write() {
+    std::vector<char> out(8 + sizeof(Things) * kHeroes);
+    const std::uint32_t head[2] = {kThingsMark, sizeof(Things)};
+    std::memcpy(out.data(), head, 8), std::memcpy(out.data() + 8, g_things.data(), sizeof(Things) * kHeroes);
+    std::string why;
+    if (!ps2::os::replace_file(ps2::quick_folder("map_state.bin"), out.data(), out.size(), &why)) {
+        static int told = 0;
+        if (told++ < 2) std::fprintf(stderr, "[lens] the heroes' maps could not be kept (%s)\n", why.c_str());
+    }
+}
+void things_follow(float seconds, float &ice, float &cold, float &grime) {   // (the game's thread, while he can be moved)
+    static float since = 0.0f, other = 0.0f;
+    static std::vector<Things> last;
+    const std::uint32_t who = ps2::ld32(0x48F3E4u);
+    if (who >= kHeroes) return;
+    things_read();
+    const auto put_away = [&] {
+        Things &t = g_things[g_whose];
+        t = Things{}, t.used = 1, t.wet = g_ui_wet, t.snow = g_ui_snow, t.was = g_ui_was, t.ice = ice, t.cold = cold, t.grime = grime;
+        ui_water::put_away(t.paper);
+    };
+    if (who != g_whose) {
+        if (g_whose != ~0u && (other += seconds) < 0.5f) return;   // (not for a moment in between)
+        if (g_whose != ~0u) put_away();
+        g_whose = who, other = since = 0.0f;
+        const Things &t = g_things[who];
+        g_ui_wet = t.wet, g_ui_snow = t.snow, g_ui_was = t.was, ice = t.ice, cold = t.cold, grime = t.grime;
+        ui_water::take_out(t.used ? t.paper : nullptr);
+        std::fprintf(stderr, "[lens] hero %u's map: %s (stains %.0f%%, dust %.0f%%)\n", who, t.used ? "as it was left" : "a clean one", 100.0f * t.was, 100.0f * t.grime);
+        return;
+    }
+    other = 0.0f;
+    static const float every = [] { const char *v = std::getenv("PS2_MAP_KEEP"); return v ? static_cast<float>(std::atof(v)) : 15.0f; }();   // (tests)
+    if ((since += seconds) < every) return;
+    since = 0.0f;
+    put_away();
+    if (last.size() == g_things.size() && std::memcmp(last.data(), g_things.data(), sizeof(Things) * kHeroes) == 0) return;
+    last = g_things;
+    things_write();
+}
 void feel(float seconds) {
     static float warm_was = -1.0f, clock = 0.0f, rising = 0.0f, near_heat = 0.0f;
     if (playing()) {
@@ -706,6 +773,7 @@ void feel(float seconds) {
     // fire or a collapse; host/ui_water.cpp works out where the water, the ice and the beads are
     static float cold = 0.0f, ice = 0.0f, grime = 0.0f;
     if (playing()) {
+        if (g_ui_on) things_follow(seconds, ice, cold, grime);
         const float falling = snow_now(), warm_ = std::min(1.0f, v[2] + g_warm * 0.8f);
         const float want = falling > 0.0f && !g_under ? (0.45f + 0.55f * falling) * (1.0f - warm_) : 0.0f;
         cold += (want - cold) * std::min(1.0f, seconds * (want > cold ? 0.12f : 0.5f));
@@ -715,10 +783,10 @@ void feel(float seconds) {
         const float iced = cold * (0.35f + 0.65f * std::max(v[0], v[1]));
         ice += (iced - ice) * std::min(1.0f, seconds * (iced > ice ? 0.025f : 0.10f + 0.5f * warm_));
         if (iced == 0.0f && ice < 0.02f) ice = 0.0f;
-        // v0.10.72 (a recording: "add a way to clean it with time or other method"): rain and wading wash it, a run shakes it off, a fire's warmth and
-        // time take the rest; how soon: keys.ini map_dirt (0 never ... 3 quickly), and "Clean the map now" wipes it (wipe())
+        // v0.10.72 (a recording: "add a way to clean it with time or other method"): rain and wading wash it, a run shakes it off, time
+        // takes the rest (v0.10.73, asked: a fire does not: it dries the paper, and the stains stay); how soon: keys.ini map_dirt (0 never ... 3 quickly), and "Clean the map now" wipes it (wipe())
         const float pace = g_dirt_pace;
-        grime = std::clamp(grime + seconds * (g_dust * 0.03f - v[0] * 0.05f - pace * (0.0015f + 0.0012f * std::min(g_forward, 5.0f) + 0.004f * warm_)), 0.0f, 0.8f);
+        grime = std::clamp(grime + seconds * (g_dust * 0.03f - v[0] * 0.05f - pace * (0.0015f + 0.0012f * std::min(g_forward, 5.0f))), 0.0f, 0.8f);
         if (g_wipe.exchange(false)) grime = 0.0f, g_ui_was = g_ui_wet, ui_water::wipe();
         ui_water::set_fade(pace);
         if (g_ui_on) {

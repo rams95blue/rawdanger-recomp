@@ -59,13 +59,13 @@ inline void corner_attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, c
 // Words 1, 4 to 27 of a triangle's record (the caller zeroed it) and its box (first and last pixel, inside the scissor and 0 .. 2047).
 // False: the triangle has no area and draws nothing (the box and the record are then not used).
 // `scissor_x` / `scissor_y` are the setup's words 10 and 11 (first | last << 16), `samples` the scale (1, 2 or 3).
-inline bool triangle_scalar(std::uint32_t *rec, int box[4], const Vertex *v, int ofx, int ofy, float samples, std::uint32_t scissor_x,
+inline bool triangle_scalar(std::uint32_t *rec, int box[4], const Vertex *v, float ofx, float ofy, float samples, std::uint32_t scissor_x,
                             std::uint32_t scissor_y, bool fst, bool iip) {
     PS2_SETUP_NO_FMA
     const int scax0 = static_cast<int>(scissor_x & 0xFFFFu), scax1 = static_cast<int>(scissor_x >> 16);
     const int scay0 = static_cast<int>(scissor_y & 0xFFFFu), scay1 = static_cast<int>(scissor_y >> 16);
-    const auto sx = [&](const Vertex &p) { return (static_cast<float>(p.x) - static_cast<float>(ofx)) / 16.0f; };
-    const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - static_cast<float>(ofy)) / 16.0f; };
+    const auto sx = [&](const Vertex &p) { return (static_cast<float>(p.x) - ofx) / 16.0f; };
+    const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - ofy) / 16.0f; };
     const auto first = [&](float lo) { return static_cast<int>(std::floor(std::ceil(lo * samples) / samples)); };
     const float x0 = sx(v[0]), y0 = sy(v[0]), x1 = sx(v[1]), y1 = sy(v[1]), x2 = sx(v[2]), y2 = sy(v[2]);
     const float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
@@ -168,7 +168,7 @@ inline void corner_attrs3(std::uint32_t *rec, const Vertex *v, bool fst, bool ii
 }
 
 // Always inlined into draw(): the call passed ten arguments, some on the stack, for every triangle.
-[[gnu::always_inline]] inline bool triangle(std::uint32_t *rec, int box[4], const Vertex *v, int ofx, int ofy, float samples, std::uint32_t scissor_x, std::uint32_t scissor_y,
+[[gnu::always_inline]] inline bool triangle(std::uint32_t *rec, int box[4], const Vertex *v, float ofx, float ofy, float samples, std::uint32_t scissor_x, std::uint32_t scissor_y,
                      bool fst, bool iip) {
     PS2_SETUP_NO_FMA
     using vec::F4;
@@ -182,7 +182,7 @@ inline void corner_attrs3(std::uint32_t *rec, const Vertex *v, bool fst, bool ii
     // a = {x0, y0, x1, y1}, b = {x2, y2, x2, y2}: the corners in pixels
     const I4 ia = {static_cast<std::int32_t>(x0), static_cast<std::int32_t>(y0), static_cast<std::int32_t>(x1), static_cast<std::int32_t>(y1)};
     const I4 ib = {static_cast<std::int32_t>(x2), static_cast<std::int32_t>(y2), static_cast<std::int32_t>(x2), static_cast<std::int32_t>(y2)};
-    const float fx = static_cast<float>(ofx), fy = static_cast<float>(ofy);
+    const float fx = ofx, fy = ofy;   // (rawdanger-recomp v0.10.73: a fraction of a sample with the temporal anti-aliasing, whole else)
     const F4 off = {fx, fy, fx, fy};
     const F4 sixteen = {16.0f, 16.0f, 16.0f, 16.0f};
     const F4 a = (__builtin_convertvector(ia, F4) - off) / sixteen, b = (__builtin_convertvector(ib, F4) - off) / sixteen;

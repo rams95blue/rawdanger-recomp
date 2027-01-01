@@ -369,7 +369,7 @@ constexpr std::size_t kDebugRow = static_cast<std::size_t>(-2), kMapSelRow = sta
                       // v0.10.20: noclip
                       kNoclipRow = static_cast<std::size_t>(-26),
                       // v0.10.26: soft regions (a bust's sides, long hair)
-                      kLensNearRow = static_cast<std::size_t>(-213), kUiWeatherRow = static_cast<std::size_t>(-214), kPixelOpsRow = static_cast<std::size_t>(-215), kExactCopyRow = static_cast<std::size_t>(-216), kLampSmoothRow = static_cast<std::size_t>(-217), kLatePresentRow = static_cast<std::size_t>(-218), kPictureQueueRow = static_cast<std::size_t>(-219), kWipeMapRow = static_cast<std::size_t>(-220), kFaceRow = static_cast<std::size_t>(-211), kLensWaterRow = static_cast<std::size_t>(-212), kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
+                      kLensNearRow = static_cast<std::size_t>(-213), kUiWeatherRow = static_cast<std::size_t>(-214), kPixelOpsRow = static_cast<std::size_t>(-215), kExactCopyRow = static_cast<std::size_t>(-216), kLampSmoothRow = static_cast<std::size_t>(-217), kLatePresentRow = static_cast<std::size_t>(-218), kPictureQueueRow = static_cast<std::size_t>(-219), kWipeMapRow = static_cast<std::size_t>(-220), kTaaViewRow = static_cast<std::size_t>(-221), kTaaHoldRow = static_cast<std::size_t>(-222), kTaaAsideRow = static_cast<std::size_t>(-223), kFaceRow = static_cast<std::size_t>(-211), kLensWaterRow = static_cast<std::size_t>(-212), kSoftRow = static_cast<std::size_t>(-27), kSoftMarkRow = static_cast<std::size_t>(-28), kSoftLogRow = static_cast<std::size_t>(-29),
                       // v0.10.27: the dub of unvoiced lines
                       kTextVoiceRow = static_cast<std::size_t>(-30), kTextVoiceLogRow = static_cast<std::size_t>(-31),
                       // v0.10.28: upstream's skip of unchanged pictures
@@ -2478,6 +2478,7 @@ void load_keys() {
         ps2::set_sound_quality(g_keys.sound_quality);   // v0.10.29
         space_sound::set_mode(g_keys.sound_space);        // v0.10.35
         if (g_keys.smaa >= 1 && g_keys.smaa <= 5) ps2::set_smaa_quality(g_keys.smaa == 5 ? 8u : static_cast<unsigned>(g_keys.smaa));
+        if (static const bool forced = std::getenv("PS2_TAA") != nullptr; !forced) ps2::set_temporal_aa(g_keys.smaa == 7);   // v0.10.73
         send_key_prompts();
     }
     ps2::set_bar_opacity(static_cast<unsigned>(std::clamp(g_keys.black_bars, 0, 100)));
@@ -3784,6 +3785,14 @@ void menu_paint(bool show_again) {
                         debug_row(kLatePresentRow, "Wait for the screen beside the drawing", on_off(ps2::late_present()),
                                   std::string("On: the next picture is drawn while this one waits for the screen (") + wait + " a picture now). Off: one after the other, as before");
                         debug_row(kPictureQueueRow, "Pictures waiting for the screen", "<  " + std::to_string(ps2::picture_queue()) + "  >", "2: the least delay. 3 or 4: steadier when the graphics card is at its limit, a little later");
+                        int view = 0, most = 16;   // v0.10.73
+                        bool aside = true;
+                        ps2::temporal_aa_debug(view, most, aside);
+                        static const char *const kTaaViews[] = {"<  the picture  >", "<  how many mixed  >", "<  the moves  >", "<  not mixed  >"};
+                        const std::string needs = ps2::temporal_aa() ? "" : " (Anti-aliasing: temporal is off now)";
+                        debug_row(kTaaViewRow, "Temporal AA: show", kTaaViews[std::clamp(view, 0, 3)], "How many pictures are in each pixel (green: all), which way each moved, or the newest picture alone" + needs);
+                        debug_row(kTaaHoldRow, "Temporal AA: pictures mixed", "<  " + std::to_string(most) + "  >", "More: smoother when still. Fewer: sharper and quicker to follow" + needs);
+                        debug_row(kTaaAsideRow, "Temporal AA: 3D drawn aside", on_off(aside), "Each picture a fraction of a pixel aside: what smooths the edges. Off: only what shimmers is calmed" + needs);
                         debug_row(kWipeMapRow, "Clean the map now", "now", "Wipes the stains, dust and soot off the live map");
                     }
                     debug_row(kExactCopyRow, "Finished picture line for line", on_off(ps2::exact_copy()),
@@ -5089,8 +5098,8 @@ void native_option_rows() {
             return g_keys.field_of_view <= 0 ? std::to_string(game) + "\xC2\xB0 (PS2)" : std::to_string(g_keys.field_of_view) + "\xC2\xB0";
         }, command(Command::field_of_view));
     spin("Anti-aliasing", "Smooths jagged edges", [] {
-            static const char *const kAa[] = {"OFF", "EDGES", "SMAA LOW", "SMAA MEDIUM", "SMAA HIGH", "SMAA ULTRA", "FXAA", "SUPERSAMPLING"};
-            return std::string(kAa[std::clamp(g_keys.smaa ? 1 + g_keys.smaa : (g_look & 1) ? 1 : 0, 0, 7)]);
+            static const char *const kAa[] = {"OFF", "EDGES", "SMAA LOW", "SMAA MEDIUM", "SMAA HIGH", "SMAA ULTRA", "FXAA", "SUPERSAMPLING", "TEMPORAL"};
+            return std::string(kAa[std::clamp(g_keys.smaa ? 1 + g_keys.smaa : (g_look & 1) ? 1 : 0, 0, 8)]);
         }, command(Command::antialias));
     spin("Sharpen", "Brings out fine detail", [] {
             static const char *const kLevels[] = {"OFF", "LOW", "MEDIUM", "HIGH"};
@@ -5132,7 +5141,7 @@ void native_option_rows() {
                  [](int) { set_hand_light_mode(!g_keys.hand_light); });
         if (ps2::hand_light_available())   // v0.10.72
             spin("Shadows from lamps", "People and things throw shadows in the light of flashlights, lanterns and headlights", [] { return std::string(g_keys.lamp_shadows ? "ON" : "OFF"); }, command(Command::lamp_shadows));
-        spin("The map cleans itself", "How soon stains, dust and soot go off the map. Rain, a run and a fire help",
+        spin("The map cleans itself", "How soon stains, dust and soot go off the map. Rain and a run help, a fire does not. Each hero has their own map",
              [] { static const char *const k[] = {"NEVER", "SLOWLY", "SOONER", "QUICKLY"}; return std::string(k[std::clamp(g_keys.map_dirt, 0, 3)]); }, command(Command::map_dirt));
         // v0.10.62: the crowd's cut-out people
         if (crowd_cards_available())
@@ -5600,7 +5609,7 @@ void menu_command(quickmenu::Command c, int step) {
         // -> off; at once
         int aa = g_keys.smaa ? 1 + g_keys.smaa : (g_look & 1) ? 1 : 0;
         const bool was_ssaa = g_keys.smaa == 6;
-        aa = (aa + step + 8) % 8;
+        aa = (aa + step + 9) % 9;
         g_look = (g_look & ~1) | (aa == 1 ? 1 : 0);
         g_keys.look = g_look;
         g_keys.smaa = aa >= 2 ? aa - 1 : 0;
@@ -5608,7 +5617,8 @@ void menu_command(quickmenu::Command c, int step) {
         apply_video_options();
         if (!g_look_forced) rewrite_keys_file([](const std::string &t) { return keymap::with_look(t, g_look); }, "look");
         rewrite_keys_file([](const std::string &t) { return keymap::with_smaa(t, g_keys.smaa); }, "smaa");
-        static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA", "supersampling"};
+        static const char *const kAa[] = {"off", "smooth edges", "SMAA low", "SMAA medium", "SMAA high", "SMAA ultra", "FXAA", "supersampling", "temporal"};
+        ps2::set_temporal_aa(g_keys.smaa == 7);   // v0.10.73
         std::string extra;
         if ((g_keys.smaa == 6) != was_ssaa && !g_scale_locked) {
             // v0.10.13: supersampling draws the game at twice the screen's height (or the most the graphics hold) and the window
@@ -6340,6 +6350,22 @@ void menu_command(quickmenu::Command c, int step) {
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kPixelOpsRow) {   // v0.10.70
             ps2::set_pixel_ops(!ps2::pixel_ops());
             set_notice(ps2::pixel_ops() ? "Full-screen steps: together in one pass" : "Full-screen steps: one by one, as the game sends them (slower, to compare)");
+            break;
+        }
+        if (row < g_recomp_row_section.size() && (g_recomp_row_section[row] == kTaaViewRow || g_recomp_row_section[row] == kTaaHoldRow || g_recomp_row_section[row] == kTaaAsideRow)) {   // v0.10.73
+            int view = 0, most = 16;
+            bool aside = true;
+            ps2::temporal_aa_debug(view, most, aside);
+            static constexpr int kMost[] = {4, 8, 16, 32};
+            if (g_recomp_row_section[row] == kTaaViewRow) view = (view + (step < 0 ? 3 : 1)) % 4;
+            else if (g_recomp_row_section[row] == kTaaAsideRow) aside = !aside;
+            else {
+                int at = 0;
+                while (at < 3 && kMost[at] < most) ++at;
+                most = kMost[(at + (step < 0 ? 3 : 1)) % 4];
+            }
+            ps2::set_temporal_aa_debug(view, most, aside);
+            set_notice(ps2::temporal_aa() ? "Temporal anti-aliasing: changed" : "Temporal anti-aliasing is off: Settings > Picture > Anti-aliasing");
             break;
         }
         if (row < g_recomp_row_section.size() && g_recomp_row_section[row] == kLatePresentRow) {   // v0.10.72

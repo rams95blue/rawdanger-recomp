@@ -451,8 +451,8 @@ std::string with_graphics_api(const std::string &file_text, int api) {
     return with_line(file_text, "graphicsapi", std::string("graphics_api = ") + kNames[std::clamp(api, 0, 2)]);
 }
 std::string with_smaa(const std::string &file_text, int on) {
-    static const char *const kNames[7] = {"off", "low", "medium", "high", "ultra", "fxaa", "ssaa"};   // rawdanger-recomp: 5 = FXAA, 6 = supersampling
-    return with_line(file_text, "smaa", std::string("smaa = ") + kNames[std::clamp(on, 0, 6)]);
+    static const char *const kNames[8] = {"off", "low", "medium", "high", "ultra", "fxaa", "ssaa", "taa"};   // rawdanger-recomp: 5 = FXAA, 6 = supersampling
+    return with_line(file_text, "smaa", std::string("smaa = ") + kNames[std::clamp(on, 0, 7)]);
 }
 
 const char *renderer_word(int renderer) { return renderer == 1 ? "pcsx2" : "classic"; }
@@ -1021,7 +1021,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else if (v == "ultra") config.smaa = 4;
             else if (v == "fxaa") config.smaa = 5;
             else if (v == "ssaa") config.smaa = 6;   // v0.10.13: supersampling (the inner resolution twice the screen's, reduced)
-            else bad("smaa is off, low, medium, high, ultra, fxaa or ssaa, ignored");
+            else if (v == "taa" || v == "temporal") config.smaa = 7;   // v0.10.73: over several pictures
+            else bad("smaa is off, low, medium, high, ultra, fxaa, ssaa or taa, ignored");
             continue;
         }
         if (name == "lookspeed") {

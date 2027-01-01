@@ -167,7 +167,7 @@ constexpr int kInterpSlots = 8;
 // v0.10.9: three snapshots (depth and colours) in turn: the step shown, the step before it (the gaps behind a moving thing are
 // filled from what that one saw there), and the next, being taken while those two are shown. g_interp_pic: each step's picture
 // as shown (its final colours), taken at its first made picture; g_interp_pic_id: which step's it holds
-constexpr int kInterpSnaps = 3;
+constexpr int kInterpSnaps = 4;   // (v0.10.73: 4, was 3: the temporal anti-aliasing may be a step behind, see taa::g_out)
 WGPUBuffer g_interp_work = nullptr, g_interp_params[kInterpSlots] = {}, g_interp_depth[kInterpSnaps] = {}, g_interp_pic[kInterpSnaps] = {};
 std::uint64_t g_interp_pic_id[kInterpSnaps] = {}, g_interp_pic_words = 0;
 WGPUBindGroup g_interp_group[kInterpSlots][kInterpSnaps] = {};   // per slot, per depth snapshot
@@ -193,11 +193,39 @@ std::uint64_t g_made = 0, g_taken = 0;   // pictures shown, game pictures taken 
 }
 struct CopyJob { bool on = false, store = false; std::uint32_t base = 0; std::uint64_t n = 0; } g_copy_job;   // to (store) or from g_paced_src
 struct InterpJob { bool on = false; int buf = 0; std::uint64_t cur_id = 0, prev_id = 0; std::uint32_t base = 0, width = 0, height = 0; float p[kInterpParamBytes / 4] = {}; std::vector<float> bones; } g_interp_job;
+// rawdanger-recomp v0.10.73: temporal anti-aliasing (asked: "add DLAA option as well"). The 3D of each game step is drawn a fraction of a sample aside,
+// another fraction each step; when its picture is shown, each pixel is brought together with what it was in the pictures before, found by its depth,
+// the two steps' cameras and the moves of the characters' bones and of things (all of which frame generation has). After some steps every pixel is the
+// mean of as many places inside it: what supersampling draws at once. interp.wgsl `taa`; the drawing thread's own, but for the atomics
+namespace taa {
+std::atomic<bool> g_on{[] { const char *v = std::getenv("PS2_TAA"); return v && *v && *v != '0'; }()};
+std::atomic<int> g_view{[] { const char *v = std::getenv("PS2_TAA_VIEW"); return v ? std::atoi(v) : 0; }()};   // Settings > Debug: 1 how many pictures are in each pixel, 2 the moves
+std::atomic<int> g_hold{[] { const char *v = std::getenv("PS2_TAA_HOLD"); return v ? std::clamp(std::atoi(v), 2, 64) : 16; }()};   // the most pictures mixed
+std::atomic<bool> g_aside{[] { const char *v = std::getenv("PS2_TAA_ASIDE"); return !(v && *v == '0'); }()};   // Settings > Debug: the 3D drawn aside at all
+float g_x = 0.0f, g_y = 0.0f;        // game pixels, for the triangles being drawn
+std::uint32_t g_zbp = ~0u;           // the 3D picture's depth, from the last one captured: only what is drawn against it goes aside
+std::uint32_t g_step = 0;
+bool g_fits = true;
+struct Job { bool on = false, again = false; } g_job;
+WGPUBuffer g_hist[2] = {}, g_args[8] = {}, g_moves[8] = {};   // the pictures kept: two words a pixel (16 bits a colour, age, thin), then the result
+std::uint64_t g_words = 0, g_last = 0;   // (g_last: the step whose picture g_hist[g_at] holds)
+std::uint32_t g_w = 0, g_h = 0;
+int g_at = 0, g_slot = 0;
+WGPUComputePipeline g_program = nullptr;
+InterpJob g_plan;   // (its numbers: interp.wgsl Params, the moment being the step before)
+std::uint64_t g_made = 0, g_fresh = 0;
+// which step's picture is in the buffer the screen shows, and when it was copied there. The game lays its 2D over a picture and copies it out when the next
+// step has begun and is being drawn, so at a present the newest step taken is the one after it
+std::uint64_t g_out = 0, g_out_frame = 0;
+}
 namespace interp {
 // 0 off, 1 smooth (the picture shown with the camera between the last two steps: two thirds of a step later, always right),
 // 2 predict (the camera carried on past the last step: no delay, a little off where it turns)
 std::atomic<int> g_mode{[] { const char *v = std::getenv("PS2_FRAME_GEN"); return v ? std::clamp(std::atoi(v), 0, 3) : 0; }()};   // 0 off, 1 smooth, 2 predict, 3 follow (v0.10.11)
-struct Pic { bool valid = false; bool colour = false; int buf = 0; std::uint64_t id = 0; float m[16] = {}; float ofx = 0, ofy = 0; std::uint32_t w = 0, h = 0; int limbs = 0; float limb[12][8] = {};
+struct Pic { bool taken = false, cut = false;   // v0.10.73: there is a picture (whatever frame generation thinks of it); it begins a new shot
+             bool valid = false; bool colour = false; bool hud = false;   // (hud, v0.10.73: the pictures before and after its 2D are there too)
+             float jx = 0, jy = 0;   // v0.10.73: how far its 3D was drawn aside (game pixels, namespace taa)
+             int buf = 0; std::uint64_t id = 0; float m[16] = {}; float ofx = 0, ofy = 0; std::uint32_t w = 0, h = 0; int limbs = 0; float limb[12][8] = {};
              std::vector<float> bones; int nbones = 0;      // v0.10.6: every character's bones (system.cpp all_bones_world, 21 floats each)
              std::vector<float> objects; int nobjects = 0; };   // v0.10.8: the things that moved (gs.cpp motion, 24 floats each)
 constexpr int kBoneFloats = 21, kMaxChars = 64, kMaxBones = 2048, kMaxObjects = 128;
@@ -6188,6 +6216,52 @@ void encode_interp(WGPUCommandEncoder enc) {
     wgpuCommandEncoderCopyBufferToBuffer(enc, g_interp_work, n * 2 * 4, g_scratch, static_cast<std::uint64_t>(job.base) * 4, n * 4);
 }
 
+// v0.10.73: the picture just made brought together with those before it, the result over it in the scratch buffer
+void encode_taa(WGPUCommandEncoder enc) {
+    using namespace taa;
+    if (!g_job.on) return;
+    g_job.on = false;
+    const InterpJob &job = g_plan;
+    const std::uint64_t n = static_cast<std::uint64_t>(job.width) * job.height;
+    if (g_job.again) {
+        if (g_hist[g_at]) wgpuCommandEncoderCopyBufferToBuffer(enc, g_hist[g_at], n * 8, g_scratch, static_cast<std::uint64_t>(job.base) * 4, n * 4);
+        return;
+    }
+    if (n * 3 > g_words)
+        for (WGPUBuffer &b : g_hist) {
+            if (b) wgpuBufferRelease(b);
+            b = make_buffer(n * 12, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+        }
+    if (n * 3 > g_words) g_words = n * 3, g_plan.p[483] = 0.0f;
+    for (WGPUBuffer &b : g_args) if (!b) b = make_buffer(kInterpParamBytes, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    for (WGPUBuffer &b : g_moves) if (!b) b = make_buffer(interp::kBoneBufFloats * 4ull, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+    const int before = (job.buf + kInterpSnaps - 1) % kInterpSnaps, slot = g_slot, to = g_at ^ 1;
+    if (!g_interp_depth[job.buf]) return;
+    if (!g_interp_depth[before]) g_interp_depth[before] = make_buffer(kInterpSnapWords * 4ull, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc);
+    g_slot = (g_slot + 1) % 8;
+    wgpuQueueWriteBuffer(g_queue, g_args[slot], 0, job.p, kInterpParamBytes);
+    static const float none[4] = {};
+    if (!job.bones.empty()) wgpuQueueWriteBuffer(g_queue, g_moves[slot], 0, job.bones.data(), job.bones.size() * 4);
+    else wgpuQueueWriteBuffer(g_queue, g_moves[slot], 0, none, sizeof none);
+    const WGPUBuffer bound[7] = {g_scratch, g_hist[to], g_interp_depth[job.buf], g_args[slot], g_moves[slot], g_interp_depth[before], g_hist[g_at]};
+    WGPUBindGroupEntry be[7] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
+                                WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+    for (std::uint32_t i = 0; i < 7; ++i) be[i].binding = i, be[i].buffer = bound[i], be[i].size = i == 3 ? kInterpParamBytes : WGPU_WHOLE_SIZE;
+    WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    bd.layout = g_interp_layout, bd.entryCount = 7, bd.entries = be;
+    WGPUBindGroup group = wgpuDeviceCreateBindGroup(g_device, &bd);
+    WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+    WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
+    wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, nullptr);
+    wgpuComputePassEncoderSetPipeline(pass, g_program);
+    wgpuComputePassEncoderDispatchWorkgroups(pass, (job.width + 7) / 8, (job.height + 7) / 8, 1);
+    wgpuComputePassEncoderEnd(pass);
+    wgpuComputePassEncoderRelease(pass);
+    wgpuBindGroupRelease(group);
+    wgpuCommandEncoderCopyBufferToBuffer(enc, g_hist[to], n * 8, g_scratch, static_cast<std::uint64_t>(job.base) * 4, n * 4);
+    g_at = to, g_w = job.width, g_h = job.height, g_last = job.cur_id;
+}
+
 // v0.10.7: the game's picture to the store (paced presents) or back from it, in the same submit
 void encode_copy(WGPUCommandEncoder enc) {
     const CopyJob job = g_copy_job;
@@ -6231,9 +6305,9 @@ bool make_interp() {
     pld.bindGroupLayoutCount = 1;
     pld.bindGroupLayouts = &g_interp_layout;
     WGPUPipelineLayout layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
-    WGPUComputePipeline *slots[6] = {&g_interp_clear, &g_interp_splat, &g_interp_resolve, &g_interp_fill, &g_interp_splat_prev, &g_interp_resolve_prev};
-    const char *entries[6] = {"clear", "splat", "resolve", "fill", "splat_prev", "resolve_prev"};
-    for (int i = 0; i < 6; ++i) {
+    WGPUComputePipeline *slots[7] = {&g_interp_clear, &g_interp_splat, &g_interp_resolve, &g_interp_fill, &g_interp_splat_prev, &g_interp_resolve_prev, &taa::g_program};
+    const char *entries[7] = {"clear", "splat", "resolve", "fill", "splat_prev", "resolve_prev", "taa"};
+    for (int i = 0; i < 7; ++i) {
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.layout = layout;
         cd.compute.module = module;
@@ -6273,6 +6347,7 @@ bool invert4(const float *m, double *out) {
     return true;
 }
 
+bool plan_moves(const interp::Pic &cur, const interp::Pic &prev, float f, std::uint32_t base, std::uint32_t width, std::uint32_t height, std::uint32_t game_w, std::uint32_t game_h, InterpJob &j, int k);
 // The job for this present: which part of the step this refresh shows, the camera of that moment, T
 void plan_interp(std::uint32_t base, std::uint32_t width, std::uint32_t height, std::uint32_t game_w, std::uint32_t game_h, bool by_clock = false) {
     using namespace interp;
@@ -6342,11 +6417,53 @@ void plan_interp(std::uint32_t base, std::uint32_t width, std::uint32_t height, 
         f = at;
     }
     if (f == 1.0f) return;
+    plan_moves(cur, prev, f, base, width, height, game_w, game_h, g_interp_job, k);
+}
+
+void plan_taa(std::uint32_t base, std::uint32_t width, std::uint32_t height, std::uint32_t game_w, std::uint32_t game_h) {
+    using namespace taa;
+    g_job.on = false;
+    const interp::Pic *of = &interp::g_cur, *older = &interp::g_prev;
+    if (g_out && ps2::frame_count() - g_out_frame < 30) {
+        if (g_out == interp::g_prev.id) of = &interp::g_prev, older = &interp::g_prev2;
+        else if (g_out != interp::g_cur.id) return;
+    }
+    const interp::Pic &cur = *of;
+    if (!g_on.load(std::memory_order_relaxed) || !g_program || !cur.taken || game_w != cur.w || game_h != cur.h || width * height == 0) return;
+    g_fits = static_cast<std::uint64_t>(width) * height * 12u <= 128ull << 20;   // (one buffer's most, everywhere)
+    if (!g_fits) return;
+    if (cur.id == g_last && width == g_w && height == g_h) { g_job.on = g_job.again = true; g_plan.base = base, g_plan.width = width, g_plan.height = height; return; }   // the same picture on one more refresh
+    const interp::Pic &prev = *older;
+    const bool joined = prev.taken && !cur.cut && prev.buf == (cur.buf + kInterpSnaps - 1) % kInterpSnaps && prev.id == g_last && width == g_w && height == g_h;
+    if (!plan_moves(cur, joined ? prev : cur, 0.0f, base, width, height, game_w, game_h, g_plan, -1)) return;
+    g_plan.p[45] = cur.jx, g_plan.p[46] = cur.jy, g_plan.p[47] = static_cast<float>(g_hold.load(std::memory_order_relaxed));
+    g_plan.p[480] = static_cast<float>(g_view.load(std::memory_order_relaxed));
+    g_plan.p[483] = joined ? 1.0f : 0.0f;
+    g_plan.p[481] = cur.hud ? static_cast<float>(2u * cur.w * cur.h) : 0.0f;
+    {   // from this picture's screen to the last one's, in one matrix made in double precision: by way of the world in the shader's floats a still picture
+        // was off by some hundredths of a sample each step, and sixteen steps of that are a blur
+        double inv[16];
+        const float *prev_m = joined ? prev.m : cur.m;
+        if (!invert4(cur.m, inv)) return;
+        for (int a = 0; a < 4; ++a)
+            for (int b = 0; b < 4; ++b) {
+                double v = 0;
+                for (int q = 0; q < 4; ++q) v += inv[a * 4 + q] * prev_m[q * 4 + b];
+                g_plan.p[484 + a * 4 + b] = static_cast<float>(joined ? v : a == b ? 1.0 : 0.0);
+            }
+    }
+    g_plan.buf = cur.buf;
+    g_job.on = true, g_job.again = false;
+    ++g_made, g_fresh += !joined;
+    if (interp::log_on()) std::fprintf(stderr, "[taa] shown: step %llu, %s, aside %.3f %.3f, window at %.1f %.1f, still %.6f %.6f, 2D %s\n", static_cast<unsigned long long>(cur.id), joined ? "joined" : "begun again", cur.jx, cur.jy, cur.ofx, cur.ofy, g_plan.p[484], g_plan.p[496], cur.hud ? "known" : "guessed");
+}
+
+bool plan_moves(const interp::Pic &cur, const interp::Pic &prev, float f, std::uint32_t base, std::uint32_t width, std::uint32_t height, std::uint32_t game_w, std::uint32_t game_h, InterpJob &j, int k) {
+    using namespace interp;
     float mf[16];
     for (int i = 0; i < 16; ++i) mf[i] = prev.m[i] + (cur.m[i] - prev.m[i]) * f;
     double inv[16];
-    if (!invert4(cur.m, inv)) return;
-    InterpJob &j = g_interp_job;
+    if (!invert4(cur.m, inv)) return false;
     j = InterpJob{};
     for (int i = 0; i < 16; ++i) j.p[i] = static_cast<float>(inv[i]), j.p[16 + i] = mf[i];
     std::uint32_t *u = reinterpret_cast<std::uint32_t *>(j.p);
@@ -6503,6 +6620,7 @@ void plan_interp(std::uint32_t base, std::uint32_t width, std::uint32_t height, 
         j.p[481] = prev.ofx, j.p[482] = prev.ofy;
         for (int i = 0; i < 16; ++i) j.p[484 + i] = prev.m[i];   // and the matrix itself (where the hero's head was in that picture)
     }
+    if (k < 0) return true;   // (the temporal anti-aliasing's)
     ++g_generated;
     if (interp::log_on()) {
         // how far the screen's middle (at a background's depth) moves in this made picture
@@ -6513,6 +6631,7 @@ void plan_interp(std::uint32_t base, std::uint32_t width, std::uint32_t height, 
         const double px = x * mf[0] + y * mf[4] + z * mf[8] + mf[12], py = x * mf[1] + y * mf[5] + z * mf[9] + mf[13], pw = x * mf[3] + y * mf[7] + z * mf[11] + mf[15];
         std::fprintf(stderr, "[frame gen] refresh %d of %d: camera at %.2f of the step, the middle moves %.1f %.1f pixels\n", k, g_period, f, px / pw - sx, py / pw - sy);
     }
+    return true;
 }
 
 bool make_smaa() {
@@ -6664,7 +6783,7 @@ void submit(WGPUTextureView present_view = nullptr, int line = __builtin_LINE())
     }();
     // v0.10.72: with nothing else to go into the same command list, the submit thread records it (some 600 commands a picture)
     static const bool record_there = [] { const char *v = std::getenv("PS2_RECORD_THERE"); return !(v && *v == '0'); }();
-    const bool offload = record_there && post_writes && !card_work && !present_view && post::g_late_on.load(std::memory_order_relaxed) && !g_copy_job.on && !g_smaa_job.on && !g_interp_job.on;
+    const bool offload = record_there && post_writes && !card_work && !present_view && post::g_late_on.load(std::memory_order_relaxed) && !g_copy_job.on && !g_smaa_job.on && !g_interp_job.on && !taa::g_job.on;
     WGPUCommandEncoder enc = nullptr;
     if (!offload) {
         wt::Scope s(wt::kEncoder);
@@ -6755,12 +6874,14 @@ void submit(WGPUTextureView present_view = nullptr, int line = __builtin_LINE())
         wgpuCommandEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read, 0, 16);
     }
     if (!present_view && !late && g_copy_job.on && g_copy_job.store) {   // v0.10.7: the game's picture taken for the paced presents
+        encode_taa(enc);
         encode_smaa(enc);
         encode_copy(enc);
     }
     post::Shown shown;
     if (present_view || late) {
         if (g_copy_job.on && !g_copy_job.store) encode_copy(enc);   // v0.10.7: a paced present: the taken picture back first
+        encode_taa(enc);   // v0.10.73
         encode_smaa(enc);  // rawdanger-recomp: when asked for, the antialiasing of the picture before it is shown
         encode_interp(enc);  // rawdanger-recomp (v0.10.5): frame generation, the camera between two game steps
         wt::Scope s(wt::kRenderPass);
@@ -8529,6 +8650,12 @@ bool tune_drip(Vertex *v) {
     return true;
 }
 
+// v0.10.73: is this one of the 3D picture's shapes (tested against its depth, not "always")? All of them go aside by the same bit, or two passes over one
+// surface would no longer meet. The HUD (the very front of the depth, and its texts and windows), the screen's own steps and the narrower pictures (shadows, reflections) stay
+inline bool taa_draws_aside(const std::uint32_t *setup) {
+    return (taa::g_x != 0.0f || taa::g_y != 0.0f) && (setup[0] & 512u) && ((setup[7] >> 8) & 3u) >= 2u && setup[2] >= 10u && setup[5] == taa::g_zbp;
+}
+
 void draw(const State &st, const Vertex *v, int count) {
     if (g_image.active && !g_image.pending.empty()) flush_image();
     std::uint64_t attr = st.prim;
@@ -8569,11 +8696,12 @@ void draw(const State &st, const Vertex *v, int count) {
     const std::uint32_t *setup = cache.setup;
     const std::uint32_t flags = cache.flags;
     const bool fst = flags & 16u, iip = flags & 1u;
-    const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
+    float ofx = static_cast<float>(c.xyoffset & 0xFFFFu), ofy = static_cast<float>((c.xyoffset >> 32) & 0xFFFFu);
+    if (taa_draws_aside(setup) && v[0].z < 0xFFFF0000u) ofx -= taa::g_x * 16.0f, ofy -= taa::g_y * 16.0f;   // v0.10.73
     const int scax0 = static_cast<int>(setup[10] & 0xFFFFu), scax1 = static_cast<int>(setup[10] >> 16);
     const int scay0 = static_cast<int>(setup[11] & 0xFFFFu), scay1 = static_cast<int>(setup[11] >> 16);
-    const auto sx = [&](const Vertex &p) { return (static_cast<float>(p.x) - static_cast<float>(ofx)) / 16.0f; };
-    const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - static_cast<float>(ofy)) / 16.0f; };
+    const auto sx = [&](const Vertex &p) { return (static_cast<float>(p.x) - ofx) / 16.0f; };
+    const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - ofy) / 16.0f; };
     const float samples = static_cast<float>(g_scale);
 
     // Triangles write all kPrimWords (28) words; only non-triangle primitives (sprites, lines, points) need zero-fill for unused words.
@@ -9147,7 +9275,8 @@ void draw_strip(const State &st, const Vertex *v, int verts, std::uint64_t draw_
     }
     const Context &c = st.ctx[(attr >> 9) & 1u];
     const bool fst = (flags & 16u) != 0, iip = (flags & 1u) != 0;
-    const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
+    float ofx = static_cast<float>(c.xyoffset & 0xFFFFu), ofy = static_cast<float>((c.xyoffset >> 32) & 0xFFFFu);
+    if (taa_draws_aside(setup) && v[0].z < 0xFFFF0000u) ofx -= taa::g_x * 16.0f, ofy -= taa::g_y * 16.0f;   // v0.10.73
     const float samples = static_cast<float>(g_scale);
     const std::uint32_t setup10 = setup[10], setup11 = setup[11];
     const std::uint32_t setup_index = static_cast<std::uint32_t>(b.setups.size() / kSetupWords - 1);
@@ -9449,7 +9578,9 @@ void interp_copy_depth() {
 }
 
 // v0.10.68: the picture before (stage 0) and after (stage 1) the game's 2D, one value a game pixel (g_hud_pictures above)
-bool hud_picture_wanted() { return g_hud_exact && g_hud_pictures && g_lens_live.load(std::memory_order_relaxed); }
+bool hud_picture_wanted() { return g_hud_exact && g_hud_pictures && (g_lens_live.load(std::memory_order_relaxed) || taa::g_on.load(std::memory_order_relaxed)); }
+// v0.10.73: the finished picture goes to the buffer the screen shows (gs.cpp ui): the newest step's
+void picture_out() { taa::g_out = interp::g_cur.taken ? interp::g_cur.id : 0, taa::g_out_frame = ps2::frame_count(); }
 void hud_picture(int stage, std::uint32_t fbp, std::uint32_t bw, std::uint32_t psm) {
     static bool before = false;
     if (!g_hud_pictures || !g_scratch || (stage == 1 && !before)) return;
@@ -9467,6 +9598,23 @@ void hud_picture(int stage, std::uint32_t fbp, std::uint32_t bw, std::uint32_t p
     dispatch_linear(kInterpDepth, kHudW * kHudH, static_cast<std::uint32_t>(g_param_records.size() - 1));
     constexpr std::uint64_t kOne = kHudW * kHudH * 4ull;
     copy_buffer(g_scratch, 0, g_hud_pictures, (next * 2u + static_cast<std::uint32_t>(stage)) * kOne, kOne);
+    if (taa::g_on.load(std::memory_order_relaxed)) {   // v0.10.73: and with this step's depth (a pair of its own: the other is of whatever picture came last)
+        using namespace interp;
+        static_assert(4u * kHudW * kHudH <= kInterpSnapWords);
+        // (the step's mark comes between the two: the 2D is drawn when the next step has begun. Both go with the picture they are of)
+        static std::uint64_t at_mark = 0;
+        static int buf = -1;
+        if (stage == 0) {
+            buf = g_captured && g_cap.w == kHudW && g_cap.h == kHudH && g_interp_depth[g_pending] ? g_pending : -1, at_mark = g_marks;
+            g_cap.hud = false;
+        }
+        const bool same = g_marks == at_mark, next_one = g_marks == at_mark + 1 && g_cur.valid && g_cur.buf == buf;
+        if (buf >= 0 && (same || next_one)) {
+            copy_buffer(g_scratch, 0, g_interp_depth[buf], (2u + static_cast<std::uint32_t>(stage)) * kOne, kOne);
+            if (stage == 1) (same ? g_cap : g_cur).hud = true;
+        }
+        if (stage == 1) buf = -1;
+    }
     if (stage == 1) {
         g_hud_pair_frame.store(ps2::frame_count(), std::memory_order_relaxed);
         g_hud_pair.store(256u | next << 9, std::memory_order_release);
@@ -9475,8 +9623,9 @@ void hud_picture(int stage, std::uint32_t fbp, std::uint32_t bw, std::uint32_t p
 
 void interp_capture(std::uint32_t zbp, std::uint32_t zpsm, std::uint32_t bw, std::uint32_t w, std::uint32_t h, float ofx, float ofy, std::uint32_t draws,
                     std::uint32_t fbp, std::uint32_t fpsm) {
-    if (!interp::g_mode.load(std::memory_order_relaxed) || !g_interp_splat || !w || !h || w * h > kInterpDepthWords) return;
-    if (interp::g_idle.load(std::memory_order_relaxed)) return;
+    const bool taa_on = taa::g_on.load(std::memory_order_relaxed);
+    if ((!interp::g_mode.load(std::memory_order_relaxed) && !taa_on) || !g_interp_splat || !w || !h || w * h > kInterpDepthWords) return;
+    if (interp::g_idle.load(std::memory_order_relaxed) && !taa_on) return;
     // copied now: by the time the step's mark comes the game may already have cleared the depth for the next picture (it does with
     // the threads on). The game reads its picture more than once a step: at the start (a copy of the last picture, the depth just
     // cleared), after its 3D, after the rain (whose streaks write their depth): the one after the most drawing with the depth
@@ -9484,6 +9633,7 @@ void interp_capture(std::uint32_t zbp, std::uint32_t zpsm, std::uint32_t bw, std
     if (interp::g_captured && draws <= interp::g_cap_draws) return;
     interp::g_captured = true;
     interp::g_cap_draws = draws;
+    interp::g_cap.jx = taa::g_x, interp::g_cap.jy = taa::g_y, taa::g_zbp = zbp;
     interp::g_cap.ofx = ofx, interp::g_cap.ofy = ofy, interp::g_cap.w = w, interp::g_cap.h = h;
     interp::g_cap_zbp = zbp, interp::g_cap_zpsm = zpsm, interp::g_cap_bw = bw, interp::g_cap_fbp = fbp, interp::g_cap_fpsm = fpsm;
     interp_copy_depth();
@@ -9513,7 +9663,7 @@ void interp_mark(const float *data, int n) {
         g_prev2 = g_prev;
         g_prev = g_cur;
         g_cur = g_cap;
-        g_cur.valid = true;
+        g_cur.valid = g_cur.taken = true, g_cur.cut = !g_prev.taken;
         g_cur.buf = g_pending;
         static std::uint64_t ids = 0;
         g_cur.id = ++ids;
@@ -9551,16 +9701,26 @@ void interp_mark(const float *data, int n) {
                 if (!(pw > 1e-6) || std::hypot(px / pw - sx, py / pw - sy) > g_cur.w * 0.25) cut = true;
             }
             if (cut) {
-                g_prev.valid = false;
+                g_prev.valid = false, g_cur.cut = true;
                 if (interp::log_on()) std::fprintf(stderr, "[frame gen] a cut: no picture made before this step\n");
             }
         }
     } else {
+        g_cur.taken = g_prev.taken = g_prev2.taken = false;
         g_cur.valid = g_prev.valid = false;   // no 3D this step (a menu, a film): nothing to move
     }
     g_captured = false;
+    g_cap.hud = false;
     g_cap_draws = 0;
     g_since = 0;
+    {   // v0.10.73: the next step's bit aside (Halton's 2, 3: sixteen places spread over a sample); none when its picture would not be brought together
+        using namespace taa;
+        if (g_on.load(std::memory_order_relaxed) && g_fits && g_cur.valid && g_aside.load(std::memory_order_relaxed)) {
+            const auto halton = [](std::uint32_t i, std::uint32_t base) { float f = 1.0f, v = 0.0f; for (; i; i /= base) f /= static_cast<float>(base), v += f * static_cast<float>(i % base); return v; };
+            const std::uint32_t i = 1u + ++g_step % 16u;
+            g_x = (halton(i, 2) - 0.5f) / static_cast<float>(g_scale), g_y = (halton(i, 3) - 0.5f) / static_cast<float>(g_scale);
+        } else g_x = g_y = 0.0f;
+    }
     {   // the real time a step takes, smoothed (the game may run slower than the console when the PC cannot keep up)
         const auto now = std::chrono::steady_clock::now();
         const double dt = std::chrono::duration<double>(now - g_mark_time).count();
@@ -9605,12 +9765,17 @@ bool frame_generation_fill_before() { return interp::g_fill_before.load(std::mem
 void set_frame_generation_hud_mask(bool on) { interp::g_hud_mask_on.store(on, std::memory_order_relaxed); }
 bool frame_generation_hud_mask() { return interp::g_hud_mask_on.load(std::memory_order_relaxed); }
 void set_frame_generation_objects(bool on) { interp::g_objects_on.store(on, std::memory_order_relaxed); }
-bool frame_generation_rests() { return interp::g_idle.load(std::memory_order_relaxed); }
+bool frame_generation_rests() { return interp::g_idle.load(std::memory_order_relaxed) && !taa::g_on.load(std::memory_order_relaxed); }
 bool frame_generation_objects() { return interp::g_objects_on.load(std::memory_order_relaxed); }
 
+bool motion_wanted() { return interp::g_mode.load(std::memory_order_relaxed) > 0 || taa::g_on.load(std::memory_order_relaxed); }
+void set_temporal_aa(bool on) { taa::g_on.store(on, std::memory_order_relaxed); }
+bool temporal_aa() { return taa::g_on.load(std::memory_order_relaxed); }
+void set_temporal_aa_debug(int view, int hold, bool aside) { taa::g_view = std::clamp(view, 0, 3), taa::g_hold = std::clamp(hold, 2, 64), taa::g_aside = aside; }
+void temporal_aa_debug(int &view, int &hold, bool &aside) { view = taa::g_view, hold = taa::g_hold, aside = taa::g_aside; }
 void set_frame_generation(int mode) {
     interp::g_mode.store(std::clamp(mode, 0, 3), std::memory_order_relaxed);
-    if (!mode) interp::g_cur.valid = interp::g_prev.valid = false;
+    if (!mode && !taa::g_on.load(std::memory_order_relaxed)) interp::g_cur.valid = interp::g_prev.valid = false;
 }
 int frame_generation() { return interp::g_mode.load(std::memory_order_relaxed); }
 bool paced_on();
@@ -10703,6 +10868,7 @@ bool present(const DisplaySource &src) {
         const std::uint32_t current = field_base(g_field);
         push_display(src, current, display_params(src, current));
         if ((ps2::video_options() & 16u) != 0u) g_smaa_job = SmaaJob{true, current, src.width * g_scale, src.height * g_scale};
+        plan_taa(current, src.width * g_scale, src.height * g_scale, src.width, src.height * (src.halved ? 2u : 1u));
         g_copy_job = CopyJob{true, true, current, static_cast<std::uint64_t>(src.width) * g_scale * src.height * g_scale};
         submit();
         paced::g_stored = true;
@@ -10805,6 +10971,7 @@ bool show_picture(const DisplaySource &src, bool from_store) {
     } else {
         const std::uint32_t param = display_params(src, current);
         push_display(src, current, param);
+        plan_taa(current, src.width * g_scale, src.height * g_scale, src.width, src.height * (src.halved ? 2u : 1u));
         if ((ps2::video_options() & 16u) != 0u) g_smaa_job = SmaaJob{true, current, src.width * g_scale, src.height * g_scale};
     }
     const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);

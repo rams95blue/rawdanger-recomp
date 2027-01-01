@@ -3312,7 +3312,7 @@ void shadow_eye_tilt() {
     st32(rb + 0x21Cu, 1u), st32(rb + 0x24Cu, float_word(1.0f));
 }
 void camera_frame_call(Cpu &c) {
-    if (g_camera_frame.matrix && frame_generation()) {   // v0.10.5: frame generation: the matrix the pictures before this step used
+    if (g_camera_frame.matrix && motion_wanted()) {   // v0.10.5: frame generation: the matrix the pictures before this step used
         // the matrix, the hero's limbs (how many, then each: its number, both ends, its radius), then every character's bones
         // (how many, then kBoneFloats each: see all_bones_world)
         static std::vector<float> m;

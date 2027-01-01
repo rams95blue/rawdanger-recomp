@@ -195,6 +195,20 @@ void step_hud(const Weather &w, float dt) {
 }   // namespace
 
 void set_fade(float pace) { g_fade = pace; }
+void put_away(std::uint8_t *to) {
+    std::lock_guard<std::mutex> hold(g_lock);
+    for (const auto *a : {&g_sheet.soak, &g_sheet.stain, &g_sheet.frost})
+        for (const float v : *a) *to++ = static_cast<std::uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+}
+void take_out(const std::uint8_t *from) {
+    std::lock_guard<std::mutex> hold(g_lock);
+    float sum = 0.0f;
+    for (auto *a : {&g_sheet.soak, &g_sheet.stain, &g_sheet.frost})
+        for (float &v : *a) v = from ? static_cast<float>(*from++) / 255.0f : 0.0f;
+    for (const float v : g_sheet.soak) sum += v;
+    g_on_sheet = Pool{}, g_sheet.beads.clear();
+    g_mean = sum / (kGrid * kGrid), g_sheet.any = true, g_dirty = true, ++g_sheet.serial;
+}
 void wipe() {   // v0.10.72: the marks gone, the water as it is
     std::lock_guard<std::mutex> hold(g_lock);
     g_sheet.stain.fill(0.0f), g_dirty = true, ++g_sheet.serial;

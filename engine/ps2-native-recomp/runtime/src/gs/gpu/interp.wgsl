@@ -608,3 +608,247 @@ fn fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     atomicStore(&work[2u * n + i], colour);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// v0.10.73: temporal anti-aliasing (gpu.cpp taa). The same moves with the moment being the step before (params.mf is its camera, the bones'
+// matrices take a point back a whole step, motion.x is -1): where each pixel was in the picture before. Here `prev_pic` is what was kept: two words
+// a pixel (red | green << 16, then blue | age << 16 | thin << 24), and `work` the same for this step, then the picture to show.
+// params.motion.y z: how far this picture's 3D was drawn aside (game pixels), .w: the most pictures mixed; before.x: the debug view, .w: something is kept
+
+struct Was { ok: bool, at: vec2<f32>, z: f32 }
+
+// where what stands at game pixel g (of the scene, not of the picture drawn aside), as deep as zi, was a step before
+// the hero's hair and other see-through parts write no depth: the head's there, if this is beside or on it (see land). A way to try, not the way:
+// most of what is round a head is the background
+fn hair_at(g: vec2<f32>, zi: f32) -> f32 {
+    var zf = zi;
+    let limbs_on_screen = min(params.count.z, 12u);
+    for (var i = 0u; i < limbs_on_screen; i = i + 1u) {
+        if (params.caps_z[i].w != 2.0) { continue; }
+        let c = params.caps[i];
+        let ab = c.zw - c.xy;
+        let t = clamp(dot(g - c.xy, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+        let zc = mix(params.caps_z[i].y, params.caps_z[i].z, t);
+        if (length(g - (c.xy + ab * t)) < params.caps_z[i].x * 1.3 && zf < zc * 0.8) { zf = zc; }
+    }
+    return zf;
+}
+fn was_at(g: vec2<f32>, zi: f32) -> Was {
+    var r: Was;
+    r.ok = false;
+    let zf = zi;
+    let hw = (g.x + params.off.x) * params.inv[0] + (g.y + params.off.y) * params.inv[1] + zf * params.inv[2] + params.inv[3];
+    // (prev_m: here the matrix from this picture's screen to the last one's; what moved adds its own way, a small number, in the world)
+    var q = (g.x + params.off.x) * params.prev_m[0] + (g.y + params.off.y) * params.prev_m[1] + zf * params.prev_m[2] + params.prev_m[3];
+    if (abs(hw.w) >= 1e-6 * max(length(hw.xyz), 1e-30)) {
+        let here = hw.xyz / hw.w;
+        var p = here;
+        var on_bone = false;
+        if (u32(bones[0].y) > 0u) {
+            let b = bone_at(p);
+            if (b >= 0) {
+                let at = 129u + u32(b) * 6u;
+                p = p.x * bones[at + 2u].xyz + p.y * bones[at + 3u].xyz + p.z * bones[at + 4u].xyz + bones[at + 5u].xyz;
+                on_bone = true;
+            }
+        }
+        if (!on_bone && u32(bones[0].z) > 0u) {
+            let o = object_at(p);
+            if (o >= 0) {
+                let at = kObjects + u32(o) * 6u;
+                p = p.x * bones[at + 2u].xyz + p.y * bones[at + 3u].xyz + p.z * bones[at + 4u].xyz + bones[at + 5u].xyz;
+            }
+        }
+        let way = p - here;
+        if (dot(way, way) > 1e-9) { q = q + hw.w * (way.x * params.mf[0] + way.y * params.mf[1] + way.z * params.mf[2]); }
+    }
+    if (!(q.w > 1e-6)) { return r; }
+    r.at = q.xy / q.w - params.off.xy;
+    r.z = q.z / q.w;
+    r.ok = r.at.x > 0.0 && r.at.y > 0.0 && r.at.x < params.off.z && r.at.y < params.off.w;
+    return r;
+}
+fn seen_before(at: vec2<f32>, z: f32) -> bool {   // was something about as deep there? (else it was hidden: nothing of it is kept)
+    let gw = i32(params.count.y);
+    let gh = i32(params.off.w);
+    let give = max(z * 0.10, 512.0);
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            let d = f32(prev_depth[u32(clamp(i32(at.y) + dy, 0, gh - 1) * gw + clamp(i32(at.x) + dx, 0, gw - 1))]);
+            if (abs(d - z) < give) { return true; }
+        }
+    }
+    return false;
+}
+fn now_at(x: i32, y: i32) -> vec3<f32> {
+    let c = picture[params.size.w + u32(clamp(y, 0, i32(params.size.y) - 1)) * params.size.x + u32(clamp(x, 0, i32(params.size.x) - 1))];
+    return vec3<f32>(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u)) / 255.0;
+}
+fn kept_at(x: i32, y: i32) -> vec3<f32> {
+    let i = 2u * (u32(clamp(y, 0, i32(params.size.y) - 1)) * params.size.x + u32(clamp(x, 0, i32(params.size.x) - 1)));
+    let a = prev_pic[i];
+    return vec3<f32>(f32(a & 65535u), f32(a >> 16u), f32(prev_pic[i + 1u] & 65535u)) / 65535.0;
+}
+fn kept_mark(x: i32, y: i32) -> u32 {
+    return prev_pic[2u * (u32(clamp(y, 0, i32(params.size.y) - 1)) * params.size.x + u32(clamp(x, 0, i32(params.size.x) - 1))) + 1u] >> 16u;
+}
+fn cubic(f: f32) -> vec4<f32> {   // Catmull-Rom: read between pixels without the blur of a plain mean
+    return vec4<f32>(((-0.5 * f + 1.0) * f - 0.5) * f, (1.5 * f - 2.5) * f * f + 1.0, ((-1.5 * f + 2.0) * f + 0.5) * f, (0.5 * f - 0.5) * f * f);
+}
+fn kept_between(p: vec2<f32>) -> vec3<f32> {
+    let q = p - 0.5;
+    let b = floor(q);
+    let f = q - b;
+    if (max(abs(f.x - round(f.x)), abs(f.y - round(f.y))) < 0.002) { return kept_at(i32(round(q.x)), i32(round(q.y))); }
+    let wx = cubic(f.x);
+    let wy = cubic(f.y);
+    var sum = vec3<f32>(0.0);
+    for (var j = 0; j < 4; j = j + 1) {
+        for (var i = 0; i < 4; i = i + 1) { sum = sum + kept_at(i32(b.x) + i - 1, i32(b.y) + j - 1) * (wx[i] * wy[j]); }
+    }
+    return clamp(sum, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn to_ycc(c: vec3<f32>) -> vec3<f32> { return vec3<f32>(dot(c, vec3<f32>(0.25, 0.5, 0.25)), (c.r - c.b) * 0.5, c.g * 0.5 - (c.r + c.b) * 0.25); }
+fn from_ycc(c: vec3<f32>) -> vec3<f32> { let t = c.x - c.z; return vec3<f32>(t + c.y, c.x + c.z, t - c.y); }
+fn luma3(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.299, 0.587, 0.114)); }
+
+fn taa_store(i: u32, raw: u32, c: vec3<f32>, shown: vec3<f32>, age: u32, thin: u32) {
+    let n = params.size.x * params.size.y;
+    let w = vec3<u32>(round(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * 65535.0));
+    atomicStore(&work[2u * i], w.x | (w.y << 16u));
+    atomicStore(&work[2u * i + 1u], w.z | (min(age, 255u) << 16u) | (min(thin, 255u) << 24u));
+    var o = shown;
+    if (params.before.x == 3.0) { o = vec3<f32>(f32(raw & 255u), f32((raw >> 8u) & 255u), f32((raw >> 16u) & 255u)) / 255.0; }
+    if (params.before.x == 1.0) { o = vec3<f32>(1.0 - f32(age) / params.motion.w, f32(age) / params.motion.w, f32(thin) / 255.0); }
+    let b = vec3<u32>(round(clamp(o, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0));
+    atomicStore(&work[2u * n + i], (raw & 0xFF000000u) | b.x | (b.y << 8u) | (b.z << 16u));
+}
+
+// is this the game's 2D (a letter, the compass)? By the pictures just before and after it was drawn when they are there (before.y: where), a game pixel more
+// all round; else as frame generation tells it
+fn flat_at(x: u32, y: u32, g: vec2<f32>) -> bool {
+    if (params.before.y < 1.0) { return hud_class(x, y, g.x, g.y) != 0u; }
+    if (hud_box(g.x, g.y) < 0) { return false; }
+    let gw = i32(params.count.y);
+    let gh = i32(params.off.w);
+    let at = u32(params.before.y);
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            let i = at + u32(clamp(i32(g.y) + dy, 0, gh - 1) * gw + clamp(i32(g.x) + dx, 0, gw - 1));
+            let d = abs(rgb(depth[i]) - rgb(depth[i + u32(gw * gh)]));
+            if (max(d.x, max(d.y, d.z)) > 7) { return true; }
+        }
+    }
+    return false;
+}
+
+@compute @workgroup_size(8, 8)
+fn taa(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= params.size.x || gid.y >= params.size.y) { return; }
+    let x = i32(gid.x);
+    let y = i32(gid.y);
+    let s = f32(params.size.z);
+    let i = gid.y * params.size.x + gid.x;
+    let raw = picture[params.size.w + i];
+    let c = now_at(x, y);
+    let here = vec2<f32>(f32(x) + 0.5, f32(y) + 0.5) / s;
+    if (params.before.w < 0.5 || flat_at(gid.x, gid.y, here)) {   // nothing kept (a cut, a new place), or the HUD: as it is
+        taa_store(i, raw, c, c, 1u, 0u);
+        return;
+    }
+    let scene = here - params.motion.yz;
+    // the moves to try: of what the depth says is here, and of the nearest thing beside it (an edge, whose depth is known by the game pixel only)
+    let gx = i32(here.x);
+    let gy = i32(here.y);
+    let z = zat(gx, gy);
+    var zn = z;
+    for (var k = 0; k < 4; k = k + 1) {
+        zn = max(zn, zat(gx + select(1, -1, (k & 1) == 0), gy + select(1, -1, k < 2)));
+    }
+    // what is round it now
+    var mean = vec3<f32>(0.0);
+    var sq = vec3<f32>(0.0);
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            let v = to_ycc(now_at(x + dx, y + dy));
+            mean = mean + v;
+            sq = sq + v * v;
+        }
+    }
+    mean = mean / 9.0;
+    let dev = sqrt(max(sq / 9.0 - mean * mean, vec3<f32>(0.0)));
+    var found = false;
+    var off_by = 1e9;
+    var kept = vec3<f32>(0.0);
+    var clipped = vec3<f32>(0.0);
+    var speed = 0.0;
+    var mark = 0u;
+    var moved = vec2<f32>(0.0);
+    let zh = hair_at(scene, f32(z));
+    for (var t = 0; t < 3; t = t + 1) {
+        var zt = f32(z);
+        if (t == 1) {
+            if (zn <= z + max(z / 16u, 256u)) { continue; }
+            zt = f32(zn);
+        }
+        if (t == 2) {
+            if (zh == f32(z)) { break; }
+            zt = zh;
+        }
+        let w = was_at(scene, zt);
+        if (!w.ok || !seen_before(w.at, w.z)) { continue; }
+        var m = w.at - scene;
+        if (max(abs(m.x), abs(m.y)) * s < 0.01) { m = vec2<f32>(0.0); }
+        let p = (here + m) * s;
+        let h = kept_between(p);
+        let v = length(m) * s;
+        // no further from what is round it now than its spread: what is not there any more goes. Still, the spread counts for more: a thin wire that
+        // only some of the places inside a pixel meet is not lost
+        let box = dev * mix(2.5, 1.15, smoothstep(0.02, 0.8, v)) + 0.003;
+        let e = to_ycc(h) - mean;
+        let r = abs(e) / box;
+        let much = max(r.x, max(r.y, r.z));
+        let to = from_ycc(mean + e / max(much, 1.0));
+        let d = distance(to, h);
+        if (d < off_by) {
+            off_by = d;
+            kept = h;
+            clipped = to;
+            speed = v;
+            moved = m * s;
+            mark = kept_mark(i32(floor(p.x)), i32(floor(p.y)));
+            found = true;
+        }
+    }
+    if (!found) {
+        taa_store(i, raw, c, c, 1u, 0u);
+        return;
+    }
+    // Rain: a streak is in one picture only, and as one of sixteen it would be gone. Something thin (lighter or darker than both its sides), not in what
+    // was kept, and with nothing thin here lately: taken as it is. A wire or a railing comes back at its place step after step, and is known by that
+    let l = luma3(c);
+    let reach = i32(params.size.z) + 1;
+    var thin = false;
+    let ways = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(0, 1), vec2<i32>(1, 1), vec2<i32>(1, -1));
+    for (var k = 0; k < 4; k = k + 1) {
+        let a = l - luma3(now_at(x + ways[k].x * reach, y + ways[k].y * reach));
+        let b = l - luma3(now_at(x - ways[k].x * reach, y - ways[k].y * reach));
+        if (min(a, b) > 0.03 || max(a, b) < -0.03) { thin = true; }
+    }
+    let age = min(mark & 255u, u32(params.motion.w));
+    var known = mark >> 8u;
+    let news = thin && known < 40u && abs(l - luma3(kept)) > 0.025;
+    if (thin) { known = min(known + 104u, 255u); } else { known = max(known, 2u) - 2u; }   // (some thirty pictures)
+    var share = max(1.0 / f32(age + 1u), 1.0 / mix(params.motion.w, min(params.motion.w, 8.0), smoothstep(1.0, 12.0, speed)));
+    if (news) { share = max(share, 0.85); }
+    let out = mix(clipped, c, share);
+    if (params.before.x == 2.0) {
+        taa_store(i, raw, out, clamp(vec3<f32>(0.5 + moved.x * 0.05, 0.5 + moved.y * 0.05, 0.5), vec3<f32>(0.0), vec3<f32>(1.0)), age, known);
+        return;
+    }
+    // shown a little sharper than kept (what is read again and again between pixels softens), more so on the move; no further than what is round it
+    let round_ = from_ycc(mean);
+    let crisp = (out - round_) * mix(0.10, 0.38, smoothstep(0.05, 1.5, speed));
+    let most = vec3<f32>(dev.x + 0.01);
+    taa_store(i, raw, out, out + clamp(crisp, -most * 0.5, most * 0.5), select(age + 1u, 1u, news), known);
+}

@@ -1310,7 +1310,7 @@ read when a map loads.
 | "if the player is running, the shader should react" (f034959) | Above a walk the wind of the run drives the drops outward from the middle, with tails; setting off, stopping or turning hard shakes heavy ones loose |
 | "react based on camera angle or first person" (f040315) | What lands depends on where the glass faces: looking down nothing new comes and the drops stop running and drip off; looking up more. In first person a third less, more while running |
 | "more snow than water: the dew should freeze faster" (f044546) | The speed goes by how far snow outweighs rain, spray and standing water: up to four times as fast. Under a roof on a snowy map slowly |
-| "the dirtness of the minimap, how it works?", "a way to clean it" (f055883, f058194) | Dust, smoke and soot near the camera build it; stains are left where water dried. Rain and wading wash it, a run shakes it off, a fire and time take the rest. Settings > Picture > **The map cleans itself** (never, slowly, sooner, quickly), and Debug > **Clean the map now** |
+| "the dirtness of the minimap, how it works?", "a way to clean it" (f055883, f058194) | Dust, smoke and soot near the camera build it; stains are left where water dried. Rain and wading wash it, a run shakes it off, time takes the rest (a fire too in this version, not since v0.10.73). Settings > Picture > **The map cleans itself** (never, slowly, sooner, quickly), and Debug > **Clean the map now** |
 | "no jiggle" (f066987) | Amber Brazil. It did move: at most 1.4 cm in a run, on eight vertices under a thick jumper. Where so few are found the swing is 1.6 times as large |
 | "make the recording box accept huge texts" (f082271) | 8,000 letters, broken at words, growing downwards; Shift+Enter a new line, Ctrl+V pastes |
 | "some jp textures are still not applied" (f075507) | This map's all are; its shop signs are in English on the Japanese disc too. 23 of about 1,200 elsewhere are not: 8 have no counterpart, 15 share a key with another picture |
@@ -1319,4 +1319,23 @@ read when a map loads.
 - Snow in the air indoors after loading a state: the roof is measured within a second now (it took three).
 - For tests: `PS2_LATE_ACQUIRE=0`, `PS2_INLINE_COPY=0`, `PS2_RECORD_THERE=0`, `PS2_LAMP_SHADOWS=0`, `PS2_SUBMIT_LOG=1`, `PS2_PRESENT_SLOW=ms`.
 - keys.ini: `deband = off / on / strong`, `lamp_shadows = on / off`, `map_dirt = keep / slow / normal / quick`.
+
+## v0.10.73: temporal anti-aliasing, a map for each hero
+
+| Asked | What became of it |
+| --- | --- |
+| "I can't add DLAA ... a temporal anti-aliasing of our own ... go ahead" | Settings > Picture > Anti-aliasing > **temporal** (keys.ini `smaa = taa`). docs/GRAPHICS.md, Temporal anti-aliasing |
+| "make it default for the fire to not clean stain/etc" | A fire dries the map, and the stains, dust and soot stay. Rain, wading, a run and time take them |
+| "the minimap state follows the hero story, if you switch to another hero, it's another minimap state" | Each hero's map is their own: how wet, stained, dusty, snowed on and iced it is, each mark in its place. By the player's number (0x48F3E4: 0 Joshua, 1 Amber, 2 Isaac ...). Kept in the game's folder (`map_state.bin`), written every 15 s when something changed. **Clean the map now** wipes the map of the hero being played |
+
+Settings > Debug:
+
+- **Temporal AA: show**: the picture; how many pictures are in each pixel (green: all of them, red: one; blue: something thin is known there); the moves (grey: still);
+  the newest picture alone (the 3D trembles: that is the part of a pixel each is drawn aside).
+- **Temporal AA: pictures mixed** (4, 8, 16, 32) and **3D drawn aside**.
+- `PS2_TAA=1` turns it on whatever keys.ini says, `PS2_TAA_VIEW=0..3`, `PS2_TAA_HOLD=n`, `PS2_TAA_ASIDE=0`. `PS2_FRAME_GEN_LOG=1` tells each step's shift and whether its 2D is known or guessed.
+  `PS2_MAP_KEEP=seconds`: how often the heroes' maps are written.
+
+Found on the way: where one drives the car, the 3D's window offset was taken from a flat piece drawn after it (0, 0 in place of 1728, 1824), so frame generation's moves and
+the wet look's bodies were off there. It comes from the 3D itself now.
 

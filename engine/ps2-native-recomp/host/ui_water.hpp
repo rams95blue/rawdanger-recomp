@@ -18,6 +18,10 @@ struct Weather {
 };
 void step(const Weather &w, float seconds);
 void clear();
+// v0.10.73: what is on the paper, to put away with its owner and take out again: a byte a cell (soaked, stained, frosted)
+constexpr std::size_t kPaper = 3u * kGrid * kGrid;
+void put_away(std::uint8_t *to);
+void take_out(const std::uint8_t *from);   // null: a clean, dry one
 void wipe();                 // v0.10.72: wipes the stains away
 void set_fade(float pace);   // how quickly they go by themselves: 0 never, 1 some minutes
 std::uint32_t serial();

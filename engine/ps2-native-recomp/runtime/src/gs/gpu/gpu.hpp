@@ -40,6 +40,7 @@ void image_data(const std::uint8_t *data, std::size_t bytes);
 void local_copy(const State &s);
 void game_filter(const std::uint32_t *p, std::uint32_t n);
 // rawdanger-recomp (v0.10.5): frame generation (interp.wgsl)
+void picture_out();          // v0.10.73: the finished picture is copied to the screen's buffer
 bool hud_picture_wanted();   // v0.10.68: the picture before and after the game's 2D, for the water on the lens
 void hud_picture(int stage, std::uint32_t fbp, std::uint32_t bw, std::uint32_t psm);
 void interp_capture(std::uint32_t zbp, std::uint32_t zpsm, std::uint32_t bw, std::uint32_t w, std::uint32_t h, float ofx, float ofy, std::uint32_t draws,
@@ -55,6 +56,11 @@ void set_frame_generation_objects(bool on);
 bool frame_generation_objects();
 void set_frame_generation(int mode);
 int frame_generation();
+bool motion_wanted();        // v0.10.73: frame generation or the temporal anti-aliasing: the steps' depth, cameras and moves are taken
+void set_temporal_aa(bool on);
+bool temporal_aa();
+void set_temporal_aa_debug(int view, int hold, bool aside);
+void temporal_aa_debug(int &view, int &hold, bool &aside);
 void set_frame_generation_view(int view);
 // rawdanger-recomp (v0.10.7): pictures at the window's pace (frame generation on, a limit other than 60; 0 none)
 void set_fps_limit(int fps);
