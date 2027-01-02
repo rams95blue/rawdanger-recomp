@@ -46,6 +46,8 @@ enum class Command {
     graphics_api,     // rawdanger-recomp (v0.10.4) Settings > Display: auto / Vulkan / Direct3D 12, at the next start
     field_of_view,    // Settings > Picture: the camera's field of view (80 % to 150 % of the game's)
     first_person_fov,    // v0.10.32: Settings > Controls: the first-person view's field of view
+    drive_view, car_windows,   // v0.10.74: Settings > Camera, Settings > Picture
+    first_person_toggle, first_person_walk, camera_tilt,   // v0.10.74: Settings > Camera
     first_person_body,   // v0.10.32: Settings > Controls: the hero's body in the first-person view
     drive_back,          // v0.10.32: Settings > Controls: the stick pulled back reverses the car
     boat_steer,          // v0.10.68: Settings > Controls: rowing
@@ -123,6 +125,8 @@ struct Values {
     int ambient_occlusion = 1;     // 0 off, 1 light, 2 strong
     // v0.10.33: rows the F1 menu lacked (they were on the game's Options screen only); -1: not in this game
     int first_person_fov = -1;     // degrees across, 0 the game's
+    int drive_view = -1, car_windows = -1;
+    int first_person_toggle = -1, first_person_walk = -1, camera_tilt = -1;
     int first_person_body = -1, drive_steer = -1, boat_steer = -1, drive_back = -1, wet_sheen = -1, fog = -1, crowd_cards = -1, hand_light = -1, rain_look = -1, steady_speed = 1, steady_scale = 0;   // fog: 0 game, 1 light, 2 off
     int sound_quality = 1;         // 1 high, 0 original
     int sound_space = 0;           // v0.10.35: 0 off, 1 wide, 2 headphones
@@ -291,6 +295,7 @@ public:
         int label_size = 1, label_colour = 0, label_style = 0;   // small..huge; paper, white, yellow, orange, green, cyan; band, outline, shadow
         bool dots = false;               // v0.10.65: the notes' strips are left out: a dot at each named place
         float wet = 0, was = 0, snow = 0;   // v0.10.68: the weather on the sheet (lens_rain::ui_feel)
+        std::uint32_t pattern = 0;   // v0.10.74: this sheet's own dust, soot and snow
         const ui_water::Sheet *water = nullptr;   // v0.10.69: where the sheet is soaked, stained, frozen, and the beads on it
         float grime = 0;                 // v0.10.69: dust and soot on it
         bool hide_paper = false;         // v0.10.65: the drawing alone, without the note paper

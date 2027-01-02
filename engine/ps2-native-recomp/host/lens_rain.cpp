@@ -68,7 +68,7 @@ struct Drop {
 int g_level = 0;    // 0 off, 1 light, 2 normal, 3 heavy
 float g_size = 1.0f;   // the drops' size
 std::vector<Drop> g_drops;
-std::mt19937 g_random{20061108u};
+std::mt19937 g_random{20061108u};   // (v0.10.74: started anew in frame(), any_number)
 bool g_when_set = false, g_weather_set = false;
 std::uint32_t g_when_address = 0, g_when_value = 0, g_weather_address = 0;
 bool g_parsed = false;
@@ -259,6 +259,8 @@ bool g_motion_set = false, g_motion_have = false, g_motion_absolute = false;
 float g_motion_prev[3] = {}, g_forward = 0.0f, g_view_yaw = 0.0f, g_view_turn = 0.0f, g_look_up = 0.0f;
 // v0.10.72: how far the camera looks down (0 level ... 1 straight down), the change of his pace, and whether the view is his own eyes
 float g_look_down = 0.0f, g_pace = 0.0f, g_jolt = 0.0f;
+float g_view_tilt = 0.0f, g_swing[2] = {};   // v0.10.74: the camera's tilt (radians a second, down positive), and how the water on the glass is thrown by it
+bool g_view_known = false;                   // the view comes from the game's camera step: every camera's
 bool g_first = false;
 bool g_view_have = false;
 
@@ -269,6 +271,7 @@ float read_float(std::uint32_t address) {
     return f;
 }
 
+float g_view_pitch = 0.0f;
 float motion_drift(float seconds) {
     static bool parsed = false;
     if (!parsed) {
@@ -284,9 +287,12 @@ float motion_drift(float seconds) {
     }
     float side = 0.0f, forward = 0.0f;
     const std::uint32_t block = g_motion_set && playing() && seconds > 0.0f ? (g_motion_absolute ? g_motion_pointer : ps2::ld32(g_motion_pointer)) : 0u;
-    if (block >= 0x100000u && block < 0x2000000u) {
-        float p[3], v[3];
-        for (int i = 0; i < 3; ++i) p[i] = read_float(block + g_motion_player + 4u * i), v[i] = read_float(block + g_motion_view + 4u * i);
+    // v0.10.74 (recordings: "water is not reacting with the camera?", "water should react with the camera even in first person"): this was the
+    // follow camera's block, which stands still while another camera shows the picture (his own eyes, a fixed one)
+    float p[3], v[3];
+    g_view_known = g_motion_set && playing() && seconds > 0.0f && ps2::camera_view(v, p);
+    if (g_view_known || (block >= 0x100000u && block < 0x2000000u)) {
+        if (!g_view_known) for (int i = 0; i < 3; ++i) p[i] = read_float(block + g_motion_player + 4u * i), v[i] = read_float(block + g_motion_view + 4u * i);
         const bool fine = std::isfinite(p[0]) && std::isfinite(p[2]) && std::isfinite(v[0]) && std::isfinite(v[2]);
         if (fine && g_motion_have) {
             const float dx = p[0] - g_motion_prev[0], dz = p[2] - g_motion_prev[2];
@@ -311,12 +317,15 @@ float motion_drift(float seconds) {
                 float turn = yaw - g_view_yaw;
                 if (turn > 3.14159265f) turn -= 6.2831853f;
                 if (turn < -3.14159265f) turn += 6.2831853f;
-                g_view_turn = turn / seconds;
+                const float pitch = std::atan2(v[1], std::max(1e-4f, std::hypot(v[0], v[2])));
+                const bool cut = std::fabs(turn) > 0.6f || std::fabs(pitch - g_view_pitch) > 0.6f;   // (another shot, not a turn)
+                g_view_turn = cut ? 0.0f : turn / seconds, g_view_tilt = cut ? 0.0f : (pitch - g_view_pitch) / seconds;
             }
+            g_view_pitch = std::atan2(v[1], std::max(1e-4f, std::hypot(v[0], v[2])));
             g_view_yaw = yaw, g_view_have = true;
         }
     } else {
-        g_motion_have = false, g_view_have = false, g_view_turn = 0.0f;
+        g_motion_have = false, g_view_have = false, g_view_turn = g_view_tilt = 0.0f;
     }
     g_forward += (std::max(0.0f, forward) - g_forward) * std::min(1.0f, seconds * 3.0f);
     {   // v0.10.72 (a recording: "if the player is running, the shader on screen should react to the movement change"): how hard he sets off or stops
@@ -358,8 +367,10 @@ void read_drift(float seconds) {
     // the camera turning (from its view: the angle word above misses some cameras): a turn to the right pushes the water left
     const float side = motion_drift(seconds);
     const float view_goal = std::clamp(-g_view_turn * 0.3f, -0.9f, 0.9f);
-    if (std::fabs(view_goal) > std::fabs(goal)) goal = view_goal;
+    if (g_view_known || std::fabs(view_goal) > std::fabs(goal)) goal = view_goal;
     goal += side;
+    const float thrown[2] = {std::clamp(-g_view_turn * 0.40f, -1.5f, 1.5f), std::clamp(-g_view_tilt * 0.40f, -1.5f, 1.5f)};
+    for (int k = 0; k < 2; ++k) g_swing[k] += (thrown[k] - g_swing[k]) * std::min(1.0f, seconds * 9.0f);
     g_drift += (std::clamp(goal, -1.1f, 1.1f) - g_drift) * std::min(1.0f, seconds * 4.0f);
 }
 
@@ -503,7 +514,7 @@ void water_near(float seconds) {
                                        g_drops.empty() ? 0.0f : ice / static_cast<float>(g_drops.size()), g_forward, g_jolt, g_look_down, g_look_up, g_first, g_chill, g_strength, g_snow);
         }
         static float next = 0.0f;
-        if ((next -= seconds) <= 0.0f) next = 1.0f, std::fprintf(stderr, "[lens] %s; %zu drops, %zu hits, frost %.2f\n", g_water_said.c_str(), g_drops.size(), hits.size(), g_frost);
+        if ((next -= seconds) <= 0.0f) next = 1.0f, std::fprintf(stderr, "[lens] %s; %zu drops, %zu hits, frost %.2f; the camera turns %.2f, tilts %.2f, throws the water %.2f %.2f%s\n", g_water_said.c_str(), g_drops.size(), hits.size(), g_frost, g_view_turn, g_view_tilt, g_swing[0], g_swing[1], g_first ? ", his own eyes" : "");
     }
 }
 
@@ -661,7 +672,8 @@ std::atomic<bool> g_wipe{false};
 void set_dirt(int pace) { static const float k[] = {0.0f, 1.0f, 3.0f, 10.0f}; g_dirt_pace = k[std::clamp(pace, 0, 3)]; }
 void wipe() { g_wipe = true; }
 void set_ui_weather(bool on) { g_ui_on = on; ps2::set_ui_boxes(g_level > 0 || on); }
-UiFeel ui_feel() { return {g_feel[0].load(std::memory_order_relaxed), g_feel[1].load(std::memory_order_relaxed), g_feel[2].load(std::memory_order_relaxed), g_feel[3].load(std::memory_order_relaxed), g_ui_ice.load(std::memory_order_relaxed), g_ui_grime.load(std::memory_order_relaxed)}; }
+std::atomic<std::uint32_t> g_pattern{0};   // v0.10.74: the map's own dust, soot and snow
+UiFeel ui_feel() { UiFeel f = {g_feel[0].load(std::memory_order_relaxed), g_feel[1].load(std::memory_order_relaxed), g_feel[2].load(std::memory_order_relaxed), g_feel[3].load(std::memory_order_relaxed), g_ui_ice.load(std::memory_order_relaxed), g_ui_grime.load(std::memory_order_relaxed)}; f.pattern = g_pattern.load(std::memory_order_relaxed); return f; }
 // v0.10.73 (asked: "the minimap state follows the hero story, if you switch to another hero, it's another minimap state"): each hero's things are their own.
 // The player's number (0x48F3E4: 0 Joshua, 1 Amber, 2 Isaac ...) says whose they are; on a change the one's map is put away as it is and the other's
 // taken out, and all are kept in the game's folder (map_state.bin) for the next time
@@ -669,7 +681,17 @@ struct Things {
     std::uint32_t used = 0;
     float wet = 0, snow = 0, was = 0, ice = 0, cold = 0, grime = 0;
     std::uint8_t paper[ui_water::kPaper] = {};
+    std::uint32_t pattern = 0;   // v0.10.74
 };
+// v0.10.74 (a recording: "the dirt on the minimap should be random/dynamic, the same for the rest of the shaders"): the drops began from the same number in every
+// run, and the dust, the soot and the frost were one fixed picture. Everything starts from the clock now (PS2_LENS_SEED=n: always the same, for tests)
+std::uint32_t any_number() {
+    static std::mt19937 from = [] {
+        const char *v = std::getenv("PS2_LENS_SEED");
+        return std::mt19937(v ? static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10)) : std::random_device{}() ^ static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count()));
+    }();
+    return static_cast<std::uint32_t>(from()) | 1u;
+}
 constexpr std::uint32_t kHeroes = 16u, kThingsMark = 0x3150414Du;   // "MAP1"
 std::vector<Things> g_things;   // (one a hero, made when first needed)
 std::uint32_t g_whose = ~0u;
@@ -679,7 +701,9 @@ void things_read() {
     if (std::FILE *f = ps2::os::open(ps2::quick_folder("map_state.bin"), "rb")) {
         std::uint32_t head[2] = {};
         std::vector<Things> in(kHeroes);
-        if (std::fread(head, 4, 2, f) == 2 && head[0] == kThingsMark && head[1] == sizeof(Things) && std::fread(in.data(), sizeof(Things), kHeroes, f) == kHeroes) {
+        bool got = std::fread(head, 4, 2, f) == 2 && head[0] == kThingsMark && (head[1] == sizeof(Things) || head[1] == sizeof(Things) - 4);   // (v0.10.73's had no pattern)
+        for (std::uint32_t i = 0; got && i < kHeroes; ++i) got = std::fread(&in[i], head[1], 1, f) == 1;
+        if (got) {
             bool fine = true;   // (a damaged file is no map)
             for (Things &t : in)
                 for (float *v : {&t.wet, &t.snow, &t.was, &t.ice, &t.cold, &t.grime}) fine = fine && std::isfinite(*v), *v = std::clamp(*v, 0.0f, 1.0f);
@@ -706,7 +730,7 @@ void things_follow(float seconds, float &ice, float &cold, float &grime) {   // 
     things_read();
     const auto put_away = [&] {
         Things &t = g_things[g_whose];
-        t = Things{}, t.used = 1, t.wet = g_ui_wet, t.snow = g_ui_snow, t.was = g_ui_was, t.ice = ice, t.cold = cold, t.grime = grime;
+        t = Things{}, t.used = 1, t.wet = g_ui_wet, t.snow = g_ui_snow, t.was = g_ui_was, t.ice = ice, t.cold = cold, t.grime = grime, t.pattern = g_pattern;
         ui_water::put_away(t.paper);
     };
     if (who != g_whose) {
@@ -716,6 +740,7 @@ void things_follow(float seconds, float &ice, float &cold, float &grime) {   // 
         const Things &t = g_things[who];
         g_ui_wet = t.wet, g_ui_snow = t.snow, g_ui_was = t.was, ice = t.ice, cold = t.cold, grime = t.grime;
         ui_water::take_out(t.used ? t.paper : nullptr);
+        g_pattern = t.used && t.pattern ? t.pattern : any_number();
         std::fprintf(stderr, "[lens] hero %u's map: %s (stains %.0f%%, dust %.0f%%)\n", who, t.used ? "as it was left" : "a clean one", 100.0f * t.was, 100.0f * t.grime);
         return;
     }
@@ -764,7 +789,7 @@ void feel(float seconds) {
     }
     if (static const bool log = std::getenv("PS2_LENS_LOG") != nullptr; log) {
         static float next = 0.0f;
-        if ((next -= seconds) <= 0.0f) next = 1.0f, std::fprintf(stderr, "[lens] the map and HUD: wet %.2f snow %.2f stains %.2f hearth %.2f (near heat %.2f, body %.4f), under the sky %d, inside %.2f, snowing %.2f\n", g_ui_wet, g_ui_snow, g_ui_was, g_hearth, near_heat, warm_was, g_exposed, surroundings::inside(), snow_now());
+        if ((next -= seconds) <= 0.0f) next = 1.0f, std::fprintf(stderr, "[lens] the map and HUD: clothes %.2f, wet %.2f snow %.2f stains %.2f hearth %.2f (near heat %.2f, body %.4f), under the sky %d, inside %.2f, snowing %.2f\n", ps2::hero_wetness(), g_ui_wet, g_ui_snow, g_ui_was, g_hearth, near_heat, warm_was, g_exposed, surroundings::inside(), snow_now());
     }
     static const char *test = std::getenv("PS2_UI_WET");   // "WET,SNOW,WARM" (tests): that much, whatever the weather
     float v[4] = {g_ui_wet, g_ui_snow, g_hearth, g_ui_was};
@@ -772,6 +797,23 @@ void feel(float seconds) {
     // v0.10.69 (a recording: "minimap/ui should react to other envirioments like ice"): the cold on his things, and what is in the air of a
     // fire or a collapse; host/ui_water.cpp works out where the water, the ice and the beads are
     static float cold = 0.0f, ice = 0.0f, grime = 0.0f;
+    static bool fresh = false;
+    // v0.10.74 (asked for "a native in game lore way to clean the minimap"): while he has the map out (the game's map screen, its scene 27) and what he
+    // wears is dry, he wipes it with his sleeve: half of the stains, the dust and the soot in four seconds. Wet sleeves do nothing for it
+    static float g_wiped = 0.0f;
+    if (g_ui_on && ps2::ld32(0x48F488u) == 27u && g_whose != ~0u) {
+        const float cloth = ps2::hero_wetness();
+        if (cloth < 0.08f && g_ui_wet < 0.35f) {   // (-1: not known)
+            const float keep = std::exp(-0.17f * seconds);
+            g_wiped = 1.0f - (1.0f - g_wiped) * keep;
+            static float due = 0.0f, kept = 1.0f;
+            kept *= keep;
+            if ((due += seconds) >= 0.5f) ui_water::rub(kept), due = 0.0f, kept = 1.0f;
+            static std::uint64_t told = 0;
+            if (const std::uint64_t f = ps2::frames_run(); f > told + 600) std::fprintf(stderr, "[lens] he wipes the map with a dry sleeve\n"), told = f;
+            else told = f;
+        }
+    }
     if (playing()) {
         if (g_ui_on) things_follow(seconds, ice, cold, grime);
         const float falling = snow_now(), warm_ = std::min(1.0f, v[2] + g_warm * 0.8f);
@@ -786,7 +828,11 @@ void feel(float seconds) {
         // v0.10.72 (a recording: "add a way to clean it with time or other method"): rain and wading wash it, a run shakes it off, time
         // takes the rest (v0.10.73, asked: a fire does not: it dries the paper, and the stains stay); how soon: keys.ini map_dirt (0 never ... 3 quickly), and "Clean the map now" wipes it (wipe())
         const float pace = g_dirt_pace;
-        grime = std::clamp(grime + seconds * (g_dust * 0.03f - v[0] * 0.05f - pace * (0.0015f + 0.0012f * std::min(g_forward, 5.0f))), 0.0f, 0.8f);
+        // (v0.10.74, asked: "by default the dirt ... should not be removable": with "never" not the rain either: he wipes it himself, below)
+        if (g_wiped > 0.0f) grime *= 1.0f - g_wiped, g_ui_was = std::max(g_ui_wet, g_ui_was * (1.0f - g_wiped)), g_wiped = 0.0f;
+        if (grime < 0.02f && g_dust > 0.02f && !fresh) g_pattern = any_number(), fresh = true;   // (dust on a clean sheet: another pattern than last time)
+        if (grime > 0.05f) fresh = false;
+        grime = std::clamp(grime + seconds * (g_dust * 0.03f - (pace > 0.0f ? v[0] * 0.05f : 0.0f) - pace * (0.0015f + 0.0012f * std::min(g_forward, 5.0f))), 0.0f, 0.8f);
         if (g_wipe.exchange(false)) grime = 0.0f, g_ui_was = g_ui_wet, ui_water::wipe();
         ui_water::set_fade(pace);
         if (g_ui_on) {
@@ -826,6 +872,15 @@ void frame(float seconds) {
     if (!warmed && playing()) {
         warmed = true;
         if (const char *w = std::getenv("PS2_LENS_WARM")) for (int i = static_cast<int>(std::atof(w) * 60.0f); i > 0; --i) frame(1.0f / 60.0f);
+    }
+    {   // v0.10.74: other drops each time the game starts, another pattern of frost, dust and mist each time the glass was clean before
+        static bool first = true;
+        static float clean = 0.0f;
+        if (first) first = false, g_random.seed(any_number()), ui_water::shuffle(any_number()), ps2::set_lens_pattern(static_cast<float>(any_number() % 251u));
+        const UiFeel f = ui_feel();
+        clean = f.ice + f.grime + f.snow + g_frost + g_dust < 0.01f ? clean + seconds : 0.0f;
+        if (clean > 20.0f) clean = -1e6f, ps2::set_lens_pattern(static_cast<float>(any_number() % 251u));
+        else if (clean < 0.0f && f.ice + f.grime + f.snow + g_frost + g_dust >= 0.01f) clean = 0.0f;
     }
     g_clock += seconds;
     read_drift(seconds);
@@ -954,6 +1009,17 @@ void frame(float seconds) {
             d.x += ox, d.y += oy;
             const float went = std::hypot(ox * 1.78f, oy);
             if (seconds > 0.0f && d.full > heavy * 0.6f) d.trail = std::min(0.30f, d.trail + went * 1.2f), d.slant += (std::clamp(ox / std::max(oy, 0.0004f) * 0.5f, -1.2f, 1.2f) - d.slant) * std::min(1.0f, seconds * 3.0f);
+        }
+        if (const float hard = std::hypot(g_swing[0], g_swing[1]); hard > 0.05f && d.frozen < 0.9f && d.age > 0.1f) {
+            // v0.10.74: the glass is turned away under the water: it lags behind, the heavy drops most, in streaks; a quick turn throws them loose
+            const float gives = (0.03f + 0.26f * std::min(1.5f, d.full / heavy)) * seconds * (1.0f - d.frozen) * (d.runs ? 1.4f : 1.0f);
+            const float ox = g_swing[0] * gives * 0.6f, oy = g_swing[1] * gives;
+            d.x += ox, d.y += oy;
+            if (d.full > heavy * 0.5f) {
+                d.trail = std::min(0.24f, d.trail + std::hypot(ox * 1.78f, oy) * 0.9f);
+                d.slant += (std::clamp(ox / std::max(std::fabs(oy) + step, 0.0005f) * 0.6f, -1.4f, 1.4f) - d.slant) * std::min(1.0f, seconds * 6.0f);
+            }
+            if (!d.runs && hard > 0.7f && d.full > heavy * 0.6f && d.frozen < 0.35f && uniform(0.0f, 1.0f) < seconds * 4.0f * (hard - 0.5f)) d.runs = true;
         }
         d.trail = std::clamp(d.trail + step - seconds * 0.07f, 0.0f, 0.42f);
         d.stretch = 1.0f + std::min(1.1f, d.vel * 2.4f);

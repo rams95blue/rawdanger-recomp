@@ -401,12 +401,36 @@ def make(us_path, jp_path, out):
                 changed += 1
         if changed:
             files += 1
+    # v0.10.74 (asked: "minimap should alter if the textures are JP"): the map's drawings with other writing on the two discs (AREAxx\ATL_*). Their
+    # Japanese files, whole, for the live map (the same pictures by number and size), and as overrides for the game's map screen
+    pages = 0
+    folder = os.path.join(out, "jp_maps")
+    os.makedirs(folder, exist_ok=True)
+    for name in sorted(ue):
+        if not re.match(r"AREA\d\d\\ATL_", name) or name not in je:
+            continue
+        us.f.seek(ude * SECTOR + ue[name][0])
+        a = us.f.read(ue[name][1])
+        jp.f.seek(jde * SECTOR + je[name][0])
+        b = jp.f.read(je[name][1])
+        ta, tb = tims(a), tims(b)
+        if a == b or len(ta) != len(tb) or any(x[1][:2] != y[1][:2] for x, y in zip(ta, tb)):
+            continue
+        with open(os.path.join(folder, name.split("\\")[-1]), "wb") as f:
+            f.write(b)
+        pages += 1
+        for (ia, ha, pa, ca), (ib, hb, pb, cb) in zip(ta, tb):
+            if (pa, ca) != (pb, cb):
+                add(pa, hb, jp_rows(a, ia, ha, b, ib, hb, pb, cb), True)
+    print(f"{pages} Japanese map sheets in {folder}")
     with open(os.path.join(out, "jp_index.tsv"), "w", newline="\n") as f:
         f.writelines(lines)
     with open(os.path.join(out, "jp_index.v3"), "w") as f:
         f.write("made with the maps and motions only, the 32-bit layout pictures put back in rows (v0.10.13)\n")
     with open(os.path.join(out, "jp_index.v4"), "w") as f:
         f.write("the maps' pictures matched by look, other kinds and sizes and orders included (v0.10.61)\n")
+    with open(os.path.join(out, "jp_index.v5"), "w") as f:
+        f.write("the map sheets too (v0.10.74)\n")
     print("%d pictures (%d from TEX\\, the rest from %d other files) written to %s" % (len(lines), tex, files, out))
     return 0
 

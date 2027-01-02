@@ -85,7 +85,7 @@ struct Config {
     int menu_size = 1;         // v0.10.69: keys.ini menu_size = normal | large | huge: the F1 menu and its pages
     int wheel_click = 1;       // v0.10.69: keys.ini wheel_click = reset | off: the middle button puts the wheel's zoom or width back
     int water_drips = 1;       // v0.10.69: keys.ini water_drips = improved | game | off: the drops that fall off wet people (1, 0, 2)
-    int deband = 1, lamp_shadows = 1, map_dirt = 2;   // v0.10.72: deband = off | on | strong; lamp_shadows = on | off; map_dirt = keep | slow | normal | quick (how soon the map cleans itself)
+    int deband = 1, lamp_shadows = 1, map_dirt = 0;   // v0.10.72: deband = off | on | strong; lamp_shadows = on | off; map_dirt = keep | slow | normal | quick (how soon the map cleans itself)
     int drip_tune[4] = {100, 100, 100, 100};   // v0.10.71: water_drips_size, _length, _light, _amount: percent of the game's
     int popup_size = 1;        // rawdanger-recomp: pop-ups (achievements, notes, the keys on screen): 0 small, 1 normal, 2 large, 3 huge
     int keys_on_screen = 0;    // rawdanger-recomp: the list of the player's keys stays on the screen while playing (F10)
@@ -146,6 +146,8 @@ struct Config {
     int boat_steer = 1;        // v0.10.68: keys.ini boat_steer = on / off: forward rows on by itself, sideways turns the boat; off: a tap a stroke, as on the PS2
     int drive_steer = 1;       // v0.10.33: W drives where the car points, A / D turn it; 0: the stick picks the way to go from the camera, as on the PS2
     int drive_back = 1;        // v0.10.32: the stick pulled back reverses the car (Square, the game's brake and reverse); 0: it turns the car round, as on the PS2
+    int drive_view = 0, car_windows = 1;   // v0.10.74: the taxi driven from behind (0) or from the driver's seat (1); its windows clear, with the people inside (1), or dark (0)
+    int first_person_toggle = 0, first_person_walk = 0;   // v0.10.74: one press keeps the view (off: held, as on the PS2); walk in it (off: he stands still)
     int first_person_body = 1; // v0.10.33: on by default (players looked for it); v0.10.32: the hero's body seen in the first-person view (his head hidden); 0: none, as on the PS2
     int head_follow = 1;       // rawdanger-recomp: the hero's head turns toward where the camera looks (PS2_HEAD_FOLLOW); 0: as on the PS2
     int camera_orbit = 1;      // rawdanger-recomp: up / down on the camera (stick or mouse) circles the hero (PS2_CAMERA_ORBIT); 0: the game's own
@@ -264,6 +266,10 @@ std::string with_wet_look(const std::string &file_text, int on);    // the 'wet_
 std::string with_head_follow(const std::string &file_text, int on);
 std::string with_first_person_fov(const std::string &file_text, int degrees);   // v0.10.32: "first_person_fov = 90 deg" or "ps2"
 std::string with_first_person_body(const std::string &file_text, int on);
+std::string with_first_person_toggle(const std::string &file_text, int on);   // v0.10.74
+std::string with_drive_view(const std::string &file_text, int seat);
+std::string with_car_windows(const std::string &file_text, int clear);
+std::string with_first_person_walk(const std::string &file_text, int on);
 std::string with_drive_back(const std::string &file_text, int on);
 std::string with_boat_steer(const std::string &file_text, int on);
 std::string with_drive_steer(const std::string &file_text, int on);   // v0.10.33   // v0.10.32: "drive_back = on" / "off"       // v0.10.32: "first_person_body = on" / "off"

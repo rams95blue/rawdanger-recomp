@@ -587,7 +587,7 @@ std::atomic<std::uint64_t> g_sheened{0};
             const std::int32_t *out = ints(first + 2 + 3 * i);
             for (int a = 0; a < 3; ++a) {
                 const float c = C0[a] * std::max(0.0f, vx[i].d[0]) + C1[a] * std::max(0.0f, vx[i].d[1]) + C2[a] * std::max(0.0f, vx[i].d[2]) + C3[a];
-                if (std::abs(static_cast<int>(std::min(255.0f, c * vx[i].m[a] + emi[a])) - out[a]) > 1) return false;
+                if (std::abs(static_cast<std::int64_t>(std::max(-4096.0f, std::min(255.0f, c * vx[i].m[a] + emi[a]))) - static_cast<std::int64_t>(out[a])) > 1) return false;
             }
         }
         return true;

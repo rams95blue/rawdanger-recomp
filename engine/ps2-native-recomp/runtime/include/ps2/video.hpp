@@ -17,6 +17,7 @@ std::uint32_t video_options();
 void set_lens_drops(const float *drops, unsigned count, float mist, float clock, float beads, float bead_size, float frost);   // (up to 256; beads: how thick the fine ones lie, 0 ... 1)
 void set_lens_ui_beads(const float *beads, unsigned count);   // v0.10.69: the beads on the game's HUD (host/ui_water.cpp): x, y (0 ... 1 of the picture), radius (of its height), ice * 50 + seed; at most 64
 int lens_ui_corners(float box[2][4]);   // v0.10.69: where the HUD's two bottom corner pieces are (x0 y0 x1 y1, 0 ... 1): bit 0 the left, bit 1 the right
+void set_lens_pattern(float n);   // v0.10.74: a whole number, 0 ... 250: which pattern the frost, the dust and the mist have
 void set_lens_ui_ice(float ice, float grime);   // v0.10.69: ice on the HUD, dust and soot on it (0 ... 1)
 void set_lens_ui(float wet, float snow, float warm);   // v0.10.68: how wet the game's HUD looks, the snow on it, a fire's warm light (0 ... 1)
 void set_lens_air(float dust, const float heat[12]);   // v0.10.66: dust on it (0 ... 1); three fires' hot air (x, y, reach, strength; 0 none, the first ones first)
@@ -75,6 +76,7 @@ void gpu_bench_request(unsigned reps);   // v0.10.17 (the F9 recording's aa colu
 void set_sharp_2d(unsigned sharp);
 // rawdanger-recomp: the Japanese release's pictures (texture overrides under jp/) on or off, at once
 void set_jp_textures(bool on);
+bool jp_textures();
 // rawdanger-recomp v0.10.28: texture packs (PS2_TEX_PACKS: a folder of packs, each a folder with a textures_index.tsv), on or off at
 // once; read again (a pack added or changed); the dump of the textures the game draws (into dir, or PS2_TEX_DUMP_DIR) from now on;
 // counts for the menus: packs, their pictures, pictures dumped, pack pictures decoded beside the game (streamed)
@@ -184,7 +186,10 @@ void crowd_cards_counts(std::uint64_t &seen, std::uint64_t &turned);
 int mesh_shadow_mode();   // rawdanger-recomp v0.10.48: the characters' own shadows (0 the game's, 1 soft, 2 dark; vu_micro.cpp)
 bool far_shares(float (&all)[16], float (&top)[16]);   // v0.10.65: how much of the picture (its top third) lies at 1 m x 2^(i/2); false: no graphics card
 void set_rain(const float *v);   // v0.10.65: eleven numbers (the last: snow, 0 ... 1): how hard (0 none ... 1), time, yaw, pitch, pixels a slope across / down, slant, the camera's x y z
-void set_post_motion(float dx, float dy);   // how far the picture moved since the last game step (the camera's turn), game pixels
+// v0.10.74: what depth of field and motion blur need of the view, each game step: back: from this picture's screen (x, y, depth, 1; row vectors) to the
+// last one's; hero: his middle on the screen (with the window's offset), his distance, half his width and height there in game pixels (0: none:
+// his own eyes); seconds: the step's length; horizon: its line on the screen (with the offset; 0 none)
+void set_post_view(const float back[16], const float hero[5], float seconds, float horizon);
 // rawdanger-recomp: the wet look: how wet the hero is (0 to 1) and the hero's limbs as capsules in GS window coordinates, 7 floats
 // each (x0, y0, x1, y1, radius, nearest depth, farthest depth); darkened in the AO pass (the GPU only)
 void set_wet_look(float amount, const float *capsules, int count);   // v0.10.35: 8 floats a capsule (the 8th: its share of `amount`, 0 ... 1)

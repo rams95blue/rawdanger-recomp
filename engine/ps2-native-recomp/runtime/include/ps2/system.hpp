@@ -202,10 +202,18 @@ bool drive_back_available();
 // v0.10.33: W drives where the car points, A / D turn it (keys.ini drive_steer, PS2_DRIVE_CAR; system.cpp latch_pads)
 void set_boat_steer(bool on);   // v0.10.68: the boat rows where it points
 void set_drive_steer(bool on);
+void set_car_windows(bool clear);   // v0.10.74: the taxi's glass clear and the people in it shown
+bool car_windows_clear();
 // v0.10.33: noclip's camera while a scene plays: the sticks (-1..1), rise (-1, 0, 1), metres a second (system.cpp fly_camera)
 void set_fly_camera(bool on, float lx, float ly, float rise, float speed, float rx, float ry);
 bool drive_steer_available();
-bool first_view_now();
+bool first_view_now();   // (v0.10.74: or the walking one)
+bool game_first_view();   // the game's own
+void set_walk_view(bool on);   // v0.10.74: the follow camera seen from his eyes, walking as always
+bool walk_view_now();
+bool follow_camera_now();
+void view_seen_now();
+bool camera_view(float dir[3], float hero[3]);   // v0.10.74: where the picture on screen looks (every camera: his own eyes, the fixed ones), and where he is
 bool first_view_available();
 // v0.10.36: the pause box's pages (pnach [Pause menu: PC rows] with its page words): a page of rows the box draws itself (its title
 // over PAUSE, each row's help on the box's help line, the cursor on `cursor`); on false the box's own list again

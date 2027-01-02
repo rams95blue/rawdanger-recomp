@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/rams95blue/rawdanger-recomp/releases"><img alt="release" src="https://img.shields.io/github/v/release/rams95blue/rawdanger-recomp?style=flat-square&color=ffcc00&labelColor=141210&label=release"></a>
-  <img alt="version" src="https://img.shields.io/badge/build-v0.10.73-ffcc00?style=flat-square&labelColor=141210">
+  <img alt="version" src="https://img.shields.io/badge/build-v0.10.74-ffcc00?style=flat-square&labelColor=141210">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-ffcc00?style=flat-square&labelColor=141210">
   <img alt="engine" src="https://img.shields.io/badge/engine-ps2--native--recomp%20fork-ffcc00?style=flat-square&labelColor=141210">
   <img alt="game data" src="https://img.shields.io/badge/game%20data-not%20included-d6281c?style=flat-square&labelColor=141210">
@@ -30,11 +30,14 @@
 | | |
 |---|---|
 | **Enhanced Edition** | Built from your five discs: the US game with the European release's corrections (the "Survived" stamp, a missing newspaper document, dialogue typos) and the Japanese voices, faces, signs, logo and opening film, each switchable while you play, and **Japanese subtitles** for the voiced lines (F1 -> Settings -> Sound -> Subtitles, in the Japanese disc's own font). Runs at **60 FPS at the game's own speed** (its world, animations and camera step 60 times a second; 30 and the PS2's 20 under Advanced in the launcher), and **frame generation** draws pictures in between for 120 FPS and up. Its title reads ENHANCED EDITION with the build number. |
-| **Any resolution, any screen** | Internal resolution 1x to 8x, widescreen, full screen, Vulkan or Direct3D 12, FSR 1, anti-aliasing (SMAA, FXAA, temporal or supersampling), sharpening, field of view 45 to 110 degrees across (90 by default, third and first person). |
-| **The PS2 look, kept or cleaned** | The game's own glow, tint and haze in one cheap GPU pass; ambient occlusion (up to a finer *high*), contact shadows, bloom, depth of field in scenes, camera motion blur and five colour grades (film, cold, warm, bleach bypass, noir), each a switch in Settings > Picture; softer character lighting with a rim light; a hero who looks wet when soaked, his clothes glistening; distance fog as made, light or off; rain on the lens that follows the weather; cutscene bars from none (the default) to 100 %. |
-| **Live map and a calmer HUD** | The game's own map drawn in a corner while you play (size, scale, corner, north up or turning, when it shows); the HUD keeps its 4:3 shape in widescreen and can fade while you stand still, show only when it tells you something, or hide. |
+| **Any resolution, any screen** | Internal resolution 1x to 8x, widescreen, full screen, Vulkan or Direct3D 12, FSR 1, anti-aliasing (SMAA, FXAA, temporal or supersampling), sharpening, field of view 30 to 130 degrees across (90 by default, third and first person). |
+| **The PS2 look, kept or cleaned** | The game's own glow, tint and haze in one cheap GPU pass; ambient occlusion (up to a finer *high*), contact shadows, bloom, depth of field in scenes, camera motion blur and five colour grades (film, cold, warm, bleach bypass, noir), each a switch in Settings > Picture; softer character lighting with a rim light; a hero who looks wet when soaked, his clothes glistening; distance fog as made, light or off; cutscene bars from none (the default) to 100 %. |
+| **Weather that reaches the screen** | Drops run down the lens, snow sticks and melts, ice grows at the edges, and turning the camera throws the water off. The map and the HUD are paper and glass in the same weather: they get wet, stained, dusty and snowed on, dry by a fire, and each hero carries their own map. |
+| **Light from what shines** | Flashlights, lanterns, flames and the taxi's headlights light what they fall on, softly, with shadows, in place of the PS2's flat cones. |
+| **The taxi, from the inside too** | Clear windows with the real driver and passenger behind them (the PS2 hid a flat black figure behind dark glass), driving from the driver's seat with the meter, the GPS and a free look round the cabin (X or L3), and steering by W A S D from where the car points. |
+| **Live map and a calmer HUD** | The game's own map, names and all, drawn in a corner while you play, in Japanese with the Japanese signs (size, scale, corner, north up or turning, when it shows); the HUD keeps its 4:3 shape in widescreen and can fade while you stand still, show only when it tells you something, or hide. |
 | **Voices** | The Japanese voices as a switch, Japanese subtitles, and **Extra voices** for the 30 lines the English release left silent (AI clones of each character's English actor); sound chip voices read with cubic interpolation. |
-| **A modern camera** | Mouse look in the follow and first-person views, an orbit camera that circles the hero, free tilt, a hero who turns the head where you look and breathes, shivers and leans, and an option to keep your camera where the game has a fixed one. |
+| **A modern camera** | Mouse look in the follow and first-person views, walking in first person (off by default), an orbit camera that circles the hero, zoom on the wheel, free tilt, a hero who turns the head where you look and breathes, shivers and leans, and an option to keep your camera where the game has a fixed one. |
 | **Achievements, offline** | RetroAchievements' set of 83, checked on your PC: no account, no connection, badges and progress in the game. |
 | **Saves as folders** | Every save is a plain folder next to the launcher: copy it, back it up, share it. |
 | **PC controls** | Rebindable keys with key caps, the PC keys shown in the game's own texts, F-key shortcuts, fast forward. |
@@ -54,15 +57,24 @@ You need: Windows 10 or 11 (64-bit), a GPU with Vulkan or DirectX 12, and your o
 In the game (the Enhanced Edition, 16:9, at 60 steps a second):
 
 <p align="center">
-  <img src="docs/screenshots/gameplay-convention-center.jpg" width="49%" alt="The convention center's banquet hall, with the live map">
+  <img src="docs/screenshots/gameplay-taxi-cascade-pass.jpg" width="49%" alt="Isaac's taxi on Cascade Pass, its driver and passenger behind clear windows">
+  <img src="docs/screenshots/gameplay-taxi-drivers-seat.jpg" width="49%" alt="The same road from the driver's seat">
+</p>
+<p align="center">
+  <img src="docs/screenshots/gameplay-banquet-hall.jpg" width="49%" alt="The convention center's banquet hall, with GEO the mascot">
+  <img src="docs/screenshots/gameplay-convention-lobby.jpg" width="49%" alt="The lobby of the convention center">
+</p>
+<p align="center">
+  <img src="docs/screenshots/gameplay-flooded-basement.jpg" width="49%" alt="Joshua in the flooded basement">
+  <img src="docs/screenshots/gameplay-flashlight.jpg" width="49%" alt="A flashlight in the dark kitchen">
+</p>
+<p align="center">
+  <img src="docs/screenshots/gameplay-boat-inner-park.jpg" width="49%" alt="Rowing across the flooded park">
+  <img src="docs/screenshots/gameplay-circus-tent.jpg" width="49%" alt="A fire in the circus tent">
+</p>
+<p align="center">
   <img src="docs/screenshots/gameplay-downtown-street.jpg" width="49%" alt="Downtown at night, after the first quake">
-</p>
-<p align="center">
-  <img src="docs/screenshots/gameplay-norcal-factory.jpg" width="49%" alt="Isaac's taxi at the NorCal Factory, Day 1">
   <img src="docs/screenshots/gameplay-station-plaza.jpg" width="49%" alt="The plaza by Downtown Station in the rain">
-</p>
-<p align="center">
-  <img src="docs/screenshots/gameplay-convenience-store.jpg" width="49%" alt="A convenience store, with the live map and the HUD">
 </p>
 
 The launcher (RawDangerPC.exe):
@@ -124,7 +136,7 @@ tools...** lists them with their links and where they are found (docs/BUILD_TOOL
   the background, menu look), **Picture** (upscale filter: raw pixels, soft, sharp or FSR 1; anti-aliasing: smooth edges,
   SMAA low to ultra, FXAA, **temporal** (gathered over several pictures: near supersampling at a fraction of its cost), or **supersampling** (the game drawn at twice your screen's height and reduced: the only one that
   smooths every edge, at a cost in GPU time); **sharpen the picture** (off,
-  low, medium, high; off by default: the picture is crisp by itself); text and menus; **field of view** (45 to 110 degrees across, 90 by default; the game's is 58 at 16:9); the **PS2 picture filter** (the
+  low, medium, high; off by default: the picture is crisp by itself); text and menus; **field of view** (30 to 130 degrees across, 90 by default; the game's is 58 at 16:9); the **PS2 picture filter** (the
   game's own glow, tint and haze; on by default: now one GPU-friendly pass, as cheap as off, and without the blurry picture
   it used to bring); **cutscene black bars** by opacity, 0 (removed: the picture fills the screen; the default since v0.10.29) up to 100 % (as
   the game draws them); rain on the lens (on by default, as hard as it rains, in gusts, heavier when the camera looks up),
@@ -151,7 +163,7 @@ tools...** lists them with their links and where they are found (docs/BUILD_TOOL
 - **Saves without the memory card**: your saves are plain folders in `saves` beside RawDangerPC.exe (one per save; copy,
   back up or share them as folders). The game's card image is made from them at each start and written back when the game
   ends; your old card's saves are brought in the first time (docs/SAVES.md). Each run adds a performance line to `logs\<game>_performance.log`.
-- **Engine**: the fork in `engine\ps2-native-recomp` (upstream `be84718` of 2026-12-13, with all our changes in `patches\native\fork-on-be84718.patch`) is kept for Raw Danger on its own (`engine\FORK.md`): the launcher no
+- **Engine**: the fork in `engine\ps2-native-recomp` (upstream `8e7b63b` of 2026-12-26, with all our changes in `patches\native\fork-on-8e7b63b.patch`) is kept for Raw Danger on its own (`engine\FORK.md`): the launcher no
   longer looks for upstream changes at start (`EngineCheck2=1` in launcher.ini turns the check back on; `rd.py engine-check`
   writes the same report by hand).
 - **Builds**: the launcher shows an estimated time before and during a build (your last build of the same game, or a

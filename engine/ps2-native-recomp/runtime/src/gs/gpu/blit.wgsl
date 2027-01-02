@@ -644,7 +644,7 @@ fn ui_weather(uv: vec2<f32>, plain: vec3<f32>) -> vec3<f32> {
 // its lower one. Written for this project from how water on glass looks.
 const kWaterEdge: f32 = 0.2037;   // a lone drop's height at its own radius: (1 - 1 / 1.35^2)^2
 fn bead_hash(p: vec2<f32>, k: f32) -> f32 {
-    let q = fract(p * vec2<f32>(0.1031, 0.1030) + k * 0.0973);
+    let q = fract((p + lens.ice.w) * vec2<f32>(0.1031, 0.1030) + k * 0.0973);   // (v0.10.74: lens.ice.w, another pattern each time)
     let d = dot(q, q.yx + vec2<f32>(33.33 + k, 33.33 + k));
     return fract((q.x + d) * (q.y + d) * (1.7 + k));
 }

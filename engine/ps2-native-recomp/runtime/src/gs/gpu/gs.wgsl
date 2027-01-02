@@ -2422,6 +2422,30 @@ fn px_pick(k: u32, cs: vec3<i32>, cd: vec3<i32>) -> vec3<i32> {
     if (k == 1u) { return cd; }
     return vec3<i32>(0);
 }
+// v0.10.74: a street lamp's cone of light is a volume: laid where its mark (the alpha's top bit) is set, by how deep it is there, and cut
+// off in a hard line where it meets the road: a white dome standing on it. How much of the light a marked point keeps: none at such a line, all
+// of it a little way in. Only marks missing on the same surface count, so a person before the cone keeps a clean outline.
+fn cone_share(x: u32, y: u32, k: u32, w: u32, h: u32, bp: u32, bw: u32, zbp: u32) -> f32 {
+    let n = SCALE * SCALE;
+    let z = f32(read_sample(0x30u, zbp, bw, x, y, k));
+    if (z < 64.0) { return 1.0; }
+    let d = 131072.0 / z;
+    let reach = clamp(240.0 / d, 3.0, 30.0);
+    var inside = 1.0;
+    var all = 1.0;
+    for (var t = 1u; t <= 24u; t = t + 1u) {
+        let a = f32(t) * 2.3999632;
+        let r = sqrt(f32(t) / 24.0) * reach;
+        let qx = i32(x) + i32(round(cos(a) * r));
+        let qy = i32(y) + i32(round(sin(a) * r));
+        if (qx < 0 || qy < 0 || qx >= i32(w) || qy >= i32(h)) { continue; }
+        let there = 131072.0 / max(f32(read_sample(0x30u, zbp, bw, u32(qx), u32(qy), k)), 1.0);
+        if (abs(there - d) > 0.4 + d * 0.12) { continue; }
+        all = all + 1.0;
+        inside = inside + f32(atomicLoad(&vram[locate(0u, bp, bw, u32(qx), u32(qy)).word * n + k]) >> 31u);
+    }
+    return smoothstep(0.5, 1.0, inside / all);
+}
 @compute @workgroup_size(64)
 fn pixel_ops(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * 64u * 1024u;
@@ -2476,6 +2500,10 @@ fn pixel_ops(@builtin(global_invocation_id) gid: vec3<u32>) {
             c = select(picture, (picture & 0xFFFFFFu) | c, (head & 64u) != 0u);
         } else if (kind == 3u) {
             c = clut[c * CLUT_ENTRIES + (now[(head >> 8u) & 3u] >> 24u)];
+        }
+        if (kind == 3u && (head & 0x01000000u) != 0u && ((head >> 20u) & 3u) == 0u) {
+            let share = cone_share(x, y, k, w, prm(2u), prm(4u + 2u * to), prm(5u + 2u * to) & 255u, prm(15u + 4u * o));
+            c = (c & 0xFFFFFFu) | (u32(f32(c >> 24u) * share + 0.5) << 24u);
         }
         if ((head & 16384u) != 0u) {
             let cs = vec3<i32>(i32(c & 255u), i32((c >> 8u) & 255u), i32((c >> 16u) & 255u));
@@ -2539,7 +2567,7 @@ fn game_ao(@builtin(global_invocation_id) gid: vec3<u32>) {
     // its depth is (an edge stays sharp: nothing bleeds from a person onto the wall behind). Before, one value per game pixel, laid
     // flat on its 9 or 16 samples, showed the sparse samples as dots along edges and in corners.
     if (prm(61u) == 0u) {
-        if (first >= 64.0 && prm(6u) > 0u && view != 2u && !screen_fx) {
+        if (first >= 64.0 && (prm(6u) & 0xFFFFu) > 0u && view != 2u && !screen_fx) {
             ao = ao_factor(x, y, w, h, 0u, first);
         }
         scratch[i] = bitcast<u32>(ao);
@@ -2651,6 +2679,18 @@ fn wet_mask(x: u32, y: u32, k: u32, z0: f32) -> f32 {
     return best * amount;
 }
 
+// v0.10.74 (a recording: "weird black outlines", the patches of snow on the road; once the flood's water on a floor): every level surface's depth
+// grows evenly down the screen from the horizon, whatever its height: depth / (y - horizon) a line. A level sheet a few centimetres over level
+// ground is no corner, so that pair is left out; what stands on the ground (a foot, a crate, a wall) has sides, and shades as before.
+// prm 6, its high half: the horizon's line, (y + 4096) * 8; 0 none
+fn ao_level(x: i32, y: i32, z: f32, w: u32, h: u32, k: u32) -> bool {
+    let down = f32(y) + 0.5 - (f32(prm(6u) >> 16u) / 8.0 - 4096.0);
+    if (down < 8.0) { return false; }
+    let want = z / down;
+    let a = ao_depth(x, y + 1, w, h, k) - z;
+    let b = z - ao_depth(x, y - 1, w, h, k);
+    return min(abs(a - want), abs(b - want)) < want * 0.3 + 1.5;
+}
 fn ao_factor(x: u32, y: u32, w: u32, h: u32, k: u32, z0: f32) -> f32 {
 
     // v0.8.9: measured in the world, not in the depth's own steps. The depth grows as the distance shrinks (about 131072 / metres in
@@ -2664,6 +2704,11 @@ fn ao_factor(x: u32, y: u32, w: u32, h: u32, k: u32, z0: f32) -> f32 {
     let keep = (1.0 - smoothstep(20.0, 45.0, dist)) * smoothstep(1.5, 3.0, radius);
     if (keep <= 0.0) {
         return 1.0;
+    }
+    var level = (prm(6u) >> 16u) != 0u && ao_level(i32(x), i32(y), z0, w, h, k);
+    if (level) {   // (across: a level surface's depth does not change)
+        let side = min(abs(ao_depth(i32(x) + 1, i32(y), w, h, k) - z0), abs(ao_depth(i32(x) - 1, i32(y), w, h, k) - z0));
+        level = side < z0 / max(f32(y) + 0.5 - (f32(prm(6u) >> 16u) / 8.0 - 4096.0), 8.0) * 0.3 + 1.5;
     }
     var occluded = 0.0;
     var counted = 0.0;
@@ -2688,7 +2733,12 @@ fn ao_factor(x: u32, y: u32, w: u32, h: u32, k: u32, z0: f32) -> f32 {
         let crease = ((zp + zm) * 0.5 - z0) / z0 * dist;          // metres (a flat surface: 0, the depth is flat on screen)
         let ahead = dist - 131072.0 / max(zp, zm);                 // metres the nearest of the two is in front
         // v0.10.3: only what is close in front darkens (a person half a metre from a wall left a black halo on it: 0.3 to 1 m before)
-        occluded = occluded + smoothstep(0.02, 0.2, crease) * (1.0 - smoothstep(0.12, 0.4, ahead));
+        var share = smoothstep(0.02, 0.2, crease) * (1.0 - smoothstep(0.12, 0.4, ahead));
+        if (level && share > 0.0) {
+            let way = select(-1, 1, zp > zm);
+            if (ao_level(i32(x) + dx * way, i32(y) + dy * way, max(zp, zm), w, h, k)) { share = 0.0; }
+        }
+        occluded = occluded + share;
         counted = counted + 1.0;
     }
     // v0.10.44 (a recording: "AO is not affecting players and NPC"): the people. A body is narrower than the half metre the crease
@@ -2715,7 +2765,12 @@ fn ao_factor(x: u32, y: u32, w: u32, h: u32, k: u32, z0: f32) -> f32 {
         }
         let f1 = dist - 131072.0 / zq;
         let f2 = dist - 131072.0 / zq2;
-        near_occ = near_occ + smoothstep(0.015, 0.08, (f1 + f2) * 0.5) * (1.0 - smoothstep(0.25, 0.35, max(f1, f2)));
+        var share = smoothstep(0.015, 0.08, (f1 + f2) * 0.5) * (1.0 - smoothstep(0.25, 0.35, max(f1, f2)));
+        if (level && share > 0.0) {
+            let way = select(-1, 1, zq > zq2);
+            if (ao_level(i32(x) + dx * way, i32(y) + dy * way, max(zq, zq2), w, h, k)) { share = 0.0; }
+        }
+        near_occ = near_occ + share;
         near_n = near_n + 1.0;
     }
     // v0.10.53: the crease share first, then the people's: before, the people's share (0 to 0.8) was compared with the creases' sum
@@ -2725,7 +2780,7 @@ fn ao_factor(x: u32, y: u32, w: u32, h: u32, k: u32, z0: f32) -> f32 {
         occluded = max(occluded, near_occ / near_n * 0.8);
     }
     // v0.10.3: gentler (0.75 and twice the share before): now after the PS2 filter, which no longer steepens it
-    return 1.0 - 0.55 * f32(prm(6u)) / 256.0 * keep * smoothstep(0.0, 1.0, clamp(occluded * 1.6, 0.0, 1.0));
+    return 1.0 - 0.55 * f32(prm(6u) & 0xFFFFu) / 256.0 * keep * smoothstep(0.0, 1.0, clamp(occluded * 1.6, 0.0, 1.0));
 }
 
 // rawdanger-recomp (v0.10.36): the picture's effects after the 3D (before the HUD): bloom, depth of field in scenes, the camera's
@@ -2748,6 +2803,14 @@ fn post_z(x: i32, y: i32, w: u32, h: u32) -> f32 {
     let cx = u32(clamp(x, 0, i32(w) - 1));
     let cy = u32(clamp(y, 0, i32(h) - 1));
     return f32(scratch[prm(16u) + w * h + cy * w + cx]);
+}
+fn post_row(n: u32) -> vec4<f32> {   // (v0.10.74)
+    return vec4<f32>(bitcast<f32>(prm(n)), bitcast<f32>(prm(n + 1u)), bitcast<f32>(prm(n + 2u)), bitcast<f32>(prm(n + 3u)));
+}
+fn post_hero(x: f32, y: f32, metres: f32) -> bool {   // is this point the hero (or what he holds)? In his own eyes: what is within an arm's reach
+    let d = bitcast<f32>(prm(52u));
+    if (d <= 0.0) { return metres < 1.1; }
+    return abs(metres - d) < 0.7 && abs(x - bitcast<f32>(prm(50u))) < bitcast<f32>(prm(53u)) && abs(y - bitcast<f32>(prm(51u))) < bitcast<f32>(prm(54u));
 }
 fn post_metres(z: f32) -> f32 {
     return select(1000.0, 131072.0 / max(z, 1.0), z >= 64.0);   // the sky and the cleared: far away
@@ -2930,7 +2993,7 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
         if ((prm(7u) & 7u) != 0u) {
             scratch[prm(16u) + i] = load_at(fl, 0u);
         }
-        if ((prm(7u) & 114u) != 0u) {
+        if ((prm(7u) & 118u) != 0u) {
             scratch[prm(16u) + w * h + i] = read_sample(prm(5u), prm(4u), prm(1u), x, y, 0u);
         }
         return;
@@ -2962,9 +3025,14 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var s = 0; s < 5; s = s + 1) {
             fz = max(fz, post_z(cx + (s % 3 - 1) * 24, cy + (s / 3 - 1) * 16, w, h));   // the nearest of five round the middle
         }
-        let focus = post_metres(fz);
+        // v0.10.74 (a recording: "depth of field is broken"): while playing the hero is what the lens looks at, not whatever is in the middle of
+        // the picture (he went soft as the camera looked past him); the rest goes soft later and less, so the way ahead stays readable
+        let playing = bitcast<f32>(prm(55u)) > 0.5;
+        let hero_d = bitcast<f32>(prm(52u));
+        let focus = select(post_metres(fz), hero_d, playing && hero_d > 0.0);
         let d = post_metres(post_z(xi, yi, w, h));
-        dof_amount = clamp(abs(1.0 - focus / d) * 1.4 - 0.15, 0.0, 1.0);
+        let off = abs(1.0 - focus / d);
+        dof_amount = select(clamp(off * 1.4 - 0.2, 0.0, 1.0), clamp(off * 1.1 - 0.35, 0.0, 0.8), playing);
         if (dof_amount > 0.0) {
             let rmax = f32(prm(11u)) / 16.0 * dof_amount;
             var sum = post_at(xi, yi, w, h);
@@ -2975,27 +3043,40 @@ fn game_post(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let px = xi + i32(round(cos(a) * r));
                 let py = yi + i32(round(sin(a) * r));
                 // a sharp thing in front does not bleed into what is behind it: points nearer the focus weigh less
-                let dw = clamp(abs(1.0 - focus / post_metres(post_z(px, py, w, h))) * 1.4, 0.15, 1.0);
+                let pd = post_metres(post_z(px, py, w, h));
+                let dw = select(clamp(abs(1.0 - focus / pd) * 1.4, 0.15, 1.0), 0.0, pd < d * 0.8 && abs(1.0 - focus / pd) < 0.25);   // (v0.10.74: none of what is sharp in front)
                 sum = sum + post_at(px, py, w, h) * dw;
                 wsum = wsum + dw;
             }
             dof_col = sum / wsum;
         }
     }
-    // the camera's motion blur: 8 points along how far the picture moved since the last frame (the camera's turn)
+    // the camera's motion blur. v0.10.74 (a recording: "motion blur is broken": one length for the whole picture, the hero smeared with it and seen twice): each
+    // point's own way since the last step, from its depth and the two views, so what is near passes faster, the camera's walk counts as
+    // its turn does, and what it circles stands still; the hero stays sharp, and nothing of him is smeared into what is behind him
     var mo_col = vec3<f32>(0.0);
     var mo_amount = 0.0;
     if ((flags & 4u) != 0u) {
-        let v = vec2<f32>(bitcast<f32>(prm(12u)), bitcast<f32>(prm(13u)));
-        let len = length(v);
-        if (len > 0.75) {
-            mo_amount = clamp(len / 6.0, 0.0, 0.85);
-            var sum = vec3<f32>(0.0);
-            for (var s = 0; s < 8; s = s + 1) {
-                let t = (f32(s) / 7.0 - 0.5);
-                sum = sum + post_at(xi + i32(round(v.x * t)), yi + i32(round(v.y * t)), w, h);
+        let z = max(post_z(xi, yi, w, h), 1.0);
+        let at = vec4<f32>(f32(xi) + bitcast<f32>(prm(48u)), f32(yi) + bitcast<f32>(prm(49u)), z, 1.0);
+        let old = at.x * post_row(32u) + at.y * post_row(36u) + at.z * post_row(40u) + post_row(44u);
+        var v = select(vec2<f32>(0.0), (at.xy - old.xy / old.w) * bitcast<f32>(prm(12u)), abs(old.w) > 1e-9);
+        let most = bitcast<f32>(prm(13u));
+        let went = length(v);
+        if (went > most) { v = v * (most / went); }
+        let len = min(went, most);
+        if (len > 0.75 && len < 1e6 && !post_hero(f32(xi), f32(yi), post_metres(z))) {
+            mo_amount = smoothstep(0.75, 3.0, len);
+            let jitter = fract(52.9829189 * fract(dot(vec2<f32>(f32(x), f32(y)), vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+            let here = post_at(xi, yi, w, h);
+            var sum = here;
+            for (var s = 0; s < 12; s = s + 1) {
+                let t = (f32(s) + 0.5 + jitter) / 12.0 - 0.5;
+                let px = xi + i32(round(v.x * t));
+                let py = yi + i32(round(v.y * t));
+                sum = sum + select(post_at(px, py, w, h), here, post_hero(f32(px), f32(py), post_metres(post_z(px, py, w, h))));
             }
-            mo_col = sum / 8.0;
+            mo_col = sum / 13.0;
         }
     }
     // contact shadows: a short ray up the screen (the light from above), as far as half a metre at the pixel's distance; a point on

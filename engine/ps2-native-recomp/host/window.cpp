@@ -943,6 +943,14 @@ bool post_filter_on() {
     const recomp::Section &sec = recomp::sections()[static_cast<std::size_t>(blur)];
     return sec.name == "No post-processing filter" ? !sec.on : sec.on;
 }
+// v0.10.74 (a recording: "free camera tilt should be in the camera section"): the game's option of that name, on Settings > Camera; -1: none
+int tilt_section() {
+    const std::vector<recomp::Section> &all = recomp::sections();
+    for (std::size_t i = 0; i < all.size(); ++i)
+        if (all[i].live && all[i].name == "Free camera tilt") return static_cast<int>(i);
+    return -1;
+}
+bool tilt_on() { const int t = tilt_section(); return t >= 0 && recomp::sections()[static_cast<std::size_t>(t)].on; }
 // The quick menu's Sound page. The settings themselves are g_keys' (keys.ini).
 std::vector<std::string> g_sound_devices;  // the PC's output devices, as SDL names them
 std::string g_sound_open;     // the device that plays, as keys.ini writes it; "" is the system's default
@@ -1237,6 +1245,7 @@ struct Page {
     int drawn = 0;                   // v0.10.29: sprites drawn (0: a floor not uncovered yet, blank)
     std::map<int, Tex> tex;          // the floor's own textures
     bool loaded = false;
+    int japanese = 0;                // v0.10.74: read from the Japanese sheet, or looked for there
     std::vector<std::uint32_t> px;   // 640 x 448: the drawing (alpha high), as the map screen lays it out
     std::uint64_t flags_hash = ~0ull;
     std::vector<quickmenu::Menu::LiveMap::Label> labels;   // v0.10.60: the shown notes' names
@@ -1485,12 +1494,33 @@ std::uint64_t marks_hash(std::uint32_t rec) {
     return h;
 }
 
+// v0.10.74 (asked: "minimap should alter if the textures are JP"): while the Japanese textures are on, the Japanese disc's own sheet, where its
+// writing differs (prompts/jp_maps, made with the disc by tools/rd_jp_overrides.py; the same pictures by number and size)
+bool japanese_sheet(const std::string &file, std::vector<std::uint8_t> &out) {
+    const std::size_t cut = file.find_last_of("\\/");
+    const std::string name = upper(cut == std::string::npos ? file : file.substr(cut + 1));
+    std::FILE *f = ps2::os::open(ps2::quick_folder("prompts") + "/jp_maps/" + name, "rb");
+    if (!f) return false;
+    out.clear();
+    char part[16384];
+    for (std::size_t n; (n = std::fread(part, 1, sizeof part, f)) > 0 && out.size() < (4u << 20);) out.insert(out.end(), part, part + n);
+    std::fclose(f);
+    return true;
+}
 Page &page(const std::string &file) {
     Page &p = g_pages[file];
-    if (!p.loaded) {
-        p.loaded = true;
+    const int japanese = ps2::jp_textures() ? 1 : 0;
+    if (!p.loaded || p.japanese != japanese) {
+        p.loaded = true, p.japanese = japanese, p.flags_hash = ~0ull;   // (drawn again)
         std::vector<std::uint8_t> b;
-        if (read_root_file(file, b)) archive(b, p.tex);
+        if (japanese && japanese_sheet(file, b)) {
+            std::map<int, Tex> got;
+            if (archive(b, got) && !got.empty()) p.tex = std::move(got), std::fprintf(stderr, "[live map] %s: the Japanese sheet\n", file.c_str());
+            else b.clear();
+        } else {
+            b.clear();
+        }
+        if (b.empty() && read_root_file(file, b)) archive(b, p.tex);
         std::fprintf(stderr, "[live map] %s: %zu textures from the disc\n", file.c_str(), p.tex.size());
     }
     return p;
@@ -1583,6 +1613,18 @@ bool game_font(const std::string &text, Tex &out) {
     return true;
 }
 
+// how much is drawn on the page round that point (a third of the small map's width)
+int ink_round(const Page &p, float x, float y, int kFar = 56) {
+    if (p.px.size() < 640u * 448u) return 0;
+    int n = 0;
+    for (int dy = -kFar; dy <= kFar; dy += 1)
+        for (int dx = -kFar; dx <= kFar; dx += 1) {
+            const int px = static_cast<int>(x) + dx, py = static_cast<int>(y) + dy;
+            if (px < 0 || py < 0 || px >= 640 || py >= 448 || dx * dx + dy * dy > kFar * kFar) continue;
+            if ((p.px[static_cast<std::size_t>(py) * 640u + static_cast<std::size_t>(px)] >> 24) > 60u) ++n;
+        }
+    return n > 24 ? n : 0;
+}
 int g_label_metres = 0;   // v0.10.64: the names' distance the map was last painted with
 bool showing() { return g_showing; }
 
@@ -1668,6 +1710,51 @@ bool frame() {
             rebuilt = rebuilt || again;
         }
     }
+    // v0.10.74 (recordings: "more minimap without art"): the game's page can have him on its sheet and far from anything drawn there (in the street with
+    // the platform's page, Downtown Station B2, still the game's): a page of the same place that is drawn round him is shown instead, and
+    // stays until the game turns to another page or there is nothing round him on it either
+    {
+        static std::uint32_t for_entry = 0, instead = 0;
+        static float tried_x = -1e9f, tried_y = -1e9f;
+        static std::uint64_t tried_at = 0;
+        const auto take = [&](std::uint32_t e) {
+            float ex = 0, ey = 0, efx = 0, efy = 0;
+            if (!hero_on_page(ps2::ld32(e), ex, ey, efx, efy)) return;
+            entry = e, rec = ps2::ld32(e), file = entry_file(e), x = ex, y = ey, fx = efx, fy = efy;
+            pp = &page(file);
+            if (const std::uint64_t h = marks_hash(rec); h != pp->flags_hash) build(*pp, rec, h), rebuilt = true;
+            meet_saves(rec, x, y);
+        };
+        const std::uint32_t games = entry;
+        if (games != for_entry) for_entry = games, instead = 0, tried_x = -1e9f;
+        if (instead) take(instead);
+        if ((std::hypot(x - tried_x, y - tried_y) > 6.0f || rebuilt) && now >= tried_at + 20) {
+            tried_x = x, tried_y = y, tried_at = now;
+            // (a basement's page, _B1 or _B2, while he is at the street's height or over it, y 0 and less: closer by is enough)
+            const std::uint32_t who = ps2::ld32(0x48F3E4u), hero = who < 235 ? ps2::ld32(0x5EAC80u + 4 * who) : 0u;
+            const int around = file.find("_B", file.size() - std::min<std::size_t>(file.size(), 7)) != std::string::npos && ram(hero) && f32(hero + 0x44) < 1.5f ? 26 : 56;
+            if (ink_round(*pp, x, y, around) == 0) {
+                const std::uint32_t group = ps2::ld32(games + 0x18);
+                const std::string place = entry_file(games).substr(0, 19);   // ("AREA02\\ATL_02_04_00": a group has other maps' pages too)
+                std::uint32_t best = 0;
+                int most = 0;
+                for (int k = -32; k <= 32; ++k) {
+                    const std::uint32_t e = games + static_cast<std::uint32_t>(k * 0x20);
+                    float ex = 0, ey = 0, efx = 0, efy = 0;
+                    if (!ram(e) || !ram(ps2::ld32(e)) || ps2::ld32(e + 0x18) != group || entry_file(e).substr(0, 19) != place || !hero_on_page(ps2::ld32(e), ex, ey, efx, efy)) continue;
+                    if (ex < 0 || ex > 640 || ey < 0 || ey > 448) continue;
+                    Page &q = page(entry_file(e));
+                    if (const std::uint64_t h = marks_hash(ps2::ld32(e)); h != q.flags_hash) build(q, ps2::ld32(e), h);
+                    if (const int ink = ink_round(q, ex, ey, around); ink > most) best = e, most = ink;
+                }
+                if (best && best != entry) {
+                    std::fprintf(stderr, "[live map] nothing is drawn round him on %s: %s is\n", file.c_str(), entry_file(best).c_str());
+                    instead = best == games ? 0 : best;
+                    take(best);
+                }
+            }
+        }
+    }
     Page &p = *pp;
     static int log_count = 0;
     if (static const bool log = std::getenv("PS2_LIVEMAP_LOG") != nullptr; log && ++log_count % 120 == 1)
@@ -1706,7 +1793,7 @@ bool frame() {
     const lens_rain::UiFeel feel = lens_rain::ui_feel();   // v0.10.68: the weather on the sheet, in steps of a fortieth
     const auto step40 = [](float v) { return std::round(v * 40.0f) / 40.0f; };
     static ui_water::Sheet water;   // v0.10.69: the water that lives on the sheet
-    const bool weather = step40(feel.wet) != g_view.wet || step40(feel.snow) != g_view.snow || step40(feel.was) != g_view.was || step40(feel.grime) != g_view.grime ||
+    const bool weather = step40(feel.wet) != g_view.wet || step40(feel.snow) != g_view.snow || step40(feel.was) != g_view.was || step40(feel.grime) != g_view.grime || feel.pattern != g_view.pattern ||
                          (g_keys.live_map_paper && ui_water::serial() != water.serial);
     if (!changed && !(visible && weather)) return false;
     // (every second 60th of a second: v0.10.59, by the clock, not every second pass of the loop)
@@ -1718,7 +1805,7 @@ bool frame() {
     g_key = file, g_last_x = x, g_last_y = y, g_fade_shown = g_fade;
     g_view.wet = step40(feel.wet), g_view.snow = step40(feel.snow), g_view.was = step40(feel.was), g_view.grime = step40(feel.grime);
     if (ui_water::serial() != water.serial) ui_water::sheet(water);
-    g_view.water = &water;
+    g_view.water = &water, g_view.pattern = feel.pattern;
     g_view.art = &p.px;
     g_view.labels = g_keys.live_map_labels ? &p.labels : nullptr;
     g_view.hide_paper = !g_keys.live_map_paper, g_view.dots = !g_keys.live_map_notes;
@@ -2426,7 +2513,7 @@ void load_keys() {
             if (std::FILE *out = ps2::os::open(g_keys_path, "wb")) {
                 std::fwrite(fixed.data(), 1, fixed.size(), out);
                 std::fclose(out);
-                std::fprintf(stderr, "[keys] %s: the old default keys took the new ones (keys_version = 3)\n", g_keys_path.c_str());
+                std::fprintf(stderr, "[keys] %s: the old default keys took the new ones (keys_version = 4)\n", g_keys_path.c_str());
             }
             text = fixed;
         }
@@ -2496,6 +2583,7 @@ void load_keys() {
     g_overscan = std::clamp(g_keys.overscan, 0, kOverscanCount - 1);
     ps2::set_rim_light(g_keys.rim_light);     // v0.10.29
     ps2::set_wet_sheen(g_keys.wet_sheen);     // v0.10.29
+    ps2::set_car_windows(g_keys.car_windows != 0);   // v0.10.74
     ps2::set_crowd_cards(g_keys.crowd_cards); // v0.10.62
     ps2::set_hand_light(g_keys.hand_light);   // v0.10.63
     ps2::set_fog(g_keys.fog);                 // v0.10.29
@@ -3036,6 +3124,32 @@ bool pad_bind_pressed(SDL_GameController *pad, const keymap::PadBind &bind, std:
     }
 }
 
+// v0.10.74 (a recording: "the ability to walk while in first person and a toggle mode"): the first-person key (Triangle). Pressed once to start and
+// once to end (Settings > Camera > First person: PRESS), it is held for the game in between. With "Walk in first person" the game does not get
+// it at all in the follow camera: he goes on walking as always and the view is moved to his eyes (system.cpp, walk_view).
+std::atomic<bool> g_drive_view_asked{false};
+void first_person_keys(std::uint16_t &pressed) {
+    static bool was = false, latched = false;
+    const bool down = (pressed & (1u << 12)) != 0;
+    const bool playing = ps2::ld32(0x48F488u) == 21u && hero_address() && !dynhud::scene_playing_bars() && !dynhud::driving() && !g_menu.is_open() && !g_noclip.load();
+    if (!playing || !g_keys.first_person_toggle) latched = false;
+    else if (down && !was) latched = !latched;
+    was = down;
+    const bool want = playing && (g_keys.first_person_toggle ? latched : down);
+    const bool walk = want && g_keys.first_person_walk && ps2::follow_camera_now();
+    // the taxi: X / L3 (the game has no use for it) changes between the view from behind and the driver's seat
+    static bool was_l3 = false;
+    const bool at_wheel = ps2::ld32(0x48F488u) == 21u && dynhud::driving() && !dynhud::scene_playing_bars() && !g_menu.is_open() && !g_noclip.load();
+    const bool l3 = at_wheel && (pressed & kL3) != 0;
+    if (l3 && !was_l3) g_drive_view_asked = true;   // (done on the window's thread: it writes keys.ini)
+    was_l3 = l3;
+    if (at_wheel) pressed &= static_cast<std::uint16_t>(~kL3);
+    ps2::set_walk_view(walk || (at_wheel && g_keys.drive_view != 0));
+    if (playing && g_keys.first_person_walk && ps2::follow_camera_now()) pressed &= static_cast<std::uint16_t>(~(1u << 12));
+    else if (playing && g_keys.first_person_toggle) pressed = static_cast<std::uint16_t>(want ? pressed | (1u << 12) : pressed & ~(1u << 12));
+}
+
+
 // v0.10.36: a page of the pause box (1 SETTINGS, 2 CONTROLS, 3 DEBUG): drawn by the box itself when the program has the pages' words
 // (pnach [Pause menu: PC rows]); else the window's panel in the game's look
 void open_box_page(int r) {
@@ -3276,6 +3390,7 @@ void poll_port(int port) {
         pressed &= ~(kL1 | kR1 | kL2);
         l2 = 0xFF;
     }
+    if (port == 0) first_person_keys(pressed);   // v0.10.74
     if (g_menu.is_open()) g_block_input[port] = true;
     if (g_block_input[port]) {
         if (!pressed) g_block_input[port] = false;  // all let go: from the next pass on the game gets this port again
@@ -3568,6 +3683,10 @@ void menu_paint(bool show_again) {
         v.game_fov = keymap::game_field_of_view(ps2::g_options.widescreen);
         v.first_person_fov = ps2::first_view_available() ? std::max(0, g_keys.first_person_fov) : -1;
         v.first_person_body = ps2::first_view_available() ? g_keys.first_person_body : -1;
+        v.first_person_toggle = ps2::first_view_available() ? g_keys.first_person_toggle : -1;   // v0.10.74
+        v.first_person_walk = ps2::first_view_available() ? g_keys.first_person_walk : -1;
+        v.drive_view = ps2::drive_steer_available() ? g_keys.drive_view : -1, v.car_windows = ps2::drive_steer_available() ? g_keys.car_windows : -1;
+        v.camera_tilt = tilt_section() < 0 ? -1 : tilt_on() ? 1 : 0;
         v.drive_steer = ps2::drive_steer_available() ? g_keys.drive_steer : -1, v.boat_steer = ps2::drive_steer_available() ? g_keys.boat_steer : -1;
         v.drive_back = ps2::drive_back_available() ? g_keys.drive_back : -1;
         v.fog = g_keys.fog;
@@ -3629,7 +3748,7 @@ void menu_paint(bool show_again) {
             for (std::size_t i = 0; i < recomp::sections().size(); ++i) {
                 const recomp::Section &sec = recomp::sections()[i];
                 if (sec.aspect169 && sec.live) continue;  // the widescreen switch lives on Settings > Display (one place only)
-                if (static_cast<int>(i) == blur_section()) continue;  // and the blur on Settings > Picture
+                if (static_cast<int>(i) == blur_section() || static_cast<int>(i) == tilt_section()) continue;  // the blur is on Settings > Picture, the tilt on Camera
                 if (!sec.live) continue;  // rawdanger-recomp: fixes built in for good (no switch) are not shown (docs/ROADMAP.md lists them)
                 g_recomp_row_section.push_back(i);
                 quickmenu::Values::RecompRow row;
@@ -5121,6 +5240,8 @@ void native_option_rows() {
         spin("Distance fog", "The game's haze in the distance: full, light or off", [] { return std::string(g_keys.fog == 2 ? "OFF" : g_keys.fog == 1 ? "LIGHT" : "GAME"); },
              [](int d) { set_fog_mode((g_keys.fog + (d < 0 ? 2 : 1)) % 3); });
         // v0.10.29: the wet sheen
+        if (ps2::drive_steer_available())
+            spin("Car windows", "Clear: see the driver and passenger in the taxi. PS2: dark glass", [] { return std::string(g_keys.car_windows ? "CLEAR" : "PS2"); }, [](int) { menu_command(Command::car_windows, 1); });
         spin("Wet shine", "Soaked clothes shine in the light", [] { return std::string(g_keys.wet_sheen ? "ON" : "OFF"); }, [](int) { set_wet_sheen(!g_keys.wet_sheen); });
         // v0.10.63: the hand lamps
         if (lens_rain::knows_when())
@@ -5141,7 +5262,7 @@ void native_option_rows() {
                  [](int) { set_hand_light_mode(!g_keys.hand_light); });
         if (ps2::hand_light_available())   // v0.10.72
             spin("Shadows from lamps", "People and things throw shadows in the light of flashlights, lanterns and headlights", [] { return std::string(g_keys.lamp_shadows ? "ON" : "OFF"); }, command(Command::lamp_shadows));
-        spin("The map cleans itself", "How soon stains, dust and soot go off the map. Rain and a run help, a fire does not. Each hero has their own map",
+        spin("The map cleans itself", "Never: he cleans it himself. Take the map out with dry clothes and he wipes it with his sleeve. Each hero has their own map",
              [] { static const char *const k[] = {"NEVER", "SLOWLY", "SOONER", "QUICKLY"}; return std::string(k[std::clamp(g_keys.map_dirt, 0, 3)]); }, command(Command::map_dirt));
         // v0.10.62: the crowd's cut-out people
         if (crowd_cards_available())
@@ -5198,6 +5319,16 @@ void native_option_rows() {
             const auto get_free = [] { return g_keys.free_camera ? 1 : 0; };
             pick("Fixed cameras", "On: the game's fixed shots. Off: your own camera everywhere", {"ON", "OFF"}, get_free, toggle_to(Command::free_camera, get_free));
         }
+        if (tilt_section() >= 0) {   // v0.10.74
+            const auto get_tilt = [] { return tilt_on() ? 0 : 1; };
+            pick("Camera tilt", "Wide: look further up and down. PS2: the original's small range", {"WIDE", "PS2"}, get_tilt, toggle_to(Command::camera_tilt, get_tilt));
+        }
+        if (ps2::first_view_available()) {   // v0.10.74
+            const auto get_toggle = [] { return g_keys.first_person_toggle ? 1 : 0; };
+            pick("First person", "Hold the key to look through his eyes, or press once to start and once to end", {"HOLD", "PRESS"}, get_toggle, toggle_to(Command::first_person_toggle, get_toggle));
+            const auto get_walk = [] { return g_keys.first_person_walk ? 0 : 1; };
+            pick("Walk in first person", "On: he walks as always. Off: he stands still, as on the PS2", {"ON", "OFF"}, get_walk, toggle_to(Command::first_person_walk, get_walk));
+        }
         if (ps2::first_view_available()) {   // v0.10.32 (v0.10.33: the camera's words are enough, the host call is not needed)
             spin("First-person field of view", "How wide the view is while looking around (Triangle / right mouse)", [] {
                     const int game = keymap::game_field_of_view(ps2::g_options.widescreen);
@@ -5205,6 +5336,10 @@ void native_option_rows() {
                 }, command(Command::first_person_fov));
             const auto get_body = [] { return g_keys.first_person_body ? 0 : 1; };
             pick("Body in first person", "See his body and legs when looking down", {"ON", "OFF"}, get_body, toggle_to(Command::first_person_body, get_body));
+        }
+        if (ps2::drive_steer_available()) {   // v0.10.74
+            const auto get_seat = [] { return g_keys.drive_view ? 1 : 0; };
+            pick("Driving view", "Drive the taxi from behind it or from the driver's seat. X or L3 switches while driving", {"OUTSIDE", "DRIVER'S SEAT"}, get_seat, toggle_to(Command::drive_view, get_seat));
         }
         if (ps2::drive_steer_available()) {   // v0.10.33
             const auto get_steer = [] { return g_keys.drive_steer ? 0 : 1; };
@@ -5350,7 +5485,7 @@ void native_option_rows() {
     for (std::size_t i = 0; i < recomp::sections().size() && rows.size() < static_cast<std::size_t>(nopt::kMaxRows); ++i) {
         const recomp::Section &sec = recomp::sections()[i];
         if (!sec.live || sec.aspect169) continue;
-        if (static_cast<int>(i) == blur_section()) continue;   // (v0.10.28: the "PS2 filter" row above)
+        if (static_cast<int>(i) == blur_section() || static_cast<int>(i) == tilt_section()) continue;   // (v0.10.28: the "PS2 filter" row above; v0.10.74: the camera's)
         std::string label = nopt::has_art("L:" + sec.label) || nopt::words_as_text() ? sec.label : sec.name;
         std::string help = "Game option (recomp.ini)";
         nopt::Row r;
@@ -5892,6 +6027,38 @@ void menu_command(quickmenu::Command c, int step) {
         rewrite_keys_file([](const std::string &t) { return keymap::with_drive_back(t, g_keys.drive_back); }, "stick back reverses the car");
         set_notice(g_keys.drive_back ? "Stick back reverses the car: on" : "Stick back reverses the car: off (it turns the car round, as on the PS2)");
         break;
+    case Command::camera_tilt: {   // v0.10.74
+        const int t = tilt_section();
+        if (t < 0) break;
+        recomp::toggle(static_cast<std::size_t>(t), g_recomp_note);
+        set_notice(tilt_on() ? "Camera tilt: wide" : "Camera tilt: as on the PS2");
+        break;
+    }
+    case Command::first_person_toggle:   // v0.10.74
+        if (!ps2::first_view_available()) break;
+        g_keys.first_person_toggle = !g_keys.first_person_toggle;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_first_person_toggle(t, g_keys.first_person_toggle); }, "first person, hold or press");
+        set_notice(g_keys.first_person_toggle ? "First person: one press in, one press out" : "First person: while the key is held");
+        break;
+    case Command::drive_view:   // v0.10.74
+        if (!ps2::drive_steer_available()) break;
+        g_keys.drive_view = g_keys.drive_view ? 0 : 1;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_drive_view(t, g_keys.drive_view); }, "driving view");
+        set_notice(g_keys.drive_view ? "Driving view: driver's seat" : "Driving view: outside");
+        break;
+    case Command::car_windows:   // v0.10.74
+        if (!ps2::drive_steer_available()) break;
+        g_keys.car_windows = g_keys.car_windows ? 0 : 1;
+        ps2::set_car_windows(g_keys.car_windows != 0);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_car_windows(t, g_keys.car_windows); }, "car windows");
+        set_notice(g_keys.car_windows ? "Car windows: clear" : "Car windows: dark, as on the PS2");
+        break;
+    case Command::first_person_walk:
+        if (!ps2::first_view_available()) break;
+        g_keys.first_person_walk = !g_keys.first_person_walk;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_first_person_walk(t, g_keys.first_person_walk); }, "walk in first person");
+        set_notice(g_keys.first_person_walk ? "Walk in first person: on" : "Walk in first person: off (he stands still, as on the PS2)");
+        break;
     case Command::first_person_body:   // v0.10.32
         if (!ps2::first_view_available()) break;
         g_keys.first_person_body = g_keys.first_person_body ? 0 : 1;
@@ -5972,7 +6139,7 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(g_keys.lamp_shadows ? "Shadows from lamps and headlights: on" : "Shadows from lamps and headlights: off");
         break;
     case Command::map_dirt: {
-        static const char *const kPace[] = {"The map stays as dirty as it gets", "The map cleans itself slowly", "The map cleans itself sooner", "The map cleans itself quickly"};
+        static const char *const kPace[] = {"The map stays dirty until he wipes it (take it out with dry clothes)", "The map cleans itself slowly", "The map cleans itself sooner", "The map cleans itself quickly"};
         g_keys.map_dirt = (g_keys.map_dirt + step + 4) % 4;
         lens_rain::set_dirt(g_keys.map_dirt);
         rewrite_keys_file([](const std::string &t) { return keymap::with_map_dirt(t, g_keys.map_dirt); }, "map dirt");
@@ -7191,6 +7358,7 @@ void poll() {
     window_stage("reading the controllers");
     const auto after_events = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
     for (int port = 0; port < ps2::pad_count(); ++port) poll_port(port);
+    if (g_drive_view_asked.exchange(false)) menu_command(quickmenu::Command::drive_view, 1);   // v0.10.74
     if (g_fov_wheel_save && SDL_GetTicks() >= g_fov_wheel_save) {   // v0.10.57: the wheel's field of view, kept
         g_fov_wheel_save = 0;
         const int fov = g_keys.field_of_view, first = g_keys.first_person_fov;
@@ -7273,13 +7441,24 @@ void poll() {
                     last = wanted;
                 }
             };
-            apply(block, want, written);
-            // v0.10.32: the first-person view's own (keys.ini first_person_fov): its block is the next one (mode 1, 0x490 bytes on),
-            // with the same zoom factor (1.0: the same 58 degrees as the follow camera)
+            const bool walking_view = ps2::walk_view_now();   // v0.10.74: the follow camera's block shows his eyes: the first person's width
             static float written_first = 1.0f;
             const float want_first = g_keys.first_person_fov <= 0 ? 1.0f
                                      : game_tan / std::tan(static_cast<float>(std::clamp(g_keys.first_person_fov, 30, 130)) * 0.5f * 0.0174533f);
+            apply(block, walking_view ? want_first : want, written);
+            // v0.10.32: the first-person view's own (keys.ini first_person_fov): its block is the next one (mode 1, 0x490 bytes on),
+            // with the same zoom factor (1.0: the same 58 degrees as the follow camera)
             apply(block + 0x490u, want_first, written_first);
+            // v0.10.74: the driver's seat: the driving camera's block, the first person's width while he sits there, the game's 1.0 again after
+            static std::uint32_t seat_block = 0;
+            static float written_seat = 1.0f;
+            const std::uint32_t cam = ps2::ld32(0x48F4E0u);
+            if (walking_view && dynhud::driving() && livemap::ram(cam)) seat_block = cam;
+            // (20 degrees more than on foot: the wheel is half a metre from his eyes)
+            const int at_wheel = std::clamp((g_keys.first_person_fov <= 0 ? keymap::game_field_of_view(ps2::g_options.widescreen) : g_keys.first_person_fov) + 20, 30, 130);
+            const float want_seat = game_tan / std::tan(static_cast<float>(at_wheel) * 0.5f * 0.0174533f);
+            if (seat_block) apply(seat_block, walking_view && dynhud::driving() ? want_seat : 1.0f, written_seat);
+            if (seat_block && !(walking_view && dynhud::driving())) seat_block = 0;
         }
     }
 
@@ -7442,59 +7621,8 @@ void wait_until(std::uint64_t target) {
     }
 }
 
-// v0.10.36: the camera's turn for the motion blur. The view's direction (the camera block of PS2_LENS_MOTION, Raw Danger
-// 0x5FD7D0 + 0x1B0) read each video frame; its turn and tilt, smoothed, times the pixels a radian makes at the field of view,
-// over a 1/30 s exposure. A jump of more than 0.35 radians in a frame is a cut, not a turn.
-void post_motion_frame(float seconds) {
-    if (!ps2::post_effect(2)) return;
-    static std::uint32_t view = 0;
-    static bool parsed = false;
-    if (!parsed) {
-        parsed = true;
-        std::uint32_t block = 0x5FD7D0, offset = 0x1B0;
-        if (const char *m = std::getenv("PS2_LENS_MOTION"); m && *m == '@') {
-            char *end = nullptr;
-            block = static_cast<std::uint32_t>(std::strtoul(m + 1, &end, 16));
-            if (end && *end == ',') std::strtoul(end + 1, &end, 16);
-            if (end && *end == ',') offset = static_cast<std::uint32_t>(std::strtoul(end + 1, &end, 16));
-        } else if (m && *m) {
-            block = 0;
-        }
-        view = block ? block + offset : 0;
-    }
-    static float yaw0 = 0.0f, pitch0 = 0.0f, speed_x = 0.0f, speed_y = 0.0f;
-    static bool have = false;
-    float v[3] = {};
-    bool fine = view != 0 && !g_menu.is_open();
-    for (int i = 0; fine && i < 3; ++i) {
-        const std::uint32_t w = ps2::ld32(view + 4u * static_cast<std::uint32_t>(i));
-        std::memcpy(&v[i], &w, 4);
-        fine = std::isfinite(v[i]);
-    }
-    const float flat = std::sqrt(v[0] * v[0] + v[2] * v[2]);
-    fine = fine && flat > 1e-3f;
-    if (!fine) {
-        have = false, speed_x = speed_y = 0.0f;
-        ps2::set_post_motion(0.0f, 0.0f);
-        return;
-    }
-    const float yaw = std::atan2(v[0], v[2]), pitch = std::atan2(v[1], flat);
-    if (have) {
-        const float turn = std::remainder(yaw - yaw0, 6.2831853f), tilt = pitch - pitch0;
-        const bool cut = std::fabs(turn) > 0.35f || std::fabs(tilt) > 0.35f;
-        const float k = std::min(1.0f, seconds * 15.0f);
-        speed_x += ((cut ? 0.0f : turn / seconds) - speed_x) * k;
-        speed_y += ((cut ? 0.0f : tilt / seconds) - speed_y) * k;
-    }
-    yaw0 = yaw, pitch0 = pitch, have = true;
-    const int fov = g_keys.field_of_view > 0 ? g_keys.field_of_view : keymap::game_field_of_view(ps2::g_options.widescreen);
-    const float per_radian = 320.0f / std::tan(static_cast<float>(fov) * 0.5f * 0.01745329f);
-    ps2::set_post_motion(speed_x * per_radian / 30.0f, speed_y * per_radian / 30.0f);
-}
-
 void pace() {
     achievements::frame();
-    post_motion_frame(ps2::g_options.pal ? 1.0f / 50.0f : 1.0f / 60.0f);  // rawdanger-recomp: once per video frame, with or without a sound device
     {   // v0.10.65: the rain in the air needs the picture's focal lengths (game pixels a unit of slope)
         const int fov = g_keys.field_of_view > 0 ? g_keys.field_of_view : keymap::game_field_of_view(ps2::g_options.widescreen);
         const float across = 320.0f / std::tan(static_cast<float>(fov) * 0.5f * 0.01745329f);

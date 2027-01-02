@@ -23,6 +23,8 @@ constexpr std::size_t kPaper = 3u * kGrid * kGrid;
 void put_away(std::uint8_t *to);
 void take_out(const std::uint8_t *from);   // null: a clean, dry one
 void wipe();                 // v0.10.72: wipes the stains away
+void rub(float keep);        // v0.10.74: his sleeve over it: that share of each stain stays
+void shuffle(unsigned seed); // v0.10.74: where the drops land from now on
 void set_fade(float pace);   // how quickly they go by themselves: 0 never, 1 some minutes
 std::uint32_t serial();
 bool sheet(Sheet &out);   // a copy for the painter; false: dry, nothing to paint

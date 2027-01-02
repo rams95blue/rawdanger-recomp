@@ -1339,3 +1339,42 @@ Settings > Debug:
 Found on the way: where one drives the car, the 3D's window offset was taken from a flat piece drawn after it (0, 0 in place of 1728, 1824), so frame generation's moves and
 the wet look's bodies were off there. It comes from the 3D itself now.
 
+
+## v0.10.74: the recordings of January 2
+
+| Recording | What became of it |
+| --- | --- |
+| "depth of field", "motion blur" broken (f020587, f022363) | made anew: the blur follows each pixel's own way across the picture and leaves the hero sharp; the focus is on him while playing |
+| "zooming out bugs the camera" (f028806) | the game keeps its distance at 10 m or less and, there, lowers what the camera aims at, 0.1 a step, under the floor. The wheel stops at 9 |
+| "free camera tilt in the camera section" (f067625) | Settings > Camera > *Camera tilt* (wide / PS2) |
+| "map dirt not removable by default, an in-lore way to clean it" (f079440) | `map_dirt = keep`: nothing washes it off. On the game's own map screen, with dry clothes, he rubs it with his sleeve, and most goes |
+| "walk in first person, a toggle" (f085780) | Settings > Camera > *First person* (hold / press) and *Walk in first person*, both off. |
+| "dirt random" (f088414) | drops, stains, ice and bits of snow lie differently each time (`PS2_LENS_SEED=n` fixes them for tests) |
+| "minimap without art" (f091965) | the page was chosen by its name alone; some places have an empty one. The page with something drawn on it is taken |
+| "white dome?" (f097579) | a street lamp's cone of light ended in a hard edge where it met the road; it fades now (`PS2_HARD_CONES=1`: as before) |
+| "flashlight blinking" (f098255) | with two lamps of one colour a picture could light one twice and the other not at all |
+| "water should react to the camera" (f105499, f106705) | a quick turn throws the drops aside, a tilt makes them run another way; in his own eyes too |
+| the taxi (f123787) | below |
+| "weird black outlines" (f135585) | the ambient occlusion took far surfaces seen at a flat angle for corners (`PS2_AO_LEVEL=0`: as before) |
+| "missing map text" (f141368) | this page has no writing on any of the three discs |
+| "minimap should alter if the textures are JP" | with Japanese signs the live map shows the Japanese pages (26 of them differ), made with the other Japanese pictures (`rd_jp_overrides.py`, `jp_maps`). The launcher makes them at the next start when they are missing |
+
+Not done: street lamps, police lights and lit boards (f096157) still light nothing round them. The slow streets (f18385, f41922, f56390): the
+graphics card's 10 to 14 ms a picture at 3x is spread over many passes, 60 to 70 % of it drawing the game's own shapes; no single one to blame.
+
+### The taxi
+
+Its block is the vehicle word 0x48FC3C (its first word points back at 0x48FC38).
+
+- **The people.** +0x2E0: up to four character numbers. 0x283BF0 shows either them and the cabin's fine parts (wheel, gauges, meter), or a flat black
+  figure for each (+0x1E80, 0x280 apart). It picks by bits 2 and 3 of +0x28AC. The driving step clears bit 2 each time; bit 3 stays, and is the one set.
+- **The glass.** One 256 x 128 picture (intact, cracked, smashed), nearly opaque. Its palette is known by its content (0x2EF59118B2E3B0C3) as it is sent,
+  and a copy with the plain glass at 34 % goes instead (gpu.cpp `car_glass`; `PS2_CAR_GLASS=0..1`). The game's memory and saves keep their own.
+- **The driver's seat.** The game stays in its driving camera (mode 17); the eye goes where its own look round the cabin has it, 1.09 m over the seat and
+  16 cm ahead, leaning with the car. The camera's first 0x200 bytes are put back before the next step: with only its place and direction put back, the
+  camera behind swung round after the glance and the picture left the car. The headlights' glare (+0x6130 and +0x6700, brightness +0x5CC) is
+  held at 0: seen from behind, its cards pile up to a white block.
+- **Steering.** The stick's angle is from the car, not the camera. Measured at speed: up to 0.5 radians nothing, 0.55 some 60 degrees a second, 0.6 110,
+  0.65 170, 0.72 230. `PS2_DRIVE_TUNE=SLOW,FAST,LEAST` (0.68, 0.60, 0.51).
+
+Tests: `PS2_CAMERA_LOG=1` (the camera, the eye, the car), `PS2_DRIVE_LOG=1`, `PS2_WALK_VIEW=1`, `PS2_WALK_EYE=AHEAD,UP`, `PS2_CAMERA_ZOOM_NOTCHES=n`, `PS2_LAMP_LOG=1`.

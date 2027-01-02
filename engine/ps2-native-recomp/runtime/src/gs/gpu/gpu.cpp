@@ -4871,6 +4871,7 @@ struct Step {
     std::uint32_t ztest = 0, z = 0, zbp = 0;   // 2, 3: only where z is not nearer / nearer than the depth there; the depth it has
     bool depth = false;              // it writes that depth
     std::uint32_t state = 0;         // for the AO's marks (gs.wgsl F_AO_MARKS): 0 off
+    std::uint32_t cone = 0xFFFFFFFFu; // v0.10.74: the depth picture, for a step that may be a lamp's cone
     bool operator==(const Step &) const = default;
 };
 std::atomic<bool> g_exact_copy{[] { const char *v = std::getenv("PS2_EXACT_COPY"); return !(v && *v == '0'); }()};
@@ -4907,6 +4908,11 @@ void wrote(int slot, std::uint32_t bw, std::uint32_t w, std::uint32_t h) {
 void put(const Step &t, std::uint32_t bw, std::uint32_t w, std::uint32_t h) {
     const std::uint32_t need = (t.draws ? 1u : 0u) + (t.depth ? 1u : 0u);
     if (!need) return;
+    // v0.10.74 (a recording: "white dome?"): the cones of light under the street lamps: their light is laid where the alpha's top bit is set, and that
+    // ends in a hard line where the cone meets the road (gs.wgsl cone_share). Alone in its pass: it reads its neighbours' marks
+    static const bool hard = std::getenv("PS2_HARD_CONES") != nullptr;
+    const bool cone = !hard && t.kind == 3u && t.draws && t.date && t.datm && t.blend && t.abcd == 0x44u && t.mask == 0xFF000000u && !t.ztest && !t.depth && t.cone != 0xFFFFFFFFu;
+    if (cone) emit();
     if (g_n && (g_w != w || g_h != h || g_n + need > kMost)) emit();
     int d = 0, f = 0, z = 0;
     for (int round_ = 0; round_ < 2; ++round_) {
@@ -4930,11 +4936,13 @@ void put(const Step &t, std::uint32_t bw, std::uint32_t w, std::uint32_t h) {
         std::uint32_t *o = g_words + g_n++ * 4;
         // (the half words of a byte move and the depth picture of a depth test share bits 12 and 13: a byte move has no such test)
         const std::uint32_t both = t.kind == 1u ? t.to_half << 12 | t.from_half << 13 : static_cast<std::uint32_t>(z) << 12;
-        o[0] = t.kind | static_cast<std::uint32_t>(d) << 4 | static_cast<std::uint32_t>(f) << 8 | both | when | (t.flat_alpha ? 1u << 6 : 0u) | (t.blend ? 1u << 14 : 0u) | (t.clamp ? 1u << 15 : 0u) | t.abcd << 16 | t.fix << 24;
+        o[0] = t.kind | static_cast<std::uint32_t>(d) << 4 | static_cast<std::uint32_t>(f) << 8 | both | when | (t.flat_alpha ? 1u << 6 : 0u) | (t.blend ? 1u << 14 : 0u) | (t.clamp ? 1u << 15 : 0u) | t.abcd << 16 | (((t.abcd >> 4) & 3u) >= 2u ? t.fix << 24 : 0u);
         o[1] = t.mask, o[2] = t.colour, o[3] = t.ztest ? t.z : 0u;
         if (t.ztest == 3u) o[0] |= 8u;
+        if (cone) o[0] |= 1u << 24, o[3] = t.cone;
         wrote(d, bw, w, h);
     }
+    if (cone) emit();
     g_steps.fetch_add(1, std::memory_order_relaxed);
 }
 // the step one strip is a part of, and where it lies (x0 .. x1, in the frame's own pixels); false: not a step of this kind
@@ -5018,7 +5026,7 @@ bool read(const Batch &b, const std::uint32_t *rec, Step &t, int &x0, int &x1, i
         t.kind = w[14] == 0x00u ? 2 : 3;
         if (t.kind == 3) {
             if (!tcc || w[16] > 1u) return false;                                       // (a palette of 32-bit colours)
-            t.colour = w[22];
+            t.colour = w[22], t.cone = w[6] == 0x30u ? w[5] : 0xFFFFFFFFu;
         } else if (!tcc) {
             t.flat_alpha = true, t.colour = rec[13] & 0xFF000000u;
         }
@@ -5473,8 +5481,32 @@ void queue_pre(const PreOp &op) {
 
 void submit(WGPUTextureView present_view, int line);
 
+// v0.10.74: the taxi's glass. One 256 x 128 picture holds its windows whole, cracked and smashed, nearly opaque (128 of 128), which hides the cabin.
+// Its palette (known by its content) is sent with the plain glass let through; the cracks (lighter) and the black frames stay as they are.
+// The game's memory keeps its own. PS2_CAR_GLASS=0..1: how much of the glass is left (0.34).
+const std::uint8_t *car_glass(const std::uint8_t *bytes, std::size_t size) {
+    constexpr std::uint64_t kPalette = 0x2EF59118B2E3B0C3ull;
+    if (size != 1024 || !car_windows_clear() || content_key(bytes, size) != kPalette) return bytes;
+    alignas(16) static std::uint8_t made[1024];
+    static bool done = false;
+    if (!done) {
+        done = true;
+        const char *v = std::getenv("PS2_CAR_GLASS");
+        const float left = v ? std::clamp(static_cast<float>(std::atof(v)), 0.0f, 1.0f) : 0.34f;
+        std::memcpy(made, bytes, 1024);
+        for (std::size_t i = 0; i < 1024; i += 4) {
+            const float light = (bytes[i] + bytes[i + 1] + bytes[i + 2]) / 3.0f;
+            const float crack = std::clamp((light - 112.0f) / 60.0f, 0.0f, 1.0f), frame = std::clamp((40.0f - light) / 12.0f, 0.0f, 1.0f);
+            const float keep = left + (1.0f - left) * std::max(crack, frame);
+            made[i + 3] = static_cast<std::uint8_t>(std::lround(bytes[i + 3] * keep));
+        }
+    }
+    return made;
+}
+
 std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uint32_t lead_bits) {
     Image &im = g_image;
+    bytes = car_glass(bytes, size);
     const std::uint64_t bits = static_cast<std::uint64_t>(size) * 8;
     if (bits <= lead_bits) return 0;
     const std::uint32_t pixels = static_cast<std::uint32_t>(std::min<std::uint64_t>((bits - lead_bits) / im.bpp, im.total - im.done));
@@ -11492,6 +11524,7 @@ unsigned smaa_quality() { return ps2::gs::gpu::g_smaa_quality.load(); }
 void gpu_bench_request(unsigned reps) { ps2::gs::gpu::g_bench_request = std::clamp(reps, 1u, 500u); }
 void set_sharp_2d(unsigned sharp) { ps2::gs::gpu::g_sharp_request = static_cast<int>(std::min(sharp, 2u)); }
 void set_jp_textures(bool on) { ps2::gs::gpu::g_jp_textures = on; }
+bool jp_textures() { return ps2::gs::gpu::g_jp_textures.load(std::memory_order_relaxed); }
 void set_texture_packs(bool on) {
     if (ps2::gs::gpu::g_packs_on.exchange(on) != on) ps2::gs::gpu::g_tex_requests.fetch_or(1);
 }
@@ -11582,6 +11615,10 @@ void set_lens_ui_beads(const float *beads, unsigned count) {   // v0.10.69
     std::lock_guard<std::mutex> lock(g_lens_mutex);
     if (count) std::memcpy(&g_lens[kLensUiBeadsAt], beads, count * 16u);
     g_lens[kLensIceAt + 2] = static_cast<float>(count);
+}
+void set_lens_pattern(float n) {
+    std::lock_guard<std::mutex> lock(ps2::gs::gpu::g_lens_mutex);
+    ps2::gs::gpu::g_lens[ps2::gs::gpu::kLensIceAt + 3] = n;
 }
 void set_lens_ui_ice(float ice, float grime) {
     std::lock_guard<std::mutex> lock(ps2::gs::gpu::g_lens_mutex);

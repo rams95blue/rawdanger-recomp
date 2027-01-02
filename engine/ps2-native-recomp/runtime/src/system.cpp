@@ -33,6 +33,7 @@
 #include "ps2/video.hpp"
 
 #ifdef __EMSCRIPTEN__
+#include <bit>
 #include <emscripten.h>
 #endif
 
@@ -275,6 +276,8 @@ void pad_init() {
 
 std::atomic<bool> g_drive_back{true};   // v0.10.32: keys.ini drive_back (latch_pads)
 std::atomic<bool> g_boat_steer{[] { const char *v = std::getenv("PS2_BOAT_STEER"); return !(v && *v == '0'); }()};   // v0.10.68: keys.ini boat_steer (latch_pads)
+std::atomic<int> g_seat_look[2] = {};   // v0.10.74: the right stick while driving from the seat (x, y from the middle): his glance, walk_view_after
+std::atomic<bool> g_car_windows{true};   // v0.10.74: keys.ini car_windows (car_people, gs/gpu/gpu.cpp)
 std::atomic<bool> g_drive_steer{true};  // v0.10.33: keys.ini drive_steer (latch_pads)
 // v0.10.42 (asked: "a warp map selection for quick navigation"): Settings > Debug "Warp". Reverse engineered: the game's map table
 // is 7 pointers at 0x3BD7F0 (areas 0 to 6; area 0 is empty), each to 32-byte records until a zero word: +0 the map's data,
@@ -433,6 +436,15 @@ void latch_pads() {
             const std::uint32_t cam = ld32(spec[0]);
             driving = cam >= 0x100000u && cam < 0x2000000u && ld32(cam + spec[1]) == spec[2];
         }
+        // v0.10.74: from the driver's seat the right stick turns his head, not the camera behind the car
+        static bool was_seat = false;
+        const bool seat = driving && ps2::walk_view_now();
+        if (seat) {
+            g_seat_look[0] = static_cast<int>(pads[0].axes[0]) - 128, g_seat_look[1] = static_cast<int>(pads[0].axes[1]) - 128;
+            pads[0].axes[0] = pads[0].axes[1] = 0x80;
+        } else g_seat_look[0] = g_seat_look[1] = 0;
+        if (seat || was_seat) apply |= 1u;
+        was_seat = seat;
         const int sx = static_cast<int>(pads[0].axes[2]) - 128, sy = static_cast<int>(pads[0].axes[3]) - 128;
         if (driving && g_drive_back.load(std::memory_order_relaxed)) back = sy > 64 && std::abs(sx) <= sy + 1;   // (S with A or D too)
         if (back) {
@@ -456,17 +468,14 @@ void latch_pads() {
             const std::uint32_t v = ld32(car[0]);
             const auto f = [](std::uint32_t a) { const std::uint32_t w = ld32(a); float x; std::memcpy(&x, &w, 4); return x; };
             if (v >= 0x100000u && v < 0x2000000u) {
-                float zx = f(v + 0x50), zz = f(v + 0x58), xx = f(v + 0x30), xz = f(v + 0x38);
+                const float zx = f(v + 0x50), zz = f(v + 0x58);
                 const float zl = std::sqrt(zx * zx + zz * zz);
-                // the camera's forward and right on the ground (as noclip: the w and x columns of the world-to-screen matrix)
-                float fx = f(car[1] + 12), fz = f(car[1] + 44);
-                const float fl = std::sqrt(fx * fx + fz * fz);
                 // v0.10.72 (a recording: "make car controls more fluid ... WASD wihtout delay"): W and D together are a stick at 45 degrees, which was
                 // only seven tenths of a turn; the sideways part counts in full once the stick leans that far
                 const float fwd = sy < -20 ? -sy / 127.0f : 0.0f;
                 const float side = std::abs(sx) > 20 ? std::clamp(sx / 127.0f * (fwd > 0.2f ? 1.42f : 1.0f), -1.0f, 1.0f) : 0.0f;
                 static const std::array<float, 3> tune = [] {   // PS2_DRIVE_TUNE="SLOW,FAST,LEAST" (tests)
-                    std::array<float, 3> t{1.10f, 0.72f, 0.36f};
+                    std::array<float, 3> t{0.68f, 0.60f, 0.51f};
                     if (const char *e = std::getenv("PS2_DRIVE_TUNE")) std::sscanf(e, "%f,%f,%f", &t[0], &t[1], &t[2]);
                     return t;
                 }();
@@ -478,23 +487,23 @@ void latch_pads() {
                 }
                 if (static const bool log = std::getenv("PS2_DRIVE_LOG") != nullptr; log && g_frames % 6 == 0)
                     std::fprintf(stderr, "[drive] f%llu heading %.1f pace %.1f stick %d %d at %.2f %.2f\n", static_cast<unsigned long long>(g_frames), std::atan2(zx, zz) * 57.29578f, pace, sx, sy, f(v + 0x60), f(v + 0x68));
-                if (zl > 0.5f && fl > 1e-4f && (fwd > 0.0f || side != 0.0f)) {
-                    zx /= zl, zz /= zl, fx /= fl, fz /= fl;
-                    float rx = fz, rz = -fx;
-                    if (rx * f(car[1]) + rz * f(car[1] + 32) < 0.0f) rx = -rx, rz = -rz;
-                    if (xx * rx + xz * rz < 0.0f) xx = -xx, xz = -xz;   // the car's side the same way as the camera's right
-                    const float xl = std::sqrt(xx * xx + xz * xz);
-                    if (xl > 0.5f) xx /= xl, xz /= xl;
+                if (zl > 0.5f && (fwd > 0.0f || side != 0.0f)) {
                     // the gas is Cross (the game drives while it is held; the stick only picks the heading): W holds it
                     if (fwd > 0.3f) pads[0].buttons = static_cast<std::uint16_t>(pads[0].buttons | (1u << 14));
                     if (side != 0.0f) {
-                        // how far from where the car points (it keeps turning while held): much at a walking pace, less when it goes fast
-                        // (the game takes no notice of less than some 20 degrees, and of little more only slowly: W and D were 28. A stick pushed a
-                        // little way starts just past that)
-                        const float most = tune[0] + (tune[1] - tune[0]) * std::clamp((pace - 2.0f) / 8.0f, 0.0f, 1.0f);
-                        const float angle = std::copysign(tune[2] + (most - tune[2]) * std::fabs(side), side);
-                        const float dx = std::cos(angle) * zx + std::sin(angle) * xx, dz = std::cos(angle) * zz + std::sin(angle) * xz;
-                        const float across = dx * rx + dz * rz, ahead = dx * fx + dz * fz;
+                        // how far the stick leans, in radians (measured: up to 0.5 the car goes straight on, 0.55 turns it some 60 degrees a second, 0.6
+                        // 110, 0.65 170, 0.72 230): more at a walking pace, less when it goes fast. A key leans it over a quarter of a second
+                        static float lean = 0.0f;
+                        static std::uint64_t leaned = 0;
+                        if (g_frames > leaned + 2 || lean * side < 0.0f) lean = 0.0f;
+                        leaned = g_frames;
+                        lean += std::clamp(side - lean, -1.0f / 15.0f, 1.0f / 15.0f);
+                        const float most = tune[0] + (tune[1] - tune[0]) * std::clamp((pace - 3.0f) / 15.0f, 0.0f, 1.0f);
+                        const float angle = std::copysign(tune[2] + (most - tune[2]) * std::fabs(lean), side);
+                        // v0.10.74: the stick the game gets is from where the CAR points, not the camera: up goes straight on, and how far it leans is how
+                        // hard it turns. Until now it was worked out from the camera's view, which is the same only while the camera is right behind: with
+                        // the camera still swinging round, or turned by the player, A did nothing at all or D turned far too hard.
+                        const float across = std::sin(angle), ahead = std::cos(angle);
                         pads[0].axes[2] = static_cast<std::uint8_t>(std::clamp(128.0f + across * 127.0f, 0.0f, 255.0f));
                         pads[0].axes[3] = static_cast<std::uint8_t>(std::clamp(128.0f - ahead * 127.0f, 0.0f, 255.0f));
                     } else {
@@ -509,6 +518,8 @@ void latch_pads() {
         // the stick does nothing but aim: the bow swings to the heading it gives from the camera. In the recording he taps Cross some fifteen
         // times and drifts between. Here forward on the stick rows on by itself, stroke after stroke, where the boat points; sideways turns
         // it; back rows it backwards. Cross still gives a stroke of its own.
+        if (static const bool log = std::getenv("PS2_DRIVE_LOG") != nullptr; log && driving && g_frames % 6 == 0)
+            std::fprintf(stderr, "[drive] the game gets stick %d %d buttons %04X; the view's way %.2f %.2f\n", pads[0].axes[2] - 128, pads[0].axes[3] - 128, pads[0].buttons, static_cast<double>(std::bit_cast<float>(ld32(car[1] + 12))), static_cast<double>(std::bit_cast<float>(ld32(car[1] + 44))));
         bool boat = false;
         {
             static bool was_boat = false;
@@ -2397,12 +2408,21 @@ std::atomic<float> g_orbit_turn{0.0f};
 std::atomic<float> g_orbit_lift{0.0f};
 std::atomic<bool> g_orbit_back{false};   // v0.10.72: the zoom is to be taken back (a click of the wheel)
 std::atomic<float> g_orbit_zoomed{0.0f}; // how much of the distance is the wheel's (a log), as long as the game keeps the distance written here
+std::atomic<bool> g_walk_want{false}, g_walk_view{false};   // v0.10.74: walking in first person
+float g_walk_pitch = 0.0f;   // radians, down is positive
+bool g_walk_moved = false;   // the camera's place is his eyes' now
 std::atomic<float> g_orbit_zoom{0.0f};   // v0.10.57: the wheel's zoom waiting for the next step (a log of the distance's scale)
 float word_float(std::uint32_t w) { float f; std::memcpy(&f, &w, 4); return f; }
 std::uint32_t float_word(float f) { std::uint32_t w; std::memcpy(&w, &f, 4); return w; }
 void orbit_call(Cpu &c) {
     const std::uint32_t cam = c.r[2].w[0];   // the delay slot loaded it
+    if (static const bool order = std::getenv("PS2_CAMERA_LOG") != nullptr; order && g_walk_moved) std::fprintf(stderr, "[walk] the follow camera ran on the eyes' place\n");
     if (cam < 0x100000u || cam >= 0x2000000u) return;
+    if (static const bool log = std::getenv("PS2_CAMERA_LOG") != nullptr; log && frame_count() % 4 == 0)   // v0.10.74
+        std::fprintf(stderr, "[camera] frame %llu: at %.2f %.2f %.2f, look %.2f base %.2f, far %.2f (%.2f to %.2f), turn %.3f zoom %.3f\n", static_cast<unsigned long long>(frame_count()), static_cast<double>(word_float(ld32(cam + 0x90u))),
+                     static_cast<double>(word_float(ld32(cam + 0x94u))), static_cast<double>(word_float(ld32(cam + 0x98u))), static_cast<double>(word_float(ld32(cam + g_orbit.look))), static_cast<double>(word_float(ld32(cam + g_orbit.base))),
+                     static_cast<double>(word_float(ld32(cam + g_orbit.height))), static_cast<double>(word_float(ld32(cam + g_orbit.height + 4))), static_cast<double>(word_float(ld32(cam + g_orbit.height + 8))),
+                     static_cast<double>(word_float(c.f[20])), static_cast<double>(g_orbit_zoom.load()));
     c.f[2] = ld32(cam + g_orbit.height);
     const float turn_mouse = g_orbit_turn.exchange(0.0f);
     static bool tested = false;   // (PS2_CAMERA_ZOOM_TEST=step: one wheel zoom at the first step, for tests)
@@ -2410,7 +2430,17 @@ void orbit_call(Cpu &c) {
         tested = true;
         if (const char *t = std::getenv("PS2_CAMERA_ZOOM_TEST")) g_orbit_zoom.store(static_cast<float>(std::atof(t)));
     }
+    static const int notches = [] { const char *t = std::getenv("PS2_CAMERA_ZOOM_NOTCHES"); return t ? std::atoi(t) : 0; }();   // (v0.10.74: a notch of the wheel every 10 frames, for tests)
+    static int notched = 0;
+    static std::uint64_t notched_at = 0;
+    if (notched < std::abs(notches) && frame_count() >= notched_at + 10) ++notched, notched_at = frame_count(), g_orbit_zoom.store(notches < 0 ? -0.12f : 0.12f);
     float zoom = g_orbit_zoom.exchange(0.0f);
+    if (g_walk_view.load(std::memory_order_relaxed)) {   // v0.10.74: his own eyes: the turn tilts them, the camera behind stays where it is
+        const float s = word_float(c.f[20]);
+        g_walk_pitch = std::clamp(g_walk_pitch + (std::isfinite(s) ? s * 0.25f : 0.0f) + turn_mouse, -1.35f, 1.35f);
+        c.f[20] = 0;
+        return;
+    }
     if (!g_orbit_on.load(std::memory_order_relaxed)) return;
     const float step = word_float(c.f[20]);
     const float turn = (std::isfinite(step) ? step * 0.25f : 0.0f) + turn_mouse;
@@ -2427,7 +2457,10 @@ void orbit_call(Cpu &c) {
     static float written = 0.0f;   // (the game made its own distance again: a new camera, a door)
     if (std::fabs(game_dist - written) > 0.05f) g_orbit_zoomed = 0.0f;
     if (take_back) zoom = -g_orbit_zoomed.load(std::memory_order_relaxed);
-    const float dist = zoom == 0.0f ? game_dist : take_back ? game_dist * std::exp(zoom) : std::clamp(game_dist * std::exp(zoom), std::min(game_dist, 1.5f), std::max(game_dist, 12.0f));
+    // v0.10.74 (a recording: "zooming out the camera bugs out"): the game keeps this distance (+0x35C) at 10 or less, and at 10 its height code
+    // lowers the aim 0.1 a step down to -3.2: the camera went under the floor and stayed there. The wheel stops before that (it was 12).
+    constexpr float kFarthest = 9.0f;
+    const float dist = zoom == 0.0f ? game_dist : take_back ? game_dist * std::exp(zoom) : std::clamp(game_dist * std::exp(zoom), std::min(game_dist, 1.5f), std::max(game_dist, kFarthest));
     const float now = std::atan2(over, along);
     const float low = -std::asin(std::min(1.2f / dist, 0.99f));
     float want = now + turn;
@@ -2526,7 +2559,8 @@ float g_first_ahead = 0.22f, g_first_down = 0.04f;
 // Leaving, the head stays folded for 2 steps while the camera pulls out of it. PS2_FIRST_HEAD_DELAY = steps (default 5).
 std::atomic<std::uint32_t> g_first_steps{0}, g_first_after{0};
 bool first_head_folded() {
-    if (!first_view_now()) return g_first_after.load(std::memory_order_relaxed) > 0;
+    if (walk_view_now()) return true;
+    if (!game_first_view()) return g_first_after.load(std::memory_order_relaxed) > 0;
     static std::uint32_t delay = 0xFFFFFFFFu;
     if (delay == 0xFFFFFFFFu) {
         delay = 5;
@@ -2563,7 +2597,7 @@ void first_head_motion() {
     for (int k = 0; k < 3; ++k) g_eye_add[k] = std::clamp((h[k] - g_eye_mean[k]) * 0.85f, -0.25f, 0.25f);
 }
 void first_body_eye() {
-    if (!g_first_body.load(std::memory_order_relaxed) || !first_view_now()) { g_eye_frame = 0; return; }
+    if (!g_first_body.load(std::memory_order_relaxed) || !game_first_view()) { g_eye_frame = 0; return; }
     first_head_motion();
     static bool parsed = false;
     if (!parsed) {
@@ -2585,6 +2619,140 @@ void first_body_eye() {
     written[0] = float_word(px + dx / len * g_first_ahead + g_eye_add[0]), written[1] = float_word(py + g_first_down + g_eye_add[1]),
     written[2] = float_word(pz + dz / len * g_first_ahead + g_eye_add[2]);
     for (std::uint32_t k = 0; k < 3; ++k) st32(cam + 0x160u + 4u * k, written[k]);
+}
+// v0.10.74: walking in first person. The game's own first-person view stops him: the left stick looks round. Here the game stays in its follow
+// camera, so he walks, runs and climbs as always, along the camera's direction; after the camera's step its place goes to his eyes and
+// its direction to the eyes' own tilt (g_walk_pitch), and before the next step the game's place and direction are put back, so its
+// camera never notices. The eyes: his head bone's place from his feet, eased over a tenth of a second (a run's bob would shake the
+// view), a little ahead. His body is left out while it faces more than about 80 degrees away (walking backwards he turns round).
+float g_walk_kept[6] = {}, g_walk_eye[3] = {};
+std::uint32_t g_walk_wrote[6] = {}, g_walk_cam = 0;
+std::uint64_t g_walk_frame = 0;
+std::uint32_t walk_word(std::uint32_t cam, std::uint32_t k) { return cam + (k < 3 ? 0x160u + 4u * k : 0x1B0u + 4u * (k - 3)); }
+// v0.10.74 (a recording: "add the feature to show the driver and passenger inside the taxi, looks like a optimization to hide the models with a
+// darker screen glass and make the models black"): so it is. The taxi's block (the vehicle word 0x48FC3C) has its people's numbers at +0x2E0
+// and a flat black figure for each seat; its step 0x283BF0 shows the real people and the cabin's fine parts (wheel, gauges, meter) only for a
+// view from inside: bit 2 of +0x28AC (the game's own look round the cabin) or bit 3 (set by nothing seen so far), the black figures otherwise.
+// With clear windows, or from the driver's seat, bit 3 is set while driving. The glass: gs/gpu/gpu.cpp, car_glass.
+void car_people() {
+    const std::uint32_t cam = ld32(0x48F4E0u), v = ld32(0x48FC3Cu);
+    if (ld32(0x48F488u) != 21u || cam < 0x100000u || cam >= 0x2000000u || ld32(cam + 0x3ECu) != 17u || v < 0x100000u || v >= 0x1FF0000u || ld32(v) != 0x48FC38u) return;
+    const std::uint32_t was = ld32(v + 0x28ACu), now = (was & ~8u) | (walk_view_now() || g_car_windows.load(std::memory_order_relaxed) ? 8u : 0u);
+    if (now != was) st32(v + 0x28ACu, now);
+    // from the seat: the glare of the two headlights (cards of light, one behind the other) is seen from behind and piles up to a white block.
+    // The game fades it out for its own look round the cabin (0x280340); here its brightness is held under 0, which the step makes 0.
+    if (walk_view_now())
+        for (const std::uint32_t lamp : {0x6130u, 0x6700u})
+            if (const std::uint32_t kind = ld32(v + lamp + 0x28Cu) & 0xFFu; kind == 0x13u || kind == 0x14u) st32(v + lamp + 0x5CCu, float_word(-1.0f));
+    if (static const bool log = std::getenv("PS2_CAMERA_LOG") != nullptr; log && frame_count() % 15 == 0)
+        std::fprintf(stderr, "[car] frame %llu: %X -> %X, lamps' glare %.2f %.2f\n", static_cast<unsigned long long>(frame_count()), was, now, static_cast<double>(word_float(ld32(v + 0x66FCu))), static_cast<double>(word_float(ld32(v + 0x6CCCu))));
+}
+std::uint32_t g_seat_block[0x200 / 4] = {};   // (from the driver's seat: the game's whole camera block, its first 0x200 bytes: the driving camera keeps more
+bool g_seat_kept = false;                     // copies of its direction than the one after him on foot, and swung round after the driver's glance)
+void walk_view_before() {
+    if (!g_walk_moved) return;
+    g_walk_moved = false;
+    if (g_seat_kept) {
+        g_seat_kept = false;
+        if (ld32(g_walk_cam + 0x3ECu) == 17u) {
+            for (std::uint32_t k = 0; k < 0x200u / 4u; ++k) if (ld32(g_walk_cam + 4u * k) != g_seat_block[k]) st32(g_walk_cam + 4u * k, g_seat_block[k]);
+            for (const std::uint32_t copy : {0x90u, 0xD0u})   // (made of the place when the picture was: of the game's own)
+                for (std::uint32_t k = 0; k < 3; ++k) st32(g_walk_cam + copy + 4u * k, float_word(g_walk_kept[k]));
+            return;
+        }
+    }
+    for (std::uint32_t k = 0; k < 6; ++k)
+        if (ld32(walk_word(g_walk_cam, k)) == g_walk_wrote[k]) st32(walk_word(g_walk_cam, k), float_word(g_walk_kept[k]));
+    for (const std::uint32_t copy : {0x90u, 0xD0u})   // (the places the next step starts from: copies the game made of the one written here)
+        for (std::uint32_t k = 0; k < 3; ++k)
+            if (ld32(g_walk_cam + copy + 4u * k) == g_walk_wrote[k]) st32(g_walk_cam + copy + 4u * k, float_word(g_walk_kept[k]));
+}
+// the taxi's own lean (rows of its frame: +0x40 down, +0x50 its front): the cabin leans with it on a slope, so does the eye in it
+void seat_frame(std::uint32_t ch, float down[3], float nose[3]) {
+    const std::uint32_t v = ld32(0x48FC3Cu);
+    if (v < 0x100000u || v >= 0x1FF0000u || ld32(v) != 0x48FC38u) return;
+    float d[3], n[3];
+    for (std::uint32_t k = 0; k < 3; ++k) d[k] = word_float(ld32(v + 0x40u + 4u * k)), n[k] = word_float(ld32(v + 0x50u + 4u * k));
+    const float ld = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), ln = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    const float same = n[0] * word_float(ld32(ch + 0x70u)) + n[2] * word_float(ld32(ch + 0x78u));
+    if (!(ld > 0.9f && ld < 1.1f && ln > 0.9f && ln < 1.1f && d[1] > 0.3f && same > 0.3f)) return;
+    for (int k = 0; k < 3; ++k) down[k] = d[k] / ld, nose[k] = n[k] / ln;
+}
+constexpr float kSeatSide = 1.0f;   // the right stick to the right: right
+void walk_view_after() {
+    static const bool test = std::getenv("PS2_WALK_VIEW") != nullptr;   // (=1: always on, for tests)
+    const std::uint32_t cam = ld32(g_first_look.pointer ? g_first_look.pointer : 0x48F4E0u), id = ld32(kFirstBodyPlayer);
+    const std::uint32_t ch = id < 8u ? ld32(kFirstBodyTable + 4u * id) : 0u;
+    const bool was = g_walk_view.load(std::memory_order_relaxed);
+    float head[3];
+    const bool seat = cam >= 0x100000u && cam < 0x2000000u && ld32(cam + 0x3ECu) == 17u;   // (driving: the taxi's own camera)
+    const bool on = (test || g_walk_want.load(std::memory_order_relaxed)) && cam >= 0x100000u && cam < 0x2000000u && (seat || ld32(cam + 0x3ECu) == 0u) && ch >= 0x100000u && ch < 0x2000000u &&
+                    ms_since_cinema_bars() > 1000 && hero_head_place(head);
+    g_walk_view = on;
+    if (static const bool why = std::getenv("PS2_CAMERA_LOG") != nullptr; why && !on && (test || g_walk_want.load(std::memory_order_relaxed)) && frame_count() % 30 == 0)
+        std::fprintf(stderr, "[walk] not now: camera %X mode %u, hero %u at %X, bars %lld ms ago, head %d\n", cam, cam >= 0x100000u && cam < 0x2000000u ? ld32(cam + 0x3ECu) : 99u, id, ch, static_cast<long long>(ms_since_cinema_bars()), hero_head_place(head) ? 1 : 0);
+    if (!on) {
+        if (was) g_first_after = 2u, st32(ch + kFirstBodyFade, 0x3F800000u);
+        return;
+    }
+    float at[3], was_dir[3], seat_up[3] = {0.0f, 1.0f, 0.0f}, seat_nose[3] = {};
+    for (std::uint32_t k = 0; k < 3; ++k) at[k] = word_float(ld32(ch + 0x40u + 4u * k)), was_dir[k] = word_float(ld32(cam + 0x1B0u + 4u * k));
+    const float flat = std::sqrt(was_dir[0] * was_dir[0] + was_dir[2] * was_dir[2]);
+    if (!std::isfinite(flat) || flat < 1e-3f) return;
+    const std::uint64_t now = frame_count();
+    const float dt = g_walk_frame && now > g_walk_frame ? std::min(6.0f, static_cast<float>(now - g_walk_frame)) / 60.0f : 0.0f;
+    const float k_ease = !was ? 1.0f : 1.0f - std::exp(-dt / 0.1f);
+    g_walk_frame = now;
+    if (!was) g_walk_pitch = 0.0f;
+    if (seat) {
+        // the driver's seat: the view goes with the car (it was along the camera behind it), turned by his glance: the right stick or the
+        // mouse, up to 110 degrees aside; let go, his eyes come back to the road once the car rolls
+        static float glance = 0.0f, tilt = 0.0f, rest = 0.0f, pace = 0.0f, place[2] = {};
+        if (!was) glance = tilt = rest = 0.0f;
+        const auto axis = [](int v) { return std::abs(v) < 20 ? 0.0f : std::clamp(static_cast<float>(v) / 127.0f, -1.0f, 1.0f); };
+        const float x = axis(g_seat_look[0].load()), y = axis(g_seat_look[1].load());
+        const float d = std::hypot(at[0] - place[0], at[2] - place[1]);
+        if (dt > 0.0f && d < 3.0f) pace += (d / dt - pace) * 0.1f;
+        place[0] = at[0], place[1] = at[2];
+        glance = std::clamp(glance + x * 2.6f * dt, -1.92f, 1.92f), tilt = std::clamp(tilt + y * 1.5f * dt, -0.6f, 0.8f);
+        rest = x != 0.0f || y != 0.0f ? 0.0f : rest + dt;
+        if (rest > 0.7f && pace > 2.0f) glance *= std::exp(-dt / 0.25f), tilt *= std::exp(-dt / 0.25f);
+        float nose[3] = {word_float(ld32(ch + 0x70u)), word_float(ld32(ch + 0x74u)), word_float(ld32(ch + 0x78u))};
+        seat_frame(ch, seat_up, nose);
+        const float yaw = std::atan2(nose[0], nose[2]) + glance * kSeatSide;
+        was_dir[0] = std::sin(yaw) * flat, was_dir[2] = std::cos(yaw) * flat;
+        g_walk_pitch = tilt + 0.06f + std::asin(std::clamp(nose[1], -0.7f, 0.7f)) * std::cos(glance);   // (uphill he looks uphill)
+        for (int k = 0; k < 3; ++k) seat_nose[k] = nose[k];
+    }
+    for (int k = 0; k < 3; ++k) g_walk_eye[k] += (head[k] - at[k] - g_walk_eye[k]) * k_ease;
+    const float fx = was_dir[0] / flat, fz = was_dir[2] / flat, cp = std::cos(g_walk_pitch), sp = std::sin(g_walk_pitch);
+    static float ahead = 0.16f, up = 0.10f;   // (PS2_WALK_EYE)
+    static const bool tuned = [] { const char *v = std::getenv("PS2_WALK_EYE"); return v && std::sscanf(v, "%f,%f", &ahead, &up) == 2; }();
+    (void)tuned;
+    float next[6] = {at[0] + g_walk_eye[0] + fx * ahead, at[1] + g_walk_eye[1] - up, at[2] + g_walk_eye[2] + fz * ahead, fx * cp, sp, fz * cp};
+    if (seat) {   // where the game's own look round the cabin puts it: 1.09 m over the seat, 16 cm ahead (along the car, not the glance); a little of his head's motion
+        static float mean = 0.0f;
+        mean = was ? mean + (g_walk_eye[1] - mean) * std::min(1.0f, dt / 1.5f) : g_walk_eye[1];
+        const float high = 1.09f - std::clamp((g_walk_eye[1] - mean) * 0.5f, -0.05f, 0.05f);
+        for (int k = 0; k < 3; ++k) next[k] = at[k] - seat_up[k] * high + seat_nose[k] * 0.16f;
+    }
+    if (seat) {
+        for (std::uint32_t k = 0; k < 0x200u / 4u; ++k) g_seat_block[k] = ld32(cam + 4u * k);
+        g_seat_kept = true;
+    }
+    for (std::uint32_t k = 0; k < 6; ++k) {
+        g_walk_kept[k] = word_float(ld32(walk_word(cam, k)));
+        g_walk_wrote[k] = float_word(next[k]);
+        st32(walk_word(cam, k), g_walk_wrote[k]);
+    }
+    g_walk_cam = cam, g_walk_moved = true;
+    // the body: shown while it faces about the way he looks
+    const float yaw = std::atan2(word_float(ld32(ch + 0x70u)), word_float(ld32(ch + 0x78u))), turned = std::cos(yaw - std::atan2(fx, fz));
+    static const bool log = std::getenv("PS2_CAMERA_LOG") != nullptr;
+    if (log && now % 3 == 0) std::fprintf(stderr, "[walk] frame %llu: hero %.2f %.2f %.2f eye %.2f %.2f %.2f facing %.2f view %.2f, the game's camera %.2f %.2f %.2f dir %.2f %.2f %.2f pivot %.2f %.2f %.2f near %.2f %.2f %.2f\n", static_cast<unsigned long long>(now), at[0], at[1], at[2], next[0], next[1], next[2], yaw, std::atan2(fx, fz), g_walk_kept[0], g_walk_kept[1], g_walk_kept[2], g_walk_kept[3], g_walk_kept[4], g_walk_kept[5],
+        word_float(ld32(cam + 0x310u)), word_float(ld32(cam + 0x314u)), word_float(ld32(cam + 0x318u)), word_float(ld32(cam + 0x90u)), word_float(ld32(cam + 0x94u)), word_float(ld32(cam + 0x98u)));
+    const float shown = g_first_body.load(std::memory_order_relaxed) ? std::clamp((turned - 0.1f) * 4.0f, 0.0f, 1.0f) : 0.0f;
+    st32(ch + kFirstBodyFade, float_word(shown));
 }
 // v0.10.33: noclip's camera in cutscenes (host/window.cpp gives the sticks). While a scene plays the hero is the scene's, so noclip
 // flies the camera instead: after the camera's step its place (+0x160) gets an offset that the left stick moves along where it
@@ -2712,7 +2880,34 @@ bool first_look_available() {
 }
 bool first_view_available() { return g_first_look.set; }
 // v0.10.32: the first-person view is on (the active camera block's mode is 1), with or without [First-person look] in the build
-bool first_view_now() {
+bool follow_camera_now() {
+    const std::uint32_t cam = ld32(0x48F4E0u);
+    const std::uint32_t block = cam >= 0x100000u && cam < 0x2000000u ? cam : 0x5FD7D0u;   // (the pointer is 0 between the game's camera steps)
+    return ld32(block + 0x3ECu) == 0u && ms_since_cinema_bars() > 1000;
+}
+void set_walk_view(bool on) { g_walk_want = on; }
+bool walk_view_now() { return g_walk_view.load(std::memory_order_relaxed); }
+bool first_view_now() { return walk_view_now() || game_first_view(); }
+namespace {
+std::mutex g_seen_lock;
+float g_seen_view[6] = {};
+std::uint64_t g_seen_at = 0;
+void view_seen() {   // (the game's thread, at the end of the camera's step)
+    const std::uint32_t cam = ld32(0x48F4E0u), id = ld32(0x48F3E4u), ch = id < 235u ? ld32(0x5EAC80u + 4u * id) : 0u;
+    if (cam < 0x100000u || cam >= 0x2000000u || ch < 0x100000u || ch >= 0x2000000u) return;
+    std::lock_guard<std::mutex> hold(g_seen_lock);
+    for (std::uint32_t k = 0; k < 3; ++k) g_seen_view[k] = word_float(ld32(cam + 0x1B0u + 4u * k)), g_seen_view[3 + k] = word_float(ld32(ch + 0x40u + 4u * k));
+    g_seen_at = frame_count();
+}
+}  // namespace
+void view_seen_now() { view_seen(); }
+bool camera_view(float dir[3], float hero[3]) {
+    std::lock_guard<std::mutex> hold(g_seen_lock);
+    if (!g_seen_at || frame_count() > g_seen_at + 30u) return false;
+    for (int k = 0; k < 3; ++k) dir[k] = g_seen_view[k], hero[k] = g_seen_view[3 + k];
+    return true;
+}
+bool game_first_view() {
     if (!g_first_look.set) return false;
     const std::uint32_t cam = ld32(g_first_look.pointer);
     return cam >= 0x100000u && cam < 0x2000000u && ld32(cam + g_first_look.mode) == 1u;
@@ -3095,11 +3290,100 @@ void draw_lines(Cpu &c) {
         }
     call5(c, 0x330530u);
 }
+// v0.10.74: the view for depth of field and motion blur (ps2/video.hpp set_post_view), once a step, after the camera's: the
+// world-to-screen matrix (0x5FD690) of this step and the last one, and where the hero stands in the picture
+bool invert_view(const float *m, double *out) {
+    double a[4][8];
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 8; ++j) a[i][j] = j < 4 ? m[i * 4 + j] : (j - 4 == i ? 1.0 : 0.0);
+    for (int c = 0; c < 4; ++c) {
+        int p = c;
+        for (int r = c + 1; r < 4; ++r) if (std::fabs(a[r][c]) > std::fabs(a[p][c])) p = r;
+        if (std::fabs(a[p][c]) < 1e-12) return false;
+        if (p != c) for (int j = 0; j < 8; ++j) std::swap(a[p][j], a[c][j]);
+        const double d = a[c][c];
+        for (int j = 0; j < 8; ++j) a[c][j] /= d;
+        for (int r = 0; r < 4; ++r) {
+            if (r == c) continue;
+            const double f = a[r][c];
+            if (f != 0.0) for (int j = 0; j < 8; ++j) a[r][j] -= f * a[c][j];
+        }
+    }
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) out[i * 4 + j] = a[i][j + 4];
+    return true;
+}
+void post_view_step() {
+    if (!post_effect(1) && !post_effect(2) && ambient_occlusion() <= 0) return;
+    const std::uint32_t matrix = g_camera_frame.matrix;
+    if (!matrix) return;
+    static float last[16] = {};
+    static std::uint64_t last_frame = 0;
+    float m[16], back[16] = {}, hero[5] = {};
+    for (int i = 0; i < 16; ++i) m[i] = word_float(ld32(matrix + 4u * static_cast<std::uint32_t>(i)));
+    const std::uint64_t now = frame_count();
+    double inv[16];
+    const bool can = invert_view(m, inv);
+    for (int i = 0; i < 4; ++i) back[i * 5] = 1.0f;   // (no move)
+    if (can && now > last_frame && now - last_frame < 12) {
+        double d[16], moved = 0.0;
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) {
+                d[r * 4 + c] = 0.0;
+                for (int k = 0; k < 4; ++k) d[r * 4 + c] += inv[r * 4 + k] * last[k * 4 + c];
+            }
+        // how far the picture's middle went, 8 metres away: more than a third of the picture is a cut, not a turn
+        const double at[4] = {2048.0, 2048.0, 16384.0, 1.0};
+        double h[4] = {};
+        for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) h[c] += at[r] * d[r * 4 + c];
+        moved = std::fabs(h[3]) > 1e-12 ? std::hypot(h[0] / h[3] - at[0], h[1] / h[3] - at[1]) : 1e9;
+        if (std::isfinite(moved) && moved < 210.0) for (int i = 0; i < 16; ++i) back[i] = static_cast<float>(d[i]);
+    }
+    const float seconds = last_frame && now > last_frame ? static_cast<float>(std::min<std::uint64_t>(now - last_frame, 6)) / (g_options.pal ? 50.0f : 60.0f) : 1.0f / 30.0f;
+    std::memcpy(last, m, sizeof last), last_frame = now;
+    const std::uint32_t id = ld32(kFirstBodyPlayer), ch = id < 8u ? ld32(kFirstBodyTable + 4u * id) : 0u;
+    if (!first_view_now() && ch >= 0x100000u && ch < 0x2000000u) {
+        const float w[2][3] = {{word_float(ld32(ch + 0x40u)), word_float(ld32(ch + 0x44u)) - 0.9f, word_float(ld32(ch + 0x48u))}, {0, 0, 0}};
+        float h[2][4];
+        for (int p = 0; p < 2; ++p)
+            for (int c = 0; c < 4; ++c) h[p][c] = w[0][0] * m[c] + (w[0][1] + (p ? 1.0f : 0.0f)) * m[4 + c] + w[0][2] * m[8 + c] + m[12 + c];
+        if (h[0][3] > 1e-4f && h[1][3] > 1e-4f) {
+            const float z = h[0][2] / h[0][3], metre = std::hypot(h[1][0] / h[1][3] - h[0][0] / h[0][3], h[1][1] / h[1][3] - h[0][1] / h[0][3]);
+            hero[0] = h[0][0] / h[0][3], hero[1] = h[0][1] / h[0][3], hero[2] = z > 64.0f ? 131072.0f / z : 0.0f;
+            const float across = std::max(metre, 131072.0f / std::max(z, 64.0f) > 0.0f ? std::min(600.0f, 320.0f / std::max(hero[2], 0.5f)) : 0.0f);
+            hero[3] = across * 0.9f, hero[4] = across * 1.25f;
+        }
+    }
+    float horizon = 0.0f;   // (a point infinitely far along the ground, where the camera looks)
+    if (const std::uint32_t cam = ld32(g_camera_frame.pointer); cam >= 0x100000u && cam < 0x2000000u) {
+        const float dx = word_float(ld32(cam + 0x1B0u)), dz = word_float(ld32(cam + 0x1B8u)), hw = dx * m[3] + dz * m[11];
+        if (std::fabs(hw) > 1e-6f) horizon = (dx * m[1] + dz * m[9]) / hw;
+        if (!std::isfinite(horizon)) horizon = 0.0f;
+    }
+    static const bool log = std::getenv("PS2_POST_LOG") != nullptr;
+    if (log) std::fprintf(stderr, "[post] view of frame %llu: hero at %.0f %.0f, %.2f m, %.0f x %.0f, step %.4f s, horizon %.0f\n", static_cast<unsigned long long>(now), hero[0], hero[1], hero[2], hero[3], hero[4], seconds, horizon);
+    set_post_view(back, hero, seconds, horizon);
+}
 void layer_call(Cpu &c) {
     const std::uint32_t back = c.r[31].w[0];
     // v0.10.29: the pause box's PC rows written here too, before the box runs: they were written only from the follow camera's step
     // (host call of [Orbit camera]), which does not run in every place (a new game's first scenes, fixed cameras): there the box had
     // the patched list unwritten, no PC rows, and EXIT (checked on the last row) did nothing
+    post_view_step();     // v0.10.74
+    if (static const bool log = std::getenv("PS2_CAMERA_LOG") != nullptr; log && frame_count() % 15 == 0) {   // v0.10.74: the view's kind (17 driving), place and way
+        const std::uint32_t cam = ld32(0x48F4E0u), id = ld32(0x48F3E4u), ch = id < 8u ? ld32(0x5EAC80u + 4u * id) : 0u;
+        const auto f = [](std::uint32_t a) { return static_cast<double>(word_float(ld32(a))); };
+        if (cam >= 0x100000u && cam < 0x2000000u && ch >= 0x100000u && ch < 0x2000000u)
+{
+            float vm[16]; double vi[16];
+            for (int k = 0; k < 16; ++k) vm[k] = word_float(ld32(g_camera_frame.matrix + 4u * static_cast<std::uint32_t>(k)));
+            if (invert_view(vm, vi)) std::fprintf(stderr, "[view] the picture's own eye %.2f %.2f %.2f; +90 %.2f %.2f %.2f +D0 %.2f %.2f %.2f, kind %u %u\n", vi[8] / vi[11], vi[9] / vi[11], vi[10] / vi[11], f(cam + 0x90u), f(cam + 0x94u), f(cam + 0x98u), f(cam + 0xD0u), f(cam + 0xD4u), f(cam + 0xD8u), ld32(cam + 0x400u), ld32(cam + 0x3F0u));
+            std::fprintf(stderr, "[view] frame %llu: camera %X mode %u at %.2f %.2f %.2f way %.2f %.2f %.2f; hero %.2f %.2f %.2f facing %.2f %.2f fade %.2f\n", static_cast<unsigned long long>(frame_count()), cam, ld32(cam + 0x3ECu),
+                         f(cam + 0x160u), f(cam + 0x164u), f(cam + 0x168u), f(cam + 0x1B0u), f(cam + 0x1B4u), f(cam + 0x1B8u), f(ch + 0x40u), f(ch + 0x44u), f(ch + 0x48u), f(ch + 0x70u), f(ch + 0x78u), f(ch + 0x10Cu));
+            }
+    }
+    car_people();
+    walk_view_before();   // v0.10.74: after the picture, before the player's step (which runs the follow camera from its last place)
     pause_rows::write();
     call(c, g_layer.original, 1);
     if (guest_unwound(c)) return;   // v0.10.32: the box's code switched threads (a crash: see guest_unwound)
@@ -3311,7 +3595,9 @@ void shadow_eye_tilt() {
     st32(rb + 0x200u, float_word(dx / l)), st32(rb + 0x204u, float_word(1.0f / l)), st32(rb + 0x208u, float_word(dz / l)), st32(rb + 0x20Cu, 0);
     st32(rb + 0x21Cu, 1u), st32(rb + 0x24Cu, float_word(1.0f));
 }
+struct ViewSeen { ~ViewSeen() { ps2::view_seen_now(); } };
 void camera_frame_call(Cpu &c) {
+    const ViewSeen seen;   // (however it ends)
     if (g_camera_frame.matrix && motion_wanted()) {   // v0.10.5: frame generation: the matrix the pictures before this step used
         // the matrix, the hero's limbs (how many, then each: its number, both ends, its radius), then every character's bones
         // (how many, then kBoneFloats each: see all_bones_world)
@@ -3325,7 +3611,7 @@ void camera_frame_call(Cpu &c) {
         frame_step(m.data(), static_cast<int>(m.size()));
     }
     const std::uint32_t back = c.r[31].w[0];
-    if (first_view_now()) {
+    if (game_first_view()) {
         first_body_show();   // v0.10.32: also here, for a build made before [First-person look]
         const std::uint32_t n = g_first_steps.load(std::memory_order_relaxed);
         if (n < 1000) g_first_steps = n + 1;
@@ -3339,9 +3625,11 @@ void camera_frame_call(Cpu &c) {
     free_camera_check(c);   // v0.10.13: Fixed cameras: OFF where the camera never blends (see free_camera_check)
     if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
+    walk_view_before();   // v0.10.74
     call(c, g_camera_frame.step, 1);
     if (guest_unwound(c)) return;
     c.r[31].sd[0] = static_cast<std::int32_t>(back);
+    walk_view_after();
     first_body_eye();   // v0.10.32
     shadow_light_tilt();   // v0.10.46
     fly_camera();       // v0.10.33
@@ -3354,7 +3642,7 @@ void camera_frame_call(Cpu &c) {
         c.r[31].sd[0] = static_cast<std::int32_t>(back);
     }
     const float lift = g_orbit_lift.load(std::memory_order_relaxed);
-    if (lift <= 0.0f) return;
+    if (lift <= 0.0f || walk_view_now()) return;
     const std::uint32_t cam = ld32(g_camera_frame.pointer);
     if (cam < 0x100000u || cam >= 0x2000000u) return;
     if (!g_orbit_on.load(std::memory_order_relaxed) || ld32(cam + g_camera_frame.mode) != 0 || ms_since_cinema_bars() < 1000) {
@@ -4229,11 +4517,12 @@ std::vector<float> shadow_copy() {
     return g_shadow_caps;
 }
 bool hero_head_place(float out[3]) {   // (v0.10.41: the first-person eye) the player's head bone in the world
+    // (v0.10.74: by walking the model's list: Amber's has 50 bones, her skirt, and the test for the men's 48 left her without)
     const std::uint32_t pid = ld32(g_head.player);
     if (pid > 7u) return false;
-    std::uint32_t sb[48] = {};
-    if (!model_bones(ld32(g_head.table + 4u * pid), sb)) return false;
-    const std::uint32_t b = sb[g_head.index < 48 ? g_head.index : 0];
+    const std::uint32_t ch = ld32(g_head.table + 4u * pid), model = in_ram(ch) ? ld32(ch + g_head.model) : 0u;
+    std::uint32_t b = in_ram(model) ? ld32(model + 4u) : 0u;
+    for (std::uint32_t k = 0; k < g_head.index && in_ram(b); ++k) b = ld32(b + 4u);
     if (!in_ram(b)) return false;
     for (int k = 0; k < 3; ++k) out[k] = word_float(ld32(b + 0x40u + 4u * static_cast<std::uint32_t>(k)));
     return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
@@ -6846,6 +7135,8 @@ void add_camera_orbit_turn(float radians) {
 void latch_pads_now() { latch_pads(); }
 void set_drive_back(bool on) { g_drive_back = on; }   // v0.10.32 (latch_pads)
 void set_boat_steer(bool on) { g_boat_steer = on; }   // v0.10.68
+void set_car_windows(bool clear) { g_car_windows = clear; }   // v0.10.74
+bool car_windows_clear() { return g_car_windows.load(std::memory_order_relaxed); }
 void set_drive_steer(bool on) { g_drive_steer = on; }   // v0.10.33
 bool drive_steer_available() { const char *v = std::getenv("PS2_DRIVE_CAR"); return v && *v; }
 bool drive_back_available() { const char *v = std::getenv("PS2_DRIVE_BACK"); return v && *v; }

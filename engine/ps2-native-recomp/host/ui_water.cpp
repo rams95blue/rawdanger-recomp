@@ -209,6 +209,12 @@ void take_out(const std::uint8_t *from) {
     g_on_sheet = Pool{}, g_sheet.beads.clear();
     g_mean = sum / (kGrid * kGrid), g_sheet.any = true, g_dirty = true, ++g_sheet.serial;
 }
+void rub(float keep) {
+    std::lock_guard<std::mutex> hold(g_lock);
+    for (float &v : g_sheet.stain) v *= keep;
+    g_dirty = true, ++g_sheet.serial;
+}
+void shuffle(unsigned seed) { std::lock_guard<std::mutex> hold(g_lock); g_random.seed(seed); }
 void wipe() {   // v0.10.72: the marks gone, the water as it is
     std::lock_guard<std::mutex> hold(g_lock);
     g_sheet.stain.fill(0.0f), g_dirty = true, ++g_sheet.serial;

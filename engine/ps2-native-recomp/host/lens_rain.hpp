@@ -10,7 +10,7 @@ void set_splashes(bool on);  // v0.10.66: also from water near the camera
 std::string water_text();    // what water is near, for Settings > Debug
 std::string near_text();     // v0.10.66: the game's effects near the camera, and what they do to the lens
 // v0.10.68: what the weather does to the player's things (0 ... 1): wet, snow lying on them, a fire's warmth, how wet they have been
-struct UiFeel { float wet, snow, warm, was, ice, grime; };   // (v0.10.69: ice on them, dust and soot)
+struct UiFeel { float wet, snow, warm, was, ice, grime; unsigned pattern = 0; };   // (v0.10.74: which pattern of dust and snow)   // (v0.10.69: ice on them, dust and soot)
 UiFeel ui_feel();
 void set_ui_weather(bool on);
 void set_dirt(int pace);     // v0.10.72: the map's dirt and stains go: 0 never, 1 slowly, 2 sooner, 3 quickly

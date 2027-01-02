@@ -39,7 +39,8 @@ Hold Triangle (Right Mouse, V) and the left stick or the mouse looks around. Set
 
 ## Driving
 
-The taxi steers the way the hero walks: the stick gives the way to go, seen from the camera. On the PS2, pulling the stick
+The stick steers the taxi from where the car points: how far it leans to a side is how hard it turns (under some 30 degrees: not at all).
+(Until v0.10.74 this page said "seen from the camera"; measured, the camera has no part in it.) On the PS2, pulling the stick
 back turns the car round; its brake and reverse is Square (F): held, the car brakes, stops, then backs up.
 
 - **Stick back reverses the car** (Settings > Controls, keys.ini `drive_back = on`, on by default, v0.10.32): while driving,
@@ -51,7 +52,11 @@ back turns the car round; its brake and reverse is Square (F): held, the car bra
   is only one, and the stick turns the bow to where it points from the camera. Cross still gives a stroke of its own.
 - **Car steering** (Settings > Controls, keys.ini `drive_steer = on`, on by default, v0.10.33; quicker since v0.10.72): W is the gas (the game's
   Cross), A / D turn from where the car points (it keeps turning while held), S brakes and reverses; neither A nor D: straight
-  on. `off`: the PS2's way, the stick picks the way to go seen from the camera.
+  on. `off`: the PS2's way, Cross is the gas and the stick steers. v0.10.74: A and D turn the same whatever the camera does; before, a camera
+  still swinging round could take the turn away or double it. A key leans the stick over a quarter of a second.
+- **Driving view** (Settings > Camera, keys.ini `drive_view = outside | seat`, outside by default, v0.10.74): X (L3, the left stick pressed) switches
+  while driving. From the seat the mouse or the right stick turns his head, and his eyes come back to the road once the car rolls. The
+  field of view is the first-person one and 20 degrees more.
 
 ## The pause box and the mouse
 

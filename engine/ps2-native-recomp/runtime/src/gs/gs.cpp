@@ -1684,7 +1684,8 @@ std::atomic<int> g_ao{[] { const char *v = std::getenv("PS2_AO"); return v ? std
 enum PostEffect { kPostBloom, kPostDof, kPostMotion, kPostGrade, kPostContact, kPostShadow, kPostEffects };
 std::atomic<int> g_post[kPostEffects] = {};
 std::atomic<std::uint32_t> g_rain[11] = {};   // v0.10.65: the rain in the air (float bits): how hard, time, yaw, pitch, pixels a slope across and down, slant, the camera's place
-std::atomic<std::uint32_t> g_post_motion[2] = {};   // float bits: how far the picture moved since the last game step, game pixels
+std::mutex g_post_view_lock;   // v0.10.74: ps2/video.hpp set_post_view
+struct PostView { bool set = false; float back[16] = {}, hero[5] = {}, seconds = 1.0f / 30.0f, horizon = 0.0f; } g_post_view;
 const bool g_post_env = [] {
     if (const char *v = std::getenv("PS2_POST")) {
         int i = 0;
@@ -1877,6 +1878,12 @@ void run_ao(std::uint32_t zbp, std::uint32_t zpsm) {
                 q[8] = (plain ? 0x8100u : static_cast<std::uint32_t>(std::clamp(amount, 0.0f, 1.0f) * 256.0f)) | n << 16;
             };
             if (wet_on) pack(p, caps, wet, show);
+            {   // v0.10.74: the horizon's line (gs.wgsl ao_level)
+                std::lock_guard<std::mutex> hold(g_post_view_lock);
+                static const bool off = std::getenv("PS2_AO_LEVEL") != nullptr;   // (=0: as before, to compare)
+                if (const float y = g_post_view.horizon - ofy; g_post_view.horizon != 0.0f && std::fabs(y) < 4000.0f && !off)
+                    p[6] |= static_cast<std::uint32_t>((y + 4096.0f) * 8.0f) << 16;
+            }
             gpu::game_ao(p);
             // v0.10.35: the partner's wet look, a pass of its own without the AO (its capsules do not fit beside the player's)
             if (others_wet > 0.01f && others.size() >= 8 && !show) {
@@ -1908,29 +1915,42 @@ void run_post(std::uint32_t zbp, std::uint32_t zpsm) {
         const std::int64_t at = g_bars_ms.load(std::memory_order_relaxed);
         if (at && now_ms() - at < 500) flags |= 2u;
     }
-    float mx = 0.0f, my = 0.0f;
+    PostView view;
+    if (motion || dof) {
+        std::lock_guard<std::mutex> hold(g_post_view_lock);
+        view = g_post_view;
+    }
+    float share = 0.0f, most = motion >= 2 ? 32.0f : 16.0f;
     if (motion) {
-        const std::uint32_t a = g_post_motion[0].load(std::memory_order_relaxed), b = g_post_motion[1].load(std::memory_order_relaxed);
-        std::memcpy(&mx, &a, 4), std::memcpy(&my, &b, 4);
         static const char *forced = std::getenv("PS2_POST_MOTION");   // "DX,DY": a fixed blur, to look at it
-        if (forced && std::strchr(forced, ',')) mx = std::strtof(forced, nullptr), my = std::strtof(std::strchr(forced, ',') + 1, nullptr);
-        const float len = std::hypot(mx, my), most = motion >= 2 ? 32.0f : 16.0f;
-        if (len > most) mx *= most / len, my *= most / len;
-        if (motion == 1) mx *= 0.6f, my *= 0.6f;
-        if (len > 0.75f) flags |= 4u;
+        if (forced && std::strchr(forced, ',')) {
+            view = {};
+            for (int k = 0; k < 4; ++k) view.back[k * 5] = 1.0f;
+            view.back[12] = std::strtof(forced, nullptr), view.back[13] = std::strtof(std::strchr(forced, ',') + 1, nullptr);
+            view.set = true;
+        }
+        // the shutter is open for a 60th of a second (light) or a 30th (strong), whatever a step lasts
+        share = std::clamp((motion >= 2 ? 1.0f / 30.0f : 1.0f / 60.0f) / std::max(view.seconds, 1.0f / 120.0f), 0.1f, 2.0f);
+        if (view.set) flags |= 4u;
     }
     if (grade_look) flags |= 8u;
     if (contact) flags |= 16u;
     if (rain) flags |= 64u;
     if (!flags) return;
     static const bool log = std::getenv("PS2_POST_LOG") != nullptr;
-    if (log) std::fprintf(stderr, "[post] frame %llu flags %X frame bp %X bw %u depth %X psm %02X motion %.1f %.1f thread %zx draws %u\n", static_cast<unsigned long long>(trace::g_frame), flags,
-                          g_scene_bp, g_scene_bw, zbp, zpsm, mx, my, std::hash<std::thread::id>{}(std::this_thread::get_id()) & 0xFFFF, g_ao_draws);
+    if (log) std::fprintf(stderr, "[post] frame %llu flags %X frame bp %X bw %u depth %X psm %02X motion %.2f of a step, hero %.0f %.0f at %.1f m thread %zx draws %u\n", static_cast<unsigned long long>(trace::g_frame), flags,
+                          g_scene_bp, g_scene_bw, zbp, zpsm, share, view.hero[0], view.hero[1], view.hero[2], std::hash<std::thread::id>{}(std::this_thread::get_id()) & 0xFFFF, g_ao_draws);
     std::uint32_t p[64] = {g_scene_bp, g_scene_bw, g_scene_bw * 64u, 448u, zbp, zpsm, 0u, flags};
     p[8] = bloom >= 2 ? 160u : 100u, p[9] = bloom >= 2 ? 160u : 180u;
     p[10] = contact >= 2 ? 200u : 130u;
     p[11] = dof == 2 ? 6u * 16u : 8u * 16u;
-    std::memcpy(&p[12], &mx, 4), std::memcpy(&p[13], &my, 4);
+    {   // v0.10.74: 12 how much of the step is smeared, 13 the longest (game pixels), 32 ... 47 the way back, 48 49 the window's offset, 50 ... 54 the hero, 55 playing
+        const float ofx = static_cast<float>(g_scene_xyoffset & 0xFFFFu) / 16.0f, ofy = static_cast<float>((g_scene_xyoffset >> 32) & 0xFFFFu) / 16.0f;
+        const std::int64_t at = ps2::ms_since_cinema_bars();
+        const float more[8] = {ofx, ofy, view.hero[0] - ofx, view.hero[1] - ofy, view.hero[2], view.hero[3], view.hero[4], at > 500 ? 1.0f : 0.0f};
+        std::memcpy(&p[12], &share, 4), std::memcpy(&p[13], &most, 4);
+        std::memcpy(&p[32], view.back, 64), std::memcpy(&p[48], more, 32);
+    }
     p[14] = static_cast<std::uint32_t>(std::clamp(grade_look, 1, 5)), p[15] = 256u;
     if (rain) std::memcpy(&p[20], fall, sizeof fall);
     gpu::game_post(p);
@@ -2134,11 +2154,15 @@ float g_data[kHead + 6 * kEach] = {};
 std::atomic<int> g_shadows{[] { const char *v = std::getenv("PS2_LAMP_SHADOWS"); return v ? std::atoi(v) : 1; }()};   // v0.10.72: what stands in a lamp's light throws a shadow
 int g_n = 0;
 unsigned g_used = 0;       // lamps already lit in this picture (a bit each)
+// v0.10.74 (a recording: "flashlight blinking?": two officers, one lamp lit twice and the other not for a picture, several times a second): g_used was
+// cleared when news of the lamps came, which with a still camera can be between two lamps of one picture. Now by the picture itself: the
+// lamps' light is laid one after the other, with nothing solid drawn between
+int g_solid = 0;           // solid triangles since the last lamp
 bool g_group = false;      // the strips of a sprite being left out
 void take(const float *d, int n) {
     if (n < kHead || n > static_cast<int>(sizeof g_data / 4)) return;
     std::memcpy(g_data, d, static_cast<std::size_t>(n) * 4);
-    g_n = static_cast<int>(d[16]), g_used = 0;
+    g_n = static_cast<int>(d[16]);
 }
 #ifdef PS2_GPU
 bool inverse(const double (&m)[4][4], double (&o)[4][4]) {
@@ -2169,8 +2193,16 @@ bool step(const State &s, std::uint64_t attr) {
     const bool lamp = (attr & 7u) == 6 && !(attr & 0x10u) && (attr & 0x40u) && fbw >= 8 && ((c.frame >> 24) & 0x3Fu) == 0 &&
                       static_cast<std::uint32_t>(c.frame >> 32) == 0xFF000000u && ((c.test >> 14) & 1u) &&
                       (abcd == (0u | 2u << 2 | 2u << 4 | 1u << 6) || abcd == (1u | 2u << 2 | 0u << 4 | 1u << 6));
-    if (!lamp) { g_group = false; return true; }
+    if (!lamp) {
+        g_group = false;
+        const std::uint32_t kind = static_cast<std::uint32_t>(attr) & 7u;
+        if (kind >= 3u && kind <= 5u && !((c.zbuf >> 32) & 1u) && static_cast<std::uint32_t>(c.frame >> 32) == 0u && ++g_solid > 64) g_used = 0;
+        if (static const bool log = std::getenv("PS2_LAMP_LOG") != nullptr; log && kind == 6u && !(attr & 0x10u) && ((c.test >> 14) & 1u))
+            std::fprintf(stderr, "[lamp] not one: attr %llX alpha %llX test %llX frame %llX colour %u %u %u box %.0f %.0f\n", static_cast<unsigned long long>(attr), static_cast<unsigned long long>(c.alpha), static_cast<unsigned long long>(c.test), static_cast<unsigned long long>(c.frame), s.queue[1].r, s.queue[1].g, s.queue[1].b, s.queue[0].x / 16.0f, s.queue[1].x / 16.0f);
+        return true;
+    }
     if (g_group) return false;   // the next strips
+    g_solid = 0;
     const auto &v = s.queue[1];
     int at = -1;
     // (two rounds: a lamp not lit in this picture yet, then any of that colour, so a picture sent without news of its lamps never falls
@@ -2180,6 +2212,8 @@ bool step(const State &s, std::uint64_t attr) {
         const float *l = g_data + kHead + i * kEach;
         if ((j >= g_n || !(g_used >> i & 1u)) && l[7] == v.r && l[8] == v.g && l[9] == v.b && (l[11] == 2.0f || l[11] == 5.0f)) at = i;
     }
+    if (static const bool log = std::getenv("PS2_LAMP_LOG") != nullptr; log)
+        std::fprintf(stderr, "[lamp] frame %llu: colour %u %u %u alpha %llX -> lamp %d of %d (lit %X)\n", static_cast<unsigned long long>(ps2::frame_count()), v.r, v.g, v.b, static_cast<unsigned long long>(c.alpha), at, g_n, g_used);
     if (at < 0 || ((abcd & 3u) == 0u && fix != 0x80u)) return true;   // not a lamp this knows: the game's way
     const float *l = g_data + kHead + at * kEach;
     double m[4][4], inv[4][4];
@@ -5034,10 +5068,15 @@ bool far_shares(float (&all)[16], float (&top)[16]) {
 void set_rain(const float *v) {
     for (int i = 0; i < 11; ++i) { std::uint32_t b; std::memcpy(&b, &v[i], 4); ps2::gs::rdfilter::g_rain[i].store(b, std::memory_order_relaxed); }
 }
-void set_post_motion(float dx, float dy) {
-    std::uint32_t a, b;
-    std::memcpy(&a, &dx, 4), std::memcpy(&b, &dy, 4);
-    ps2::gs::rdfilter::g_post_motion[0].store(a, std::memory_order_relaxed), ps2::gs::rdfilter::g_post_motion[1].store(b, std::memory_order_relaxed);
+void set_post_view(const float back[16], const float hero[5], float seconds, float horizon) {
+#ifdef PS2_GPU
+    using namespace ps2::gs::rdfilter;
+    std::lock_guard<std::mutex> hold(g_post_view_lock);
+    std::memcpy(g_post_view.back, back, 64), std::memcpy(g_post_view.hero, hero, 20);
+    g_post_view.seconds = seconds, g_post_view.horizon = horizon, g_post_view.set = true;
+#else
+    (void)back, (void)hero, (void)seconds, (void)horizon;
+#endif
 }
 int ambient_occlusion() { return ps2::gs::rdfilter::g_ao.load(std::memory_order_relaxed); }
 void set_game_filter_pass(int mode) { ps2::gs::rdfilter::g_mode.store(mode ? 1 : 0, std::memory_order_relaxed); }

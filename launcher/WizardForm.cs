@@ -831,7 +831,7 @@ namespace RawDangerLauncher
             string discs2 = " make --us \"" + us.ImagePath + "\" --jp \"" + jp.ImagePath + "\" --out \"" + dir + "\"";
             // v0.10.61: made again once more: the maps' pictures matched by look (other kinds, sizes and orders: 300-odd Japanese
             // signs the place-by-place list never used) and four more Japanese heads (tools\rd_tex_diff.py)
-            if (!File.Exists(Path.Combine(dir, "jp_index.v4")))
+            if (!File.Exists(Path.Combine(dir, "jp_index.v5")))   // (v0.10.74: the map sheets)
                 jobs.Add("-I \"" + Path.Combine(Path.Combine(Settings.ExeDir, "tools"), "rd_jp_overrides.py") + "\"" + discs2);
             // v0.10.15: the Japanese subtitles of an Enhanced Edition built before them (the game's call needs a rebuild; the text is ready for it)
             if (!File.Exists(Path.Combine(dir, "subtitles_jp.bin")))

@@ -173,6 +173,10 @@ std::string with_first_person_fov(const std::string &file_text, int degrees) {
 std::string with_boat_steer(const std::string &file_text, int on) { return with_line(file_text, "boatsteer", std::string("boat_steer = ") + (on ? "on" : "off")); }
 std::string with_drive_steer(const std::string &file_text, int on) { return with_line(file_text, "drivesteer", std::string("drive_steer = ") + (on ? "on" : "off")); }
 std::string with_drive_back(const std::string &file_text, int on) { return with_line(file_text, "driveback", std::string("drive_back = ") + (on ? "on" : "off")); }
+std::string with_first_person_toggle(const std::string &file_text, int on) { return with_line(file_text, "firstpersontoggle", std::string("first_person_toggle = ") + (on ? "on" : "off")); }
+std::string with_drive_view(const std::string &file_text, int seat) { return with_line(file_text, "driveview", std::string("drive_view = ") + (seat ? "seat" : "outside")); }
+std::string with_car_windows(const std::string &file_text, int clear) { return with_line(file_text, "carwindows", std::string("car_windows = ") + (clear ? "clear" : "ps2")); }
+std::string with_first_person_walk(const std::string &file_text, int on) { return with_line(file_text, "firstpersonwalk", std::string("first_person_walk = ") + (on ? "on" : "off")); }
 std::string with_first_person_body(const std::string &file_text, int on) { return with_line(file_text, "firstpersonbody", std::string("first_person_body = ") + (on ? "on" : "off")); }
 std::string with_head_follow(const std::string &file_text, int on) { return with_line(file_text, "headfollow", std::string("head_follow = ") + (on ? "on" : "off")); }
 std::string with_camera_orbit(const std::string &file_text, int on) { return with_line(file_text, "cameraorbit", std::string("camera_orbit = ") + (on ? "on" : "off")); }
@@ -280,6 +284,27 @@ std::string with_v3_defaults(const std::string &file_text) {
     }
     return out;
 }
+// v0.10.74: the map no longer cleans itself by default (he wipes it himself: lens_rain.cpp): the old default's line goes once, keys_version = 4
+std::string with_v4_defaults(const std::string &file_text) {
+    std::string out;
+    std::size_t at = 0;
+    while (at < file_text.size()) {
+        const std::size_t end = file_text.find('\n', at);
+        std::string line = file_text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        const std::string cr = !line.empty() && line.back() == '\r' ? "\r" : "";
+        if (const std::size_t eq = line.find('='); eq != std::string::npos && line.find('#') != 0) {
+            const std::string name = squash(line.substr(0, eq)), value = squash(line.substr(eq + 1));
+            if (name == "keysversion") {
+                if (std::atoi(value.c_str()) >= 4) return file_text;
+                line = "keys_version = 4" + cr;
+            } else if (name == "mapdirt" && (value == "normal" || value == "slow")) line = "map_dirt = keep" + cr;
+        }
+        out += line;
+        if (end == std::string::npos) break;
+        out += '\n', at = end + 1;
+    }
+    return out;
+}
 std::string with_new_defaults(const std::string &file_text) {
     std::string t = file_text;
     {
@@ -289,7 +314,7 @@ std::string with_new_defaults(const std::string &file_text) {
             if (end == std::string::npos) end = t.size();
             const std::string line = t.substr(at, end - at);
             const std::size_t eq = line.find('=');
-            if (eq != std::string::npos && squash(line.substr(0, eq)) == "keysversion") return with_v3_defaults(file_text);
+            if (eq != std::string::npos && squash(line.substr(0, eq)) == "keysversion") return with_v4_defaults(with_v3_defaults(file_text));
             at = end + 1;
         }
     }
@@ -331,7 +356,7 @@ std::string with_new_defaults(const std::string &file_text) {
     if (!out.empty() && out.back() != '\n') out += '\n';
     out += "keys_version = 2\n";
     (void)changed;
-    return with_v3_defaults(out);
+    return with_v4_defaults(with_v3_defaults(out));
 }
 std::string with_slow_watch(const std::string &file_text, int on) { return with_line(file_text, "slowwatch", std::string("slow_watch = ") + (on ? "on" : "off")); }
 std::string with_debug_env(const std::string &file_text, const std::string &names) { return with_line(file_text, "debugenv", "debug_env = " + names); }
@@ -1329,6 +1354,28 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("drive_back is on or off, ignored");
             continue;
         }
+        if (name == "driveview") {   // v0.10.74
+            const std::string v = squash(value);
+            if (v == "seat" || v == "on" || v == "1") config.drive_view = 1;
+            else if (v == "outside" || v == "off" || v == "0") config.drive_view = 0;
+            else bad("drive_view is outside or seat, ignored");
+            continue;
+        }
+        if (name == "carwindows") {   // v0.10.74
+            const std::string v = squash(value);
+            if (v == "clear" || v == "on" || v == "1") config.car_windows = 1;
+            else if (v == "ps2" || v == "off" || v == "0") config.car_windows = 0;
+            else bad("car_windows is clear or ps2, ignored");
+            continue;
+        }
+        if (name == "firstpersontoggle" || name == "firstpersonwalk") {   // v0.10.74
+            const std::string v = squash(value);
+            int &to = name == "firstpersonwalk" ? config.first_person_walk : config.first_person_toggle;
+            if (v == "on" || v == "1") to = 1;
+            else if (v == "off" || v == "0") to = 0;
+            else bad("first_person_toggle and first_person_walk are on or off, ignored");
+            continue;
+        }
         if (name == "firstpersonbody") {   // v0.10.32
             const std::string v = squash(value);
             if (v == "on" || v == "1") config.first_person_body = 1;
@@ -1721,7 +1768,7 @@ std::string default_file_text() {
         "# input_mode = keyboard_mouse\n"
         "# pad_cross = a\n"
         "\n# (which set of default keys this file was written with: the program updates the lines still at older defaults once)\n"
-        "keys_version = 3\n";
+        "keys_version = 4\n";
     return t;
 }
 

@@ -124,12 +124,12 @@ constexpr int kAchievementRows = 7;   // rawdanger-recomp: achievements lines sh
 constexpr Command kDisplay[] = {Command::scale, Command::steady_speed, Command::frame_generation, Command::fps_limit, Command::graphics_api, Command::window_size, Command::fullscreen, Command::widescreen, Command::integer_scale, Command::overscan, Command::menu_game_runs, Command::pause_unfocused, Command::menu_skin, Command::menu_size, Command::popup_size, Command::back};
 constexpr const char *kDisplayKeys[] = {"", "", "", "", "", "", "F11", "", "", "", "", "", "", "", "", "Esc"};   // (rawdanger-recomp v0.10.29: F11 back beside Full screen, the merge had moved it to Widescreen)
 // v0.10.33: grouped by use: the picture's look, the sound, the camera (both views and the mouse), then the controls (keys, driving)
-constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::deband, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::wet_sheen, Command::water_drips, Command::drip_size, Command::drip_length, Command::drip_light, Command::drip_amount, Command::hand_light, Command::lamp_shadows, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::lens_splash, Command::lens_size, Command::ui_weather, Command::map_dirt, Command::back};
-constexpr const char *kPictureKeys[] = {"F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kPicture[] = {Command::look, Command::antialias, Command::sharpen, Command::sharp_2d, Command::deband, Command::game_blur, Command::filter_pass, Command::ambient_occlusion, Command::hero_shadow, Command::contact_shadows, Command::bloom, Command::depth_of_field, Command::motion_blur, Command::colour_grade, Command::fog, Command::wet_look, Command::car_windows, Command::wet_sheen, Command::water_drips, Command::drip_size, Command::drip_length, Command::drip_light, Command::drip_amount, Command::hand_light, Command::lamp_shadows, Command::crowd_cards, Command::anim_layers, Command::black_bars, Command::rain_look, Command::lens_rain, Command::lens_splash, Command::lens_size, Command::ui_weather, Command::map_dirt, Command::back};
+constexpr const char *kPictureKeys[] = {"", "F2", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kSound[] = {Command::master_volume, Command::reverb, Command::sound_quality, Command::sound_space, Command::subtitles, Command::ai_voices, Command::back};
 constexpr const char *kSoundKeys[] = {"", "", "", "", "", "", "Esc"};
-constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_fov, Command::first_person_body, Command::free_camera, Command::camera_orbit, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::mouse_wheel, Command::wheel_click, Command::back};
-constexpr const char *kCameraKeys[] = {"", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
+constexpr Command kCamera[] = {Command::field_of_view, Command::first_person_toggle, Command::first_person_walk, Command::first_person_fov, Command::first_person_body, Command::drive_view, Command::free_camera, Command::camera_orbit, Command::camera_tilt, Command::head_follow, Command::mouse_look, Command::mouse_speed, Command::mouse_invert_x, Command::mouse_invert, Command::mouse_wheel, Command::wheel_click, Command::back};
+constexpr const char *kCameraKeys[] = {"", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Esc"};
 constexpr Command kControls[] = {Command::change_keys, Command::keys_on_screen, Command::drive_steer, Command::drive_back, Command::boat_steer, Command::key_prompts, Command::back};
 constexpr const char *kControlsKeys[] = {"", "F10", "", "", "", "", "Esc"};
 // rawdanger-recomp (v0.10.29): each page's labels line up with its rows (the upstream merge shifted the Display page's by one)
@@ -445,7 +445,7 @@ const char *entry_hint(Command c) {
     case Command::water_drips: return "The drops that fall off wet people: clear drops, the game's, or none";
     case Command::deband: return "Smooths the bands of slow fades of light, on dark walls and skies";
     case Command::lamp_shadows: return "People and things throw shadows in the light of flashlights, lanterns and headlights";
-    case Command::map_dirt: return "How soon stains, dust and soot go off the map. Rain and a run help, a fire does not. Never: they stay";
+    case Command::map_dirt: return "Never: he cleans it himself. Take the map out with dry clothes and he wipes it with his sleeve";
     case Command::drip_size: return "How wide the drops off wet people are";
     case Command::drip_length: return "How long the drops off wet people are";
     case Command::drip_light: return "How bright the drops off wet people are";
@@ -465,6 +465,8 @@ const char *entry_hint(Command c) {
     case Command::hero_shadow: return "Improved: the game's shadows with soft edges. The game's: stair-stepped, as on the PS2";
     case Command::fog: return "The game's haze in the distance: full, light or off";
     case Command::wet_look: return "Clothes darken as they get soaked";
+    case Command::car_windows: return "Clear: see the people in the taxi. PS2: dark glass";
+    case Command::drive_view: return "Drive from behind the car or from the driver's seat (X / L3 switches)";
     case Command::wet_sheen: return "Soaked clothes shine in the light";
     case Command::steady_speed: return "Lowers the resolution one step while the graphics card cannot keep up";
     case Command::rain_look: return "Improved: finer, denser rain with rings on the ground. The game's: the original streaks";
@@ -483,6 +485,9 @@ const char *entry_hint(Command c) {
     case Command::ai_voices: return "Voices for the lines the game leaves silent (from the launcher, Enhanced Edition)";
     case Command::field_of_view: return "How wide the camera sees, in degrees";
     case Command::first_person_fov: return "How wide the view is while looking around (Triangle / right mouse)";
+    case Command::first_person_toggle: return "Hold: the view lasts while the key is down. Press: one press in, one press out";
+    case Command::first_person_walk: return "He walks as always and you see through his eyes. Off: he stands still, as on the PS2";
+    case Command::camera_tilt: return "How far the camera tilts up and down";
     case Command::first_person_body: return "See his body and legs when looking down";
     case Command::free_camera: return "On: the game's fixed shots. Off: your own camera everywhere";
     case Command::camera_orbit: return "Orbit: the camera circles him. PS2: it tilts up and down";
@@ -596,6 +601,15 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::first_person_fov:   // v0.10.33
         if (v.first_person_fov < 0) return "First-person field of view: not in this game";
         return "First-person field of view:  < " + (v.first_person_fov == 0 ? "game's (" + std::to_string(v.game_fov) + ")" : std::to_string(v.first_person_fov) + " degrees") + " >";
+    case Command::first_person_toggle:   // v0.10.74
+        if (v.first_person_toggle < 0) return "First person: not in this game";
+        return std::string("First person:  < ") + (v.first_person_toggle ? "press" : "hold") + " >";
+    case Command::first_person_walk:
+        if (v.first_person_walk < 0) return "Walk in first person: not in this game";
+        return std::string("Walk in first person:  < ") + (v.first_person_walk ? "on" : "off") + " >";
+    case Command::camera_tilt:
+        if (v.camera_tilt < 0) return "Camera tilt: as built";
+        return std::string("Camera tilt:  < ") + (v.camera_tilt ? "wide" : "PS2") + " >";
     case Command::first_person_body:
         if (v.first_person_body < 0) return "Body in first person: not in this game";
         return std::string("Body in first person:  < ") + (v.first_person_body ? "on" : "off") + " >";
@@ -622,6 +636,12 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
     case Command::crowd_cards:
         if (v.crowd_cards < 0) return "Distant crowd: not in this game";
         return std::string("Distant crowd:  < ") + (v.crowd_cards ? "upright" : "face the camera") + " >";
+    case Command::car_windows:
+        if (v.car_windows < 0) return "Car windows: not in this game";
+        return std::string("Car windows:  < ") + (v.car_windows ? "clear" : "PS2") + " >";
+    case Command::drive_view:
+        if (v.drive_view < 0) return "Driving view: not in this game";
+        return std::string("Driving view:  < ") + (v.drive_view ? "driver's seat" : "outside") + " >";
     case Command::wet_sheen:
         if (v.wet_sheen < 0) return "Wet shine: not in this game";
         return std::string("Wet shine:  < ") + (v.wet_sheen ? "on" : "off") + " >";
@@ -955,7 +975,7 @@ Command Menu::side() const {
                    c == Command::master_volume || c == Command::integer_scale || c == Command::overscan || c == Command::lens_rain || c == Command::lens_size || c == Command::lens_splash || c == Command::ui_weather || c == Command::antialias || c == Command::menu_skin ||
                    c == Command::window_size || c == Command::game_blur || c == Command::reverb || c == Command::ai_voices || c == Command::subtitles || c == Command::key_prompts || c == Command::mouse_look || c == Command::camera_orbit || c == Command::free_camera || c == Command::head_follow || c == Command::wet_look || c == Command::anim_layers || c == Command::black_bars || c == Command::sharpen ||
                    c == Command::mouse_speed || c == Command::mouse_invert || c == Command::mouse_invert_x || c == Command::mouse_wheel || c == Command::menu_size || c == Command::wheel_click || c == Command::water_drips || (c >= Command::deband && c <= Command::drip_amount) || c == Command::popup_size || c == Command::keys_on_screen || c == Command::filter_pass || c == Command::ambient_occlusion || c == Command::field_of_view ||
-                   c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::boat_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::rain_look || c == Command::steady_speed || c == Command::crowd_cards || c == Command::hand_light || c == Command::sound_quality || c == Command::sound_space ||
+                   c == Command::drive_view || c == Command::car_windows || c == Command::first_person_toggle || c == Command::first_person_walk || c == Command::camera_tilt || c == Command::first_person_fov || c == Command::first_person_body || c == Command::drive_steer || c == Command::boat_steer || c == Command::drive_back || c == Command::fog || c == Command::wet_sheen || c == Command::rain_look || c == Command::steady_speed || c == Command::crowd_cards || c == Command::hand_light || c == Command::sound_quality || c == Command::sound_space ||
                    c == Command::bloom || c == Command::depth_of_field || c == Command::motion_blur || c == Command::colour_grade || c == Command::contact_shadows ||
                    c == Command::hero_shadow
                ? c : Command::none;
@@ -1358,6 +1378,7 @@ void Menu::draw_list(int window_width, int window_height, const Values &values, 
                               (commands[i] == Command::mouse_look && values.mouse_look < 0) || (commands[i] == Command::camera_orbit && values.camera_orbit < 0) ||
                               (commands[i] == Command::free_camera && values.free_camera < 0) || (commands[i] == Command::subtitles && values.subtitles < 0) || (commands[i] == Command::ai_voices && values.ai_voices < 0) || (commands[i] == Command::head_follow && values.head_follow < 0) || (commands[i] == Command::anim_layers && values.anim_layers < 0) ||
                               (commands[i] == Command::first_person_fov && values.first_person_fov < 0) || (commands[i] == Command::first_person_body && values.first_person_body < 0) ||
+                              (commands[i] == Command::drive_view && values.drive_view < 0) || (commands[i] == Command::car_windows && values.car_windows < 0) || (commands[i] == Command::first_person_toggle && values.first_person_toggle < 0) || (commands[i] == Command::first_person_walk && values.first_person_walk < 0) || (commands[i] == Command::camera_tilt && values.camera_tilt < 0) ||
                               (commands[i] == Command::drive_steer && values.drive_steer < 0) || (commands[i] == Command::boat_steer && values.boat_steer < 0) || (commands[i] == Command::drive_back && values.drive_back < 0) ||
                               (commands[i] == Command::fog && values.fog < 0) || (commands[i] == Command::rain_look && values.rain_look < 0) || (commands[i] == Command::wet_sheen && values.wet_sheen < 0) || (commands[i] == Command::crowd_cards && values.crowd_cards < 0) || (commands[i] == Command::hand_light && values.hand_light < 0);
         c.text((pad + bar_pad) * s, y + 3 * s, s, lines[i], lit ? (quit ? kText : kBarText) : unusable ? kDim : kText);
@@ -1628,8 +1649,8 @@ void Menu::draw_live_map(int window_width, int window_height, const LiveMap &m, 
     // the weather. Water comes in from its edges and in spots, darkens it, makes it wavy and lets the pencil run a little; the edge of each stain
     // stays as a pale brown line when it dries; beads stand on it, and snow lies along its top. The hero, the names and the title are drawn after.
     const float snow = std::clamp(m.snow, 0.0f, 1.0f);
-    const auto hash = [](int x, int y, int k) {
-        std::uint32_t h = static_cast<std::uint32_t>(x) * 374761393u + static_cast<std::uint32_t>(y) * 668265263u + static_cast<std::uint32_t>(k) * 2147483647u;
+    const auto hash = [&m](int x, int y, int k) {
+        std::uint32_t h = static_cast<std::uint32_t>(x) * 374761393u + static_cast<std::uint32_t>(y) * 668265263u + static_cast<std::uint32_t>(k) * 2147483647u + m.pattern * 2654435769u;   // (v0.10.74: each map its own)
         h = (h ^ (h >> 13)) * 1274126177u;
         return static_cast<float>((h ^ (h >> 16)) & 0xFFFFu) / 65535.0f;
     };
